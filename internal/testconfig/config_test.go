@@ -1,0 +1,193 @@
+package testconfig
+
+import (
+	"bytes"
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/json"
+	"encoding/pem"
+	"errors"
+	"math/big"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestHTTPSConfigurationRoundTrip(t *testing.T) {
+	config := validConfig(HTTPSOperation)
+	config.AdditionalCAPEM = testCA(t)
+	data, err := Marshal(config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := Unmarshal(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !equalConfig(config, loaded) {
+		t.Fatalf("configuration changed across round trip:\n got: %#v\nwant: %#v", loaded, config)
+	}
+}
+
+func TestDiscoveryConfigurationRoundTrip(t *testing.T) {
+	config := validConfig(DiscoveryOperation)
+	config.DiscoveryVersions = "1.2,1.3"
+	config.TLS.AllowLegacy = "yes"
+	config.TLS.Minimum = "1.1"
+	data, err := Marshal(config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := Unmarshal(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !equalConfig(config, loaded) {
+		t.Fatalf("configuration changed across round trip:\n got: %#v\nwant: %#v", loaded, config)
+	}
+}
+
+func TestSavedConfigurationCarriesCABytesWithoutSourceFile(t *testing.T) {
+	ca := testCA(t)
+	source := filepath.Join(t.TempDir(), "ca.pem")
+	if err := os.WriteFile(source, ca, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	config := validConfig(HTTPSOperation)
+	config.TrustPolicy = TrustCustomOnly
+	config.AdditionalCAPEM, _ = os.ReadFile(source)
+	destination := filepath.Join(t.TempDir(), "configuration.json")
+	if err := Save(destination, config, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(source); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := Load(destination)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(loaded.AdditionalCAPEM, ca) {
+		t.Fatal("loaded configuration did not retain the CA certificate bytes")
+	}
+}
+
+func TestPrivateKeysAreRejected(t *testing.T) {
+	key, err := rsa.GenerateKey(rand.Reader, 1024)
+	if err != nil {
+		t.Fatal(err)
+	}
+	config := validConfig(HTTPSOperation)
+	config.TrustPolicy = TrustCustomOnly
+	config.AdditionalCAPEM = pem.EncodeToMemory(&pem.Block{
+		Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key),
+	})
+	if _, err := Marshal(config); err == nil || !strings.Contains(err.Error(), "private key") {
+		t.Fatalf("Marshal error = %v, want explicit private-key rejection", err)
+	}
+}
+
+func TestInvalidConfigurationIsRejectedInsteadOfDefaulted(t *testing.T) {
+	config := validConfig(HTTPSOperation)
+	config.TLS.Minimum = "SSL"
+	data, err := json.Marshal(config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Unmarshal(data); err == nil || !strings.Contains(err.Error(), "TLS version") {
+		t.Fatalf("Unmarshal error = %v, want invalid TLS version error", err)
+	}
+
+	config = validConfig(HTTPSOperation)
+	config.TLS.CipherSuites = "TLS_NOT_SUPPORTED"
+	data, err = json.Marshal(config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Unmarshal(data); err == nil || !strings.Contains(err.Error(), "cipher suite") {
+		t.Fatalf("Unmarshal error = %v, want unsupported cipher suite error", err)
+	}
+
+	if _, err := Unmarshal([]byte(`{"format_version":1,"operation":"https","url":"https://example.test/","trust_policy":"system"}`)); err == nil || !strings.Contains(err.Error(), `missing required field "tls"`) {
+		t.Fatalf("Unmarshal error = %v, want missing TLS settings error", err)
+	}
+}
+
+func TestSaveRequiresOverwriteConfirmationAndSurfacesFilesystemErrors(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "configuration.json")
+	first := validConfig(HTTPSOperation)
+	if err := Save(path, first, false); err != nil {
+		t.Fatal(err)
+	}
+	second := validConfig(DiscoveryOperation)
+	if err := Save(path, second, false); !errors.Is(err, ErrAlreadyExists) {
+		t.Fatalf("Save error = %v, want ErrAlreadyExists", err)
+	}
+	if err := Save(path, second, true); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if loaded.Operation != DiscoveryOperation {
+		t.Fatalf("operation after confirmed overwrite = %q, want discovery", loaded.Operation)
+	}
+	if err := Save(filepath.Join(t.TempDir(), "missing", "config.json"), first, false); err == nil {
+		t.Fatal("Save succeeded with a missing destination directory")
+	}
+	if _, err := Load(filepath.Join(t.TempDir(), "missing.json")); err == nil {
+		t.Fatal("Load succeeded for a missing file")
+	}
+}
+
+func validConfig(operation Operation) Config {
+	discoveryVersions := ""
+	if operation == DiscoveryOperation {
+		discoveryVersions = "1.2,1.3"
+	}
+	return Config{
+		FormatVersion:     CurrentFormatVersion,
+		Operation:         operation,
+		URL:               "https://example.test/path?token=keep-me",
+		TrustPolicy:       TrustSystem,
+		TLS:               TLSSettings{},
+		DiscoveryVersions: discoveryVersions,
+	}
+}
+
+func testCA(t *testing.T) []byte {
+	t.Helper()
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	template := &x509.Certificate{
+		SerialNumber:          big.NewInt(1),
+		Subject:               pkix.Name{CommonName: "portable test CA"},
+		NotBefore:             time.Now().Add(-time.Hour),
+		NotAfter:              time.Now().Add(time.Hour),
+		IsCA:                  true,
+		BasicConstraintsValid: true,
+		KeyUsage:              x509.KeyUsageCertSign,
+	}
+	der, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
+}
+
+func equalConfig(left, right Config) bool {
+	return left.FormatVersion == right.FormatVersion &&
+		left.Operation == right.Operation &&
+		left.URL == right.URL &&
+		left.TrustPolicy == right.TrustPolicy &&
+		bytes.Equal(left.AdditionalCAPEM, right.AdditionalCAPEM) &&
+		left.TLS == right.TLS &&
+		left.DiscoveryVersions == right.DiscoveryVersions
+}

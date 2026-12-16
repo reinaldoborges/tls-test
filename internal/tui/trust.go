@@ -42,19 +42,27 @@ func (m trustMode) usesCA() bool {
 }
 
 func runTest(service Service, rawURL string, mode trustMode, caPath string, options httpscheck.TLSOptions) tea.Cmd {
+	return runTestWithCAPEM(service, rawURL, mode, caPath, nil, false, options)
+}
+
+func runTestWithCAPEM(service Service, rawURL string, mode trustMode, caPath string, caPEM []byte, hasCAPEM bool, options httpscheck.TLSOptions) tea.Cmd {
 	return func() tea.Msg {
 		config := httpscheck.Config{URL: rawURL, TLS: options, TrustOnlyCustomRoots: mode == trustCustomOnly, SkipVerification: mode == trustUnverified}
 		if mode.usesCA() {
-			pem, err := readCAFile(caPath)
-			if err != nil {
-				return resultMsg(httpscheck.Result{
-					TLS:          httpscheck.TLSResult{Status: httpscheck.StatusNotAttempted},
-					Verification: httpscheck.VerificationResult{Status: httpscheck.StatusFailed},
-					HTTP:         httpscheck.HTTPResult{Status: httpscheck.StatusNotAttempted},
-					Failure:      &httpscheck.Failure{Stage: httpscheck.StageVerification, Message: err.Error()},
-				})
+			if hasCAPEM {
+				config.AdditionalCAPEM = append([]byte(nil), caPEM...)
+			} else {
+				certificates, err := readCAFile(caPath)
+				if err != nil {
+					return resultMsg(httpscheck.Result{
+						TLS:          httpscheck.TLSResult{Status: httpscheck.StatusNotAttempted},
+						Verification: httpscheck.VerificationResult{Status: httpscheck.StatusFailed},
+						HTTP:         httpscheck.HTTPResult{Status: httpscheck.StatusNotAttempted},
+						Failure:      &httpscheck.Failure{Stage: httpscheck.StageVerification, Message: err.Error()},
+					})
+				}
+				config.AdditionalCAPEM = certificates
 			}
-			config.AdditionalCAPEM = pem
 		}
 		return resultMsg(service.Run(context.Background(), config))
 	}

@@ -10,6 +10,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 
 	"github.com/reinaldoborges/tls-test/internal/httpscheck"
+	"github.com/reinaldoborges/tls-test/internal/testconfig"
 )
 
 type Service interface {
@@ -41,6 +42,10 @@ type Model struct {
 	exportHeaders   bool
 	exportQueries   bool
 	exportMessage   string
+	persistence     persistencePrompt
+	configOperation testconfig.Operation
+	embeddedCAPEM   []byte
+	hasEmbeddedCA   bool
 }
 
 type resultMsg httpscheck.Result
@@ -55,7 +60,10 @@ func NewModel(service Service) Model {
 	caInput.Prompt = "CA PEM file: "
 	caInput.Placeholder = "path/to/ca.pem"
 	caInput.SetWidth(72)
-	return Model{service: service, input: input, caInput: caInput, tlsInputs: newTLSInputs(), focusCmd: focusCmd}
+	return Model{
+		service: service, input: input, caInput: caInput, tlsInputs: newTLSInputs(),
+		focusCmd: focusCmd, persistence: newPersistencePrompt(), configOperation: testconfig.HTTPSOperation,
+	}
 }
 
 func (m Model) Init() tea.Cmd {
@@ -79,6 +87,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.cancelDiscovery = nil
 		return m, nil
 	case tea.KeyPressMsg:
+		if m.persistence.mode != persistenceInactive {
+			return m.updatePersistence(message)
+		}
 		if message.Code == 'c' && message.Mod&tea.ModCtrl != 0 {
 			return m, tea.Quit
 		}
@@ -100,6 +111,20 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		if message.Code == 's' && message.Mod&tea.ModCtrl != 0 {
 			return m.startDiscovery()
+		}
+		if message.Code == 'o' && message.Mod&tea.ModCtrl != 0 {
+			return m, m.beginPersistence(persistenceSavePath)
+		}
+		if message.Code == 'r' && message.Mod&tea.ModCtrl != 0 {
+			return m, m.beginPersistence(persistenceLoadPath)
+		}
+		if message.Code == 'p' && message.Mod&tea.ModCtrl != 0 {
+			if m.configOperation == testconfig.HTTPSOperation {
+				m.configOperation = testconfig.DiscoveryOperation
+			} else {
+				m.configOperation = testconfig.HTTPSOperation
+			}
+			return m, nil
 		}
 		if message.Code == 't' && message.Mod&tea.ModCtrl != 0 {
 			m.scroll = 0
@@ -143,7 +168,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			if mode == trustUnverified {
 				m.trust = trustSystem
 			}
-			return m, runTest(m.service, m.input.Value(), mode, m.caInput.Value(), options)
+			return m, runTestWithCAPEM(m.service, m.input.Value(), mode, m.caInput.Value(), m.embeddedCAPEM, m.hasEmbeddedCA, options)
 		case tea.KeyTab:
 			if m.focused == 0 {
 				m.input.Blur()
@@ -177,7 +202,12 @@ func (m Model) updateInput(msg tea.Msg) (tea.Model, tea.Cmd) {
 	if m.focused == 0 {
 		m.input, command = m.input.Update(msg)
 	} else if m.focused == len(m.tlsInputs)+1 {
+		previous := m.caInput.Value()
 		m.caInput, command = m.caInput.Update(msg)
+		if m.caInput.Value() != previous {
+			m.embeddedCAPEM = nil
+			m.hasEmbeddedCA = false
+		}
 	} else {
 		m.tlsInputs[m.focused-1], command = m.tlsInputs[m.focused-1].Update(msg)
 	}
@@ -199,6 +229,7 @@ func (m Model) content() string {
 	}
 	content.WriteString(m.input.View())
 	fmt.Fprintf(&content, "\nTrust: %s (Ctrl+T to change)\n", m.trust)
+	fmt.Fprintf(&content, "Saved configuration operation: %s (Ctrl+P to switch)\n", m.configOperation)
 	if m.trust.usesCA() {
 		content.WriteString(m.caInput.View())
 		content.WriteString("\n")
@@ -211,6 +242,7 @@ func (m Model) content() string {
 	content.WriteString("\nPress Tab to change fields; Enter to run one HTTPS GET. Redirects are not followed. Press Ctrl+C to quit.\n")
 	content.WriteString("Ctrl+S starts separate discovery using the selected versions, suites and groups; Ctrl+X cancels it.\n")
 	content.WriteString("Ctrl+E exports the most recent result as a Markdown report.\n")
+	content.WriteString("Ctrl+O saves a configuration; Ctrl+R loads one into editable inputs without a request.\n")
 	fmt.Fprintf(&content, "Discovery limits: %d attempts, %s total, %s per attempt. TLS 1.3 suite enumeration is unsupported.\n",
 		httpscheck.DiscoveryMaxAttempts, httpscheck.DiscoveryMaxDuration, httpscheck.DiscoveryAttemptTimeout)
 	if m.running {
@@ -227,6 +259,7 @@ func (m Model) content() string {
 	if m.discovery != nil {
 		writeDiscovery(&content, *m.discovery)
 	}
+	content.WriteString(m.persistenceView())
 	return content.String()
 }
 
