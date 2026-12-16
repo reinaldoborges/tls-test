@@ -155,10 +155,10 @@ func TestMLDSAX509ChainValidatesSeparately(t *testing.T) {
 		leaf.PublicKeyAlgorithm, leaf.SignatureAlgorithm, root.PublicKeyAlgorithm, len(chains[0]))
 }
 
-func TestOpenSSLMLDSATLSAuthentication(t *testing.T) {
+func TestIndependentMLDSATLSAuthentication(t *testing.T) {
 	url := os.Getenv("TLS_TEST_MLDSA_URL")
 	if url == "" {
-		t.Skip("set TLS_TEST_MLDSA_URL to run the OpenSSL ML-DSA TLS authentication check")
+		t.Skip("set TLS_TEST_MLDSA_URL to run the independent ML-DSA TLS authentication check")
 	}
 	caPEM, err := os.ReadFile(os.Getenv("TLS_TEST_MLDSA_ROOT"))
 	if err != nil {
@@ -175,7 +175,7 @@ func TestOpenSSLMLDSATLSAuthentication(t *testing.T) {
 		},
 	})
 	if result.Failure != nil {
-		t.Fatalf("independent OpenSSL ML-DSA TLS authentication failed: stage=%s error=%s",
+		t.Fatalf("independent ML-DSA TLS authentication failed: stage=%s error=%s",
 			result.Failure.Stage, result.Failure.Message)
 	}
 	if result.TLS.Status != StatusSucceeded || result.Verification.Status != StatusSucceeded {

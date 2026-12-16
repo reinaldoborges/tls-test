@@ -1,6 +1,6 @@
 # Issue #14: PQC interoperability evidence
 
-**Run:** 2026-12-16 04:55 UTC
+**Initial run:** 2026-12-16 04:55 UTC
 
 **Base:** `integration/issue-9` at `e239023b8c5e08ea070b22889b20bc866cca097a`
 
@@ -18,11 +18,12 @@ On a Linux host with Docker, run:
 ./scripts/interop-test.sh
 ```
 
-The script pins both images by digest, uses only loopback-published local
+The script pins all images by digest, uses only loopback-published local
 containers, restricts each TLS 1.3 test to one group, checks the negotiated
 group from the Go client's `tls.ConnectionState`, and removes its generated
-certificates and containers on exit. Exit status `2` means the checks ran but
-the release gate remains blocked; it is not an all-clear.
+certificates and containers on exit. Exit status `2` means the ML-DSA
+authentication gate remains blocked; exit status `0` means all controlled
+checks passed.
 
 ## Results
 
@@ -33,13 +34,15 @@ the release gate remains blocked; it is not an all-clear.
 | Pure ML-DSA-65 chain, Go X.509 validation | **Passed separately** | Go generated an ML-DSA-65 root and server leaf; leaf public key and root public key are ML-DSA, leaf signature is ML-DSA-65, SAN `localhost`, server-auth EKU; `x509.Certificate.Verify` returned a two-certificate chain. |
 | Same ML-DSA chain, OpenSSL OQS-provider validation | **Passed separately** | OpenSSL output: `leaf.pem: OK`. |
 | Initial OpenSSL 3.4/OQS 0.8 TLS server attempt | **Blocked** | `openssl s_server` could not load the Go-generated PKCS#8 ML-DSA private key: `Could not find server certificate private key ... unsupported`. No end-to-end TLS authentication success was demonstrated. |
+| Rustls ML-DSA TLS authentication | **Passed** | TLS 1.3; actual group `X25519`; independently implemented Rustls 0.23.49 server using AWS-LC 1.20.0; Go 1.27.5 client trusted the Go-generated ML-DSA-65 root and verified the pure ML-DSA leaf-to-root chain. |
 
 The successful exchange tests use an ECDSA server certificate intentionally,
-so they isolate key exchange from certificate authentication. The two
-standalone chain-verification results do not prove that the app can complete a
-TLS handshake authenticated by an ML-DSA certificate.
+so they isolate key exchange from certificate authentication. Standalone
+chain validation is separate from TLS authentication; the Rustls result below
+records the end-to-end trusted handshake.
 
-Selected output from the repeatable runner:
+Selected output from the initial runner, before the Rustls authentication peer
+was added:
 
 ```text
 OpenSSL 3.4.0 22 Oct 2024 (Library: OpenSSL 3.4.0 22 Oct 2024)
@@ -89,18 +92,55 @@ The task request also reported an earlier direct Go-to-peer failure with
 `tls_choose_sigalg:no suitable signature algorithm`. The native OpenSSL
 follow-up now reaches the handshake, but likewise does not pass authentication.
 
+## Rustls ML-DSA TLS-authentication follow-up
+
+**Focused probe:** 2026-12-16 05:48 UTC
+**Full runner:** 2026-12-16 05:57 UTC
+**Peer:** Rustls 0.23.49 with AWS-LC `aws-lc-rs` 1.20.0, built using
+`rust:1.86-bookworm@sha256:300ec56abce8cc9448ddea2172747d048ed902a3090e6b57babb2bf19f754081`
+(`rustc 1.86.0 (05f9846f8 2025-03-31)`). Rust dependencies are locked in
+`scripts/rustls-peer/Cargo.lock`. The peer uses the AWS-LC Rustls provider,
+TLS 1.3 only, and the X25519 key-exchange group only.
+
+The Go 1.27.5 test generated a pure ML-DSA-65 root and server leaf. Rustls
+loaded the Go-exported PKCS#8 leaf key. The Go application client trusted only
+the generated root and completed the handshake, verifying the chain:
+
+```text
+READY rustls=0.23.49 aws-lc-rs=1.20.0 TLS=1.3 group=X25519
+TLS_MLDSA_authentication=succeeded TLS=TLS 1.3 group=X25519 peer_key=ML-DSA peer_signature=ML-DSA-65 root_key=ML-DSA verified_chain_length=2
+TLS handshake and HTTP response succeeded
+```
+
+The runner retains the pinned OpenSSL 3.4/OQS peer for the two key-exchange
+probes and independent OpenSSL chain validation. Rustls is used for the
+separate end-to-end ML-DSA certificate-authentication gate.
+
+Selected output from the full runner:
+
+```text
+TLS=TLS 1.3 negotiated_group=X25519MLKEM768 exchange_class=hybrid peer_certificate_key=ECDSA (P-256) verification=succeeded
+TLS=TLS 1.3 negotiated_group=MLKEM1024 exchange_class=pure-PQC peer_certificate_key=ECDSA (P-256) verification=succeeded
+Go X.509 validation=succeeded leaf_key=ML-DSA leaf_signature=ML-DSA-65 root_key=ML-DSA chain_length=2
+leaf.pem: OK
+TLS_MLDSA_authentication=succeeded TLS=TLS 1.3 group=X25519 peer_key=ML-DSA peer_signature=ML-DSA-65 root_key=ML-DSA verified_chain_length=2
+TLS handshake and HTTP response succeeded
+RELEASE GATE PASSED: independent PQC exchange and ML-DSA TLS authentication succeeded.
+```
+
 ## Release decision
 
-The independently implemented peer and repeatable setup are identified, and
-both required key-exchange checks passed with the negotiated groups observed.
-Pure ML-DSA X.509 chain validation passed in Go and in OpenSSL. However, the
-supported Go client and native OpenSSL server failed TLS ML-DSA authentication
-with `tls_choose_sigalg:no suitable signature algorithm`. **Issue #14 remains
-a release blocker and is not closure ready.** Do not mark the gate satisfied
-until an end-to-end TLS handshake authenticated by a pure ML-DSA chain
-succeeds and its peer versions, parameters, and result are recorded.
+The controlled runner demonstrated both independent-peer key exchanges with
+their negotiated groups observed, separate Go/OpenSSL validation of a pure
+ML-DSA chain, and a trusted TLS 1.3 handshake with an independently implemented
+Rustls peer presenting that pure ML-DSA chain. The earlier OpenSSL 3.6
+`tls_choose_sigalg:no suitable signature algorithm` result remains a recorded
+failed approach; it is superseded for the release gate by the successful
+Rustls handshake. The tested acceptance gate is now satisfied; issue #14
+evidence is ready for review/closure, subject to the issue owner's decision.
 
-No third-party endpoint was contacted.
+No third-party live TLS endpoint was contacted. On cold caches the runner
+fetches only the pinned container images and locked Cargo dependencies.
 
 ## References
 
