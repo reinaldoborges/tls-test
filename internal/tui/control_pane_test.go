@@ -80,7 +80,7 @@ func TestControlPaneRunsDiscoveryOnlyAfterFocusedStartAndRetainsPartialReport(t 
 	next, command := model.Update(tea.KeyPressMsg{Code: 's', Mod: tea.ModCtrl})
 	model = next.(ControlPaneModel)
 	if command != nil || service.discoveryCalls != 0 || service.calls != 0 {
-		t.Fatal("Ctrl+S initiated discovery in the opt-in control pane")
+		t.Fatal("Ctrl+S initiated discovery in the default control pane")
 	}
 
 	model = switchControlPaneOperation(t, model)
@@ -961,6 +961,26 @@ func TestControlPaneFitsMinimumTerminal(t *testing.T) {
 	model := NewControlPaneModel(&controlPaneTestService{})
 	model.width, model.height = 80, 25
 	assertControlPaneFitsMinimumTerminal(t, model)
+}
+
+func TestControlPaneResizeGuidanceFitsAndKeepsActiveRunControlsVisible(t *testing.T) {
+	model := NewControlPaneModel(&controlPaneTestService{})
+	model.width, model.height = 79, 24
+	model.running = true
+	model.cancelDiscovery = func() {}
+
+	view := model.View().Content
+	if !strings.Contains(view, "80 columns by 25 rows") ||
+		!strings.Contains(view, "Ctrl+C") ||
+		!strings.Contains(view, "Ctrl+X cancels discovery") {
+		t.Fatalf("resize guidance omitted minimum or active-run controls: %s", view)
+	}
+	for index, line := range strings.Split(view, "\n") {
+		if width := lipgloss.Width(line); width > model.width {
+			t.Errorf("resize guidance line %d is %d columns, want at most %d: %s",
+				index+1, width, model.width, line)
+		}
+	}
 }
 
 func assertControlPaneFitsMinimumTerminal(t *testing.T, model ControlPaneModel) {

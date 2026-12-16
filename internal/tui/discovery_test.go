@@ -25,24 +25,30 @@ func (s *discoveryTestService) Discover(ctx context.Context, config httpscheck.D
 
 func TestDiscoveryIsSeparateAndCancellable(t *testing.T) {
 	service := &discoveryTestService{}
-	model := NewModel(service)
+	model := NewControlPaneModel(service)
 	model.input.SetValue("https://example.test")
 	model.tlsInputs[7].SetValue("1.2")
-	updated, cmd := model.Update(tea.KeyPressMsg{Code: 's', Mod: tea.ModCtrl})
-	model = updated.(Model)
-	if cmd == nil || service.discoveryCalls != 0 || service.calls != 0 {
-		t.Fatal("discovery was not explicitly scheduled")
+	model = switchControlPaneOperation(t, model)
+	model = focusControlPaneStart(t, model)
+	model, command := pressControlPaneKey(t, model, tea.KeyEnter)
+	batch, ok := command().(tea.BatchMsg)
+	if !ok || len(batch) < 2 || service.discoveryCalls != 0 || service.calls != 0 {
+		t.Fatal("focused Start did not schedule discovery")
 	}
 	done := make(chan tea.Msg, 1)
-	go func() { done <- cmd() }()
-	updated, _ = model.Update(tea.KeyPressMsg{Code: 'x', Mod: tea.ModCtrl})
-	model = updated.(Model)
-	updated, _ = model.Update(<-done)
-	model = updated.(Model)
+	go func() { done <- batch[len(batch)-1]() }()
+	model, _ = pressControlPaneKey(t, model, tea.KeyPressMsg{Code: 'x', Mod: tea.ModCtrl})
+	next, _ := model.Update(<-done)
+	model = next.(ControlPaneModel)
 	if service.discoveryCalls != 1 || service.calls != 0 || len(service.config.Versions) != 1 || service.config.Versions[0] != tls.VersionTLS12 {
 		t.Fatalf("unexpected discovery config: %+v", service.config)
 	}
-	view := model.View().Content
+	model, _ = pressControlPaneKey(t, model, tea.KeyPressMsg{Code: '3', Mod: tea.ModAlt})
+	view := ""
+	for range 10 {
+		view += model.View().Content
+		model, _ = pressControlPaneKey(t, model, tea.KeyPressMsg{Code: 'd', Mod: tea.ModCtrl})
+	}
 	if !strings.Contains(view, "accepted") || !strings.Contains(view, "cancelled") {
 		t.Fatalf("partial results missing: %s", view)
 	}

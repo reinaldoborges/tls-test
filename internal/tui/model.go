@@ -114,9 +114,6 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if message.Code == 'e' && message.Mod&tea.ModCtrl != 0 {
 			return m.startExport()
 		}
-		if message.Code == 's' && message.Mod&tea.ModCtrl != 0 {
-			return m.startDiscovery()
-		}
 		if message.Code == 'o' && message.Mod&tea.ModCtrl != 0 {
 			return m, m.beginPersistence(persistenceSavePath)
 		}
@@ -247,7 +244,7 @@ func (m Model) content() string {
 	content.WriteByte('\n')
 	writeTLSControls(&content, m.tlsInputs, m.catalog, m.catalogPage)
 	content.WriteString("\nPress Tab to change fields; Enter to run one HTTPS GET. Redirects are not followed. Press Ctrl+C to quit.\n")
-	content.WriteString("Ctrl+S starts separate discovery using the selected versions, suites and groups; Ctrl+X cancels it.\n")
+	content.WriteString("Server capability discovery is available from Configuration using its focused Start action; Ctrl+X cancels it.\n")
 	content.WriteString("Ctrl+E exports the most recent result as a Markdown report.\n")
 	content.WriteString("Ctrl+O saves a configuration; Ctrl+R loads one into editable inputs without a request.\n")
 	fmt.Fprintf(&content, "Discovery limits: %d attempts, %s total, %s per attempt. TLS 1.3 suite enumeration is unsupported.\n",

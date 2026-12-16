@@ -101,7 +101,7 @@ var controlPaneStyles = struct {
 	warning: lipgloss.NewStyle().Bold(true),
 }
 
-// ControlPaneModel is the explicitly opted-in HTTPS and discovery control pane.
+// ControlPaneModel is the HTTPS and discovery control pane.
 type ControlPaneModel struct {
 	Model
 	spinner              spinner.Model
@@ -119,7 +119,7 @@ type ControlPaneModel struct {
 	reportExportFocused  bool
 }
 
-// NewControlPaneModel creates the opt-in control-pane interface.
+// NewControlPaneModel creates the control-pane interface used by the application.
 func NewControlPaneModel(service Service) ControlPaneModel {
 	model := NewModel(service)
 	model.width = controlPaneMinimumWidth
@@ -630,10 +630,17 @@ func validateControlPaneRunConfig(snapshot inputSnapshot) error {
 // View renders the boxed navigation rail and the selected control-pane area.
 func (m ControlPaneModel) View() tea.View {
 	if m.width < controlPaneMinimumWidth || m.height < controlPaneMinimumHeight {
-		message := fmt.Sprintf(
-			"Resize to at least %d columns by %d rows. Ctrl+C quits; an active operation continues and Ctrl+X cancels discovery.",
-			controlPaneMinimumWidth, controlPaneMinimumHeight,
-		)
+		lines := []string{
+			fmt.Sprintf("Resize to at least %d columns by %d rows.", controlPaneMinimumWidth, controlPaneMinimumHeight),
+			"Ctrl+C quits.",
+		}
+		if m.running {
+			lines = append(lines, "The active operation continues.")
+		}
+		if m.cancelDiscovery != nil {
+			lines = append(lines, "Ctrl+X cancels discovery.")
+		}
+		message := ansi.Hardwrap(strings.Join(lines, "\n"), max(1, m.width), true)
 		return tea.NewView(controlPaneStyles.warning.Render(message))
 	}
 	railWidth := 18

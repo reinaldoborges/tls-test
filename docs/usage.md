@@ -36,27 +36,22 @@ The scripts pin the Go image by digest, enforce Go 1.27.5 with
 cold run; deliberately review and update pins for security and stable releases.
 These controls do not promise byte-identical builds.
 
-Enter an HTTPS URL and press Enter to run a single GET. The initial screen makes
-no network request. Redirects are displayed without following them; HTTP
-headers and a bounded response body are shown. The negotiated group is read
-from Go's TLS connection state; RSA key exchange has no group. Classification
-and components are shown only for recognized groups. The TLS handshake
-signature scheme is unavailable through Go's API.
-
-The existing full TUI remains the default. To use the opt-in HTTPS control
-pane, run `./bin/tls-test-linux-amd64 --control-pane` (or the ARM64 binary on
-ARM64). It requires an 80-by-25 terminal, shows Configuration, Execution, and
-Report areas, and starts a request only when the focused Start button is
-activated. Use Tab/Shift+Tab or Up/Down to navigate controls, Alt+1/2/3 to
-switch areas, Left/Right to edit text, and Ctrl+C to quit. Its TLS and trust
-inputs use the same validation, compatibility, local-policy, and service
-semantics as the full TUI. The group multi-select uses Space to toggle and
-keeps Default exclusive of explicit selections; list order does not determine
-Go's negotiation preference. Ctrl+T cycles trust modes. Verification-disabled
+The default terminal interface has Configuration, Execution, and Report areas
+and requires at least 80 columns by 25 rows. It starts an operation only when
+the focused Start button is activated; Enter in a text field, startup,
+navigation, and configuration loading never start a request. Activating Start
+does not add a per-run confirmation prompt. Use Tab/Shift+Tab or Up/Down to
+navigate controls, Alt+1/2/3 to switch areas, Left/Right to edit text, and
+Ctrl+C to quit. The boxed navigation rail and area help remain readable
+without color. The group multi-select uses Space to toggle and keeps Default
+exclusive of explicit selections; list order does not determine Go's
+negotiation preference. Ctrl+T cycles trust modes. Verification-disabled
 operations are warned about before start, marked throughout execution and
 reporting, and reset the editable trust setting to system roots after start.
+The application starts on Configuration and makes no network request until
+Start is activated.
 
-The control pane can save and load HTTPS or discovery configurations. Switching
+The interface can save and load HTTPS or discovery configurations. Switching
 operations retains shared TLS/trust settings and discovery-specific versions.
 Saving warns about sensitive URLs and queries, uses owner-only file permissions,
 and confirms overwrites; loading restores the saved operation and inputs but
@@ -65,8 +60,7 @@ private keys are rejected. Discovery can be cancelled with Ctrl+X, including
 below the minimum terminal size; HTTPS cancellation is not available in the
 pane. The Report area begins with an outcome summary and provides scrollable
 HTTPS details or discovery observations. Use Tab to focus Export report and
-Enter to open the guarded export workflow. The existing default TUI remains
-available.
+Enter to open the guarded export workflow.
 
 Certificate and hostname verification use system roots by default. Press
 Ctrl+T to cycle through system roots, system plus custom CAs, custom CAs only,
@@ -111,14 +105,12 @@ server non-support.
 
 ## Server capability discovery
 
-In the existing default TUI, Enter performs one HTTPS GET and discovery is a
-separate action.
-In the opt-in control pane, select Server capability discovery in Configuration,
-enter the desired discovery versions as a comma-separated list, and use the
-shared version range, suite, group, legacy, insecure-suite and trust controls.
-Activate the focused Start button to begin; Ctrl+X cancels discovery only.
-Startup, editing, navigation and loading never connect. In the existing default
-TUI, Ctrl+S starts discovery and Ctrl+X cancels it. The configured range bounds
+Select Server capability discovery in Configuration, enter the desired
+discovery versions as a comma-separated list, and use the shared version range,
+suite, group, legacy, insecure-suite and trust controls. Activate the focused
+Start button to begin; Ctrl+X cancels discovery only. Startup, editing,
+navigation and loading never connect. Ctrl+S does not start an operation. The
+configured range bounds
 the selected versions. Explicit suites and groups are tested as individual
 combinations; `default` uses the ordinary offer, subject to the other
 restrictions, instead of enumerating it. Discovery connects directly to the URL
@@ -140,11 +132,10 @@ is prominently marked unverified.
 ## Exporting reports
 
 After an HTTPS test or discovery finishes (including a failure or cancellation),
-the default TUI uses Ctrl+E; in the control pane, open Report with Alt+3, focus
-Export report with Tab, and press Enter. Enter a destination and press Enter
-to export. Existing files require confirmation before overwrite; filesystem
-errors are shown in the export screen. Ctrl+G cancels. No report is written
-automatically.
+open Report with Alt+3, focus Export report with Tab, and press Enter. Enter a
+destination and press Enter to export. Existing files require confirmation
+before overwrite; filesystem errors are shown in the export screen. Ctrl+G
+cancels. No report is written automatically.
 
 Reports mask response-header values and URL queries by default, including in
 errors. Masked text is labelled; conservative query masking may omit additional
@@ -158,20 +149,74 @@ reset for the next export.
 
 ## Test configurations
 
-In the existing default TUI, press Ctrl+O to save a reusable HTTPS or discovery
-configuration; Ctrl+P switches operation and Ctrl+R loads it. In the opt-in
-control pane, select Save or Load configuration and activate the focused
-button. Saving warns that URLs and queries may contain secrets, asks for a
-destination, and requires confirmation before overwriting an existing file.
-Configuration files are created with owner-only permissions.
+Select Save or Load configuration and activate the focused button. Saving warns
+that URLs and queries may contain secrets, asks for a destination, and requires
+confirmation before overwriting an existing file. Configuration files are
+created with owner-only permissions.
 
-Loading never starts a request. The default TUI uses Enter for an HTTPS test
-and Ctrl+S for discovery; the control pane requires the focused Start button.
-Saved settings retain the URL, TLS and discovery selections, trust policy, and
-supplied CA certificate bytes, so an embedded CA remains available if its
-original file is removed. Private keys are rejected and never saved. A
-configuration that disables verification shows the unverified warning again
-after it is loaded.
+Loading never starts a request. Both operations require activation of the
+focused Start button. Saved settings retain the URL, TLS and discovery
+selections, trust policy, and supplied CA certificate bytes, so an embedded CA
+remains available if its original file is removed. Private keys are rejected
+and never saved. A configuration that disables verification shows the
+unverified warning again after it is loaded.
+
+## Real-terminal keyboard and resize smoke check
+
+Use only a loopback fixture. Build the binary and create a short-lived
+self-signed certificate with an IP subject alternative name:
+
+```sh
+./scripts/build.sh
+mkdir -p .tmp/tui-smoke
+openssl req -x509 -newkey rsa:2048 -nodes -days 1 \
+  -keyout .tmp/tui-smoke/key.pem -out .tmp/tui-smoke/cert.pem \
+  -subj /CN=127.0.0.1 -addext subjectAltName=IP:127.0.0.1
+chmod 600 .tmp/tui-smoke/key.pem
+```
+
+Run the repository's delayed HTTPS fixture in a second terminal. The pinned
+Go image is used because this project does not require Go on the host; the
+fixture binds only to loopback and delays each handshake so resize and
+cancellation can be exercised:
+
+```sh
+docker run --rm --network host \
+  --volume "$PWD:/src" --workdir /src \
+  --env GOTOOLCHAIN=local --env GOSUMDB=sum.golang.org \
+  golang:1.27.5-bookworm@sha256:d4287285014a0f2664e06158c254c19ac707abbdc2120e66cf6a5b6b6d29ed8f \
+  go run -mod=readonly ./scripts/tui-smoke-fixture \
+  .tmp/tui-smoke/cert.pem .tmp/tui-smoke/key.pem
+```
+
+In another real terminal, set its size to at least 80×25 and run
+`./bin/tls-test-linux-amd64`. Verify Configuration, Execution, and Report
+appear; type `https://127.0.0.1:18443/` and use Tab/Shift+Tab or Up/Down to
+reach Start. Editing, Enter in a text field, area switching with Alt+1/2/3,
+and loading a configuration must not connect; activating Start performs one
+HTTPS GET without an extra confirmation. Since the fixture certificate is
+self-signed, cycle trust with Ctrl+T to unverified and confirm the warning
+appears before the run and in its report. Open Report with Alt+3 and confirm
+the fixture result and guarded Export action.
+
+While the HTTPS operation is active, resize below 80 columns or 25 rows and
+verify resize guidance replaces the pane while the request continues; restore
+the minimum size and inspect its report. Then select Server capability
+discovery, set versions to `1.2,1.3`, and start it against the same fixture.
+After roughly four seconds, press Ctrl+X while the second delayed handshake is
+active; verify the completed observation is retained and cancellation is
+reported. Ctrl+C quits even below the minimum. This check uses only the
+loopback fixture; do not substitute a third-party target.
+
+Verified 2026-12-16 in tmux 3.5a on Linux with the pinned Go 1.27.5 fixture and
+the production Linux x86-64 binary: startup and Enter in the URL field made no
+request; Tab reached Start; the unverified warning was visible; Start completed
+one local HTTPS GET with HTTP 200; Alt+3 showed the report; resizing to 79×24
+during an active request showed resize guidance without interrupting it.
+During discovery resize, the guidance retained Ctrl+X; discovery of TLS 1.2 and
+1.3 was cancelled with Ctrl+X after the first delayed loopback handshake, and
+the accepted TLS 1.2 observation remained in the report. Ctrl+C exited while
+the terminal was below minimum size.
 
 The exchange classification and components describe key agreement, not the
 certificate key or its signature, the symmetric cipher, or TLS authentication.
