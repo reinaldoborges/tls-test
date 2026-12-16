@@ -29,7 +29,28 @@ func TestHTTPSMasksQueriesAndHeadersInErrors(t *testing.T) {
 			t.Fatalf("report leaked %q: %s", secret, output)
 		}
 	}
+
 	if !strings.Contains(output, "[query masked]") || !strings.Contains(output, "[header value masked]") || !strings.Contains(output, "redirect") {
 		t.Fatalf("missing masks or outcome: %s", output)
+	}
+}
+
+func TestHTTPSExportStartsWithOutcomeSummaryAndUnverifiedWarning(t *testing.T) {
+	result := httpscheck.Result{
+		Verification: httpscheck.VerificationResult{Status: httpscheck.StatusUnverified},
+		Failure:      &httpscheck.Failure{Stage: httpscheck.StageTLS, Message: "fixture failure"},
+	}
+	output, err := report.HTTPS(httpscheck.Config{URL: "https://example.test", SkipVerification: true}, result, report.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	summary := strings.Index(output, "## Outcome summary")
+	details := strings.Index(output, "## Outcome and observations")
+	inputs := strings.Index(output, "## Inputs")
+	if summary < 0 || details < summary || inputs < details {
+		t.Fatalf("report must present summary, outcome details, then inputs: %s", output)
+	}
+	if !strings.Contains(output[:details], "WARNING: UNVERIFIED") {
+		t.Fatalf("unverified result was not prominent in the summary: %s", output)
 	}
 }

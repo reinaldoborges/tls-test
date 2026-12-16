@@ -25,6 +25,13 @@ func TestCancelledDiscoveryRetainsObservationsAndMasksErrors(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	summary := strings.Index(got, "## Outcome summary")
+	details := strings.Index(got, "## Outcome and observations")
+	if summary < 0 || details < summary ||
+		!strings.Contains(got[:details], "cancelled") ||
+		!strings.Contains(got[:details], "Partial results retained") {
+		t.Fatalf("cancelled partial report must lead with its outcome summary: %s", got)
+	}
 	for _, s := range []string{"context canceled", "inconclusive", "not a complete inventory", "[query masked]"} {
 		if !strings.Contains(got, s) {
 			t.Errorf("missing %q: %s", s, got)

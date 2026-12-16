@@ -38,9 +38,9 @@ func HTTPS(config httpscheck.Config, result httpscheck.Result, options Options) 
 	result.HTTP.Headers = nil
 	result.HTTP.Body = nil
 	redact := newRedactor(headers, options, config.URL)
-	return document("HTTPS test", redact, options, []section{
-		{"Inputs", testInputs(config), false},
+	return document("HTTPS test", httpsSummary(config, result), redact, options, []section{
 		{"Outcome and observations", result, false},
+		{"Inputs", testInputs(config), false},
 		{"Response body", fmt.Sprintf("%d bytes retained; truncated: %t; contents omitted", bodyBytes, truncated), false},
 		{"Response headers", headerLines(headers, redact, options), true},
 	})
@@ -49,14 +49,14 @@ func HTTPS(config httpscheck.Config, result httpscheck.Result, options Options) 
 // Discovery includes completed observations even when the run stopped early.
 func Discovery(config httpscheck.DiscoveryConfig, result httpscheck.DiscoveryResult, options Options) (string, error) {
 	redact := newRedactor(nil, options, config.Config.URL)
-	return document("Server capability discovery", redact, options, []section{
+	return document("Server capability discovery", discoverySummary(config, result), redact, options, []section{
+		{"Outcome and observations (not a complete inventory)", result, false},
 		{"Inputs", struct {
 			HTTPS       inputs
 			Versions    []uint16
 			MaxAttempts int
 			MaxDuration string
 		}{testInputs(config.Config), config.Versions, config.MaxAttempts, config.MaxDuration.String()}, false},
-		{"Outcome and observations (not a complete inventory)", result, false},
 	})
 }
 
@@ -66,9 +66,14 @@ type section struct {
 	sanitized bool
 }
 
-func document(title string, redact redactor, options Options, sections []section) (string, error) {
+func document(title, summary string, redact redactor, options Options, sections []section) (string, error) {
 	var out strings.Builder
 	fmt.Fprintf(&out, "# %s report\n\n", title)
+	out.WriteString("## Outcome summary\n\n")
+	for _, line := range strings.Split(summary, "\n") {
+		fmt.Fprintf(&out, "    %s\n", redact.text(line))
+	}
+	out.WriteByte('\n')
 	if !options.FullQueries {
 		out.WriteString("URL queries are masked as [query masked]; text after a query may also be omitted.\n\n")
 	}
@@ -103,6 +108,48 @@ func document(title string, redact redactor, options Options, sections []section
 		out.WriteByte('\n')
 	}
 	return out.String(), nil
+}
+
+func httpsSummary(config httpscheck.Config, result httpscheck.Result) string {
+	var summary strings.Builder
+	if result.Failure != nil {
+		fmt.Fprintf(&summary, "HTTPS test failed at %s stage: %s\n", result.Failure.Stage, result.Failure.Message)
+	} else {
+		fmt.Fprintf(&summary, "HTTPS test completed; HTTP %s", result.HTTP.Status)
+		if result.HTTP.StatusCode != 0 {
+			fmt.Fprintf(&summary, " (%d)", result.HTTP.StatusCode)
+		}
+		summary.WriteByte('\n')
+	}
+	fmt.Fprintf(&summary, "TLS: %s; verification: %s", result.TLS.Status, result.Verification.Status)
+	if config.SkipVerification || result.Verification.Status == httpscheck.StatusUnverified {
+		summary.WriteString("\nWARNING: UNVERIFIED — certificate and hostname verification were disabled.")
+	}
+	return summary.String()
+}
+
+func discoverySummary(config httpscheck.DiscoveryConfig, result httpscheck.DiscoveryResult) string {
+	var summary strings.Builder
+	switch {
+	case result.Stopped == "":
+		summary.WriteString("Server capability discovery completed.")
+	case strings.Contains(strings.ToLower(result.Stopped), "cancel"):
+		summary.WriteString("Server capability discovery cancelled.")
+	default:
+		summary.WriteString("Server capability discovery stopped.")
+	}
+	fmt.Fprintf(&summary, "\nCompleted observations: %d", len(result.Observations))
+	if result.Stopped != "" {
+		fmt.Fprintf(&summary, "\nStop reason: %s", result.Stopped)
+		if len(result.Observations) > 0 {
+			summary.WriteString("\nPartial results retained; untested combinations remain unknown.")
+		}
+	}
+	summary.WriteString("\nThis is not a complete inventory; rejection does not establish server-wide non-support.")
+	if config.Config.SkipVerification {
+		summary.WriteString("\nWARNING: UNVERIFIED — certificate and hostname verification were disabled.")
+	}
+	return summary.String()
 }
 
 type redactor struct {
