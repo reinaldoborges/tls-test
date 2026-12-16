@@ -70,6 +70,30 @@ under FIPS mode or a restrictive `GODEBUG=tlskex` policy. Other local policies
 and peer capabilities may still prevent a handshake; failure is not proof of
 server non-support.
 
+## Server capability discovery
+
+Discovery is a separate action; Enter still performs only one HTTPS GET.
+Select the desired discovery versions as a comma-separated list in the
+discovery field, and set the existing version range, suite, group, legacy,
+insecure-suite and trust controls. Press Ctrl+S to start and Ctrl+X to cancel.
+The configured range bounds the selected versions. Explicit suites and groups
+are tested as individual combinations; `default` uses the ordinary offer,
+subject to the other restrictions, instead of enumerating it. Discovery
+connects directly to the URL host and port using fresh TLS handshakes, without
+session reuse or HTTP requests.
+
+Discovery stops after at most 32 combinations, 30 seconds total, or 5 seconds
+per handshake. Cancellation retains completed observations. Each observation
+shows requested and actual parameters; accepted means every explicitly
+requested parameter matched. A rejected combination does not establish
+server-wide non-support. Timeouts, trust failures and ambiguous errors are
+inconclusive. Local limitations are reported separately; in particular Go
+cannot enumerate or restrict individual TLS 1.3 cipher suites, so combining
+an explicit older suite with TLS 1.3 is reported as a local limitation rather
+than silently dropping the suite. Results are partial observations, not a
+complete inventory. Verification opt-out applies to one discovery run and
+is prominently marked unverified.
+
 The exchange classification and components describe key agreement, not the
 certificate key or its signature, the symmetric cipher, or TLS authentication.
 ML-KEM numbers identify parameter sets, not security-bit counts. Go supports
