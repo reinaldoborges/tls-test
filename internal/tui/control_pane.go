@@ -3,6 +3,7 @@ package tui
 import (
 	"context"
 	"crypto/tls"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -506,26 +507,18 @@ func (m ControlPaneModel) start() (tea.Model, tea.Cmd) {
 	if m.configOperation == testconfig.DiscoveryOperation {
 		return m.startDiscovery()
 	}
-	m.syncGroupInput()
-	target, reason := urlpolicy.Parse(m.input.Value())
-	if reason != urlpolicy.ReasonNone {
-		m.validation = controlPaneValidationMessage(reason)
-		return m, nil
-	}
-	options, err := parseTLSInputs(m.tlsInputs)
+	snapshot, target, err := m.prepareStartSnapshot()
 	if err != nil {
 		m.validation = err.Error()
 		return m, nil
 	}
-	snapshot := m.Model.inputSnapshot(options)
-	snapshot.url = target.String()
 	if err := validateControlPaneRunConfig(snapshot); err != nil {
 		m.validation = err.Error()
 		return m, nil
 	}
 	m.requestedConfig = snapshot.httpsConfig()
 	m.reportConfig = m.requestedConfig
-	m.reportURL = target.String()
+	m.reportURL = target
 	m.runUnverified = snapshot.trust == trustUnverified
 	m.reportExportFocused = false
 	m.result = nil
@@ -545,25 +538,33 @@ func (m ControlPaneModel) start() (tea.Model, tea.Cmd) {
 	return m, tea.Batch(m.spinner.Tick, command)
 }
 
+func (m *ControlPaneModel) prepareStartSnapshot() (inputSnapshot, string, error) {
+	m.syncGroupInput()
+	target, reason := urlpolicy.Parse(m.input.Value())
+	if reason != urlpolicy.ReasonNone {
+		return inputSnapshot{}, "", errors.New(controlPaneValidationMessage(reason))
+	}
+	options, err := parseTLSInputs(m.tlsInputs)
+	if err != nil {
+		return inputSnapshot{}, "", err
+	}
+	snapshot := m.Model.inputSnapshot(options)
+	targetURL := target.String()
+	snapshot.url = targetURL
+	return snapshot, targetURL, nil
+}
+
 func (m ControlPaneModel) startDiscovery() (tea.Model, tea.Cmd) {
 	service, ok := m.service.(discoveryService)
 	if !ok {
 		m.validation = "server capability discovery is unavailable"
 		return m, nil
 	}
-	m.syncGroupInput()
-	target, reason := urlpolicy.Parse(m.input.Value())
-	if reason != urlpolicy.ReasonNone {
-		m.validation = controlPaneValidationMessage(reason)
-		return m, nil
-	}
-	options, err := parseTLSInputs(m.tlsInputs)
+	snapshot, target, err := m.prepareStartSnapshot()
 	if err != nil {
 		m.validation = err.Error()
 		return m, nil
 	}
-	snapshot := m.Model.inputSnapshot(options)
-	snapshot.url = target.String()
 	discovery, err := snapshot.discoveryConfig()
 	if err != nil {
 		m.validation = err.Error()
@@ -586,7 +587,7 @@ func (m ControlPaneModel) startDiscovery() (tea.Model, tea.Cmd) {
 	}
 	m.requestedConfig = discovery.Config
 	m.discoveryConfig = discovery
-	m.reportURL = target.String()
+	m.reportURL = target
 	m.runUnverified = snapshot.trust == trustUnverified
 	m.reportExportFocused = false
 	m.result = nil
@@ -646,8 +647,11 @@ func (m ControlPaneModel) View() tea.View {
 	railWidth := 18
 	contentWidth := max(24, m.width-railWidth-9)
 	visibleRows := max(8, m.height-10)
+	if m.area == controlPaneConfig {
+		visibleRows = max(8, m.height-8)
+	}
 	rail := controlPaneStyles.panel.Width(railWidth).Render(m.navigationRail())
-	content := controlPaneStyles.panel.Width(contentWidth).Render(m.visibleAreaContent(visibleRows))
+	content := controlPaneStyles.panel.Width(contentWidth).Render(m.visibleAreaContent(visibleRows, contentWidth-4))
 	body := lipgloss.JoinHorizontal(lipgloss.Top, rail, content)
 	status := m.status
 	if m.running {
@@ -688,7 +692,7 @@ func (m ControlPaneModel) View() tea.View {
 	return tea.NewView(body + "\n" + footer)
 }
 
-func (m ControlPaneModel) visibleAreaContent(rows int) string {
+func (m ControlPaneModel) visibleAreaContent(rows, contentWidth int) string {
 	var content string
 	switch m.area {
 	case controlPaneExecution:
@@ -705,6 +709,9 @@ func (m ControlPaneModel) visibleAreaContent(rows int) string {
 		} else {
 			content = m.configurationContent()
 		}
+	}
+	if m.area != controlPaneReport || m.exporting {
+		content = ansi.Wordwrap(content, max(1, contentWidth), " ")
 	}
 	lines := strings.Split(content, "\n")
 	if m.area == controlPaneReport && !m.exporting {
@@ -749,12 +756,13 @@ func (m ControlPaneModel) reportLines() []string {
 }
 
 func focusMarkerLine(lines []string) int {
+	marker := -1
 	for index, line := range lines {
 		if strings.Contains(line, "› ") {
-			return index
+			marker = index
 		}
 	}
-	return -1
+	return marker
 }
 
 func (m ControlPaneModel) navigationRail() string {
@@ -797,7 +805,7 @@ func (m ControlPaneModel) configurationContent() string {
 		fmt.Fprintf(&out, "\nWARNING: The next %s will be UNVERIFIED; certificate and hostname checks are disabled.",
 			controlPaneOperationName(m.configOperation))
 	}
-	if m.validation != "" {
+	if m.validation != "" && m.focus != controlPaneStartFocus {
 		out.WriteString("\n")
 		out.WriteString(controlPaneStyles.warning.Render("Input error: " + m.validation))
 	}
@@ -825,10 +833,21 @@ func (m ControlPaneModel) configurationContent() string {
 	if m.catalog {
 		writeTLSControls(&out, m.tlsInputs, true, m.catalogPage)
 	}
+	if m.validation != "" && m.focus == controlPaneStartFocus {
+		out.WriteByte('\n')
+		out.WriteString(controlPaneStyles.warning.Render("Input error: " + m.validation))
+	}
+	out.WriteByte('\n')
+	if m.configOperation == testconfig.DiscoveryOperation {
+		out.WriteString("WARNING: Discovery makes multiple TLS connections (up to ")
+		fmt.Fprintf(&out, "%d in %d seconds)", httpscheck.DiscoveryMaxAttempts,
+			int(httpscheck.DiscoveryMaxDuration.Seconds()))
+		out.WriteString(" to test selected combinations; no HTTP request. Run only on systems you own or are authorized to assess, keep scope limited, and consider rate and impact.\n")
+	}
 	if m.focus == controlPaneStartFocus {
-		fmt.Fprintf(&out, "\n› [ Start %s ]", controlPaneStartLabel(m.configOperation))
+		fmt.Fprintf(&out, "› [ Start %s ]", controlPaneStartLabel(m.configOperation))
 	} else {
-		fmt.Fprintf(&out, "\n  [ Start %s ]", controlPaneStartLabel(m.configOperation))
+		fmt.Fprintf(&out, "  [ Start %s ]", controlPaneStartLabel(m.configOperation))
 	}
 	if m.focus == controlPaneSaveFocus {
 		out.WriteString("   › [ Save configuration ]")
@@ -1078,10 +1097,7 @@ func reportValue(value string) string {
 	return value
 }
 
-func (m ControlPaneModel) resultTarget() string {
-	return m.reportURL
-}
-
+// ViewContent returns the control pane's rendered content.
 func (m ControlPaneModel) ViewContent() string {
 	return m.View().Content
 }

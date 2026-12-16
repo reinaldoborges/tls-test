@@ -318,29 +318,34 @@ func writeResult(content *strings.Builder, result httpscheck.Result) {
 	if result.Failure != nil {
 		fmt.Fprintf(content, "Failure at %s stage: %s\n", result.Failure.Stage, result.Failure.Message)
 	}
-	if len(result.TLS.PeerCertificates) == 0 {
-		content.WriteString("Peer certificates: unavailable\n")
+	writeTLSCertificateDetails(content, result.TLS, "")
+}
+
+func writeTLSCertificateDetails(content *strings.Builder, result httpscheck.TLSResult, indent string) {
+	detailIndent := indent + "  "
+	if len(result.PeerCertificates) == 0 {
+		fmt.Fprintf(content, "%sPeer certificates: unavailable\n", indent)
 	} else {
-		fmt.Fprintf(content, "Peer certificates: %d\n", len(result.TLS.PeerCertificates))
-		for _, cert := range result.TLS.PeerCertificates {
-			fmt.Fprintf(content, "  Subject: %s\n", cert.Subject)
-			fmt.Fprintf(content, "  Issuer: %s\n", cert.Issuer)
-			fmt.Fprintf(content, "  Certificate public key: %s; certificate signature: %s\n", cert.PublicKey, cert.Signature)
-			fmt.Fprintf(content, "  Valid: %s through %s\n", cert.NotBefore.Format(time.RFC3339), cert.NotAfter.Format(time.RFC3339))
+		fmt.Fprintf(content, "%sPeer certificates: %d\n", indent, len(result.PeerCertificates))
+		for _, cert := range result.PeerCertificates {
+			fmt.Fprintf(content, "%sSubject: %s\n", detailIndent, cert.Subject)
+			fmt.Fprintf(content, "%sIssuer: %s\n", detailIndent, cert.Issuer)
+			fmt.Fprintf(content, "%sCertificate public key: %s; certificate signature: %s\n", detailIndent, cert.PublicKey, cert.Signature)
+			fmt.Fprintf(content, "%sValid: %s through %s\n", detailIndent, cert.NotBefore.Format(time.RFC3339), cert.NotAfter.Format(time.RFC3339))
 			if len(cert.DNSNames) > 0 {
-				fmt.Fprintf(content, "  DNS names: %s\n", strings.Join(cert.DNSNames, ", "))
+				fmt.Fprintf(content, "%sDNS names: %s\n", detailIndent, strings.Join(cert.DNSNames, ", "))
 			}
 		}
 	}
-	if len(result.TLS.VerifiedChains) == 0 {
-		content.WriteString("Verified chains: unavailable\n")
+	if len(result.VerifiedChains) == 0 {
+		fmt.Fprintf(content, "%sVerified chains: unavailable\n", indent)
 		return
 	}
-	fmt.Fprintf(content, "Verified chains: %d\n", len(result.TLS.VerifiedChains))
-	for chainIndex, chain := range result.TLS.VerifiedChains {
-		fmt.Fprintf(content, "  Chain %d:\n", chainIndex+1)
+	fmt.Fprintf(content, "%sVerified chains: %d\n", indent, len(result.VerifiedChains))
+	for chainIndex, chain := range result.VerifiedChains {
+		fmt.Fprintf(content, "%sChain %d:\n", detailIndent, chainIndex+1)
 		for _, cert := range chain {
-			fmt.Fprintf(content, "    %s\n", cert.Subject)
+			fmt.Fprintf(content, "%s%s\n", indent+"    ", cert.Subject)
 		}
 	}
 }
