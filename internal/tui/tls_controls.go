@@ -10,7 +10,7 @@ import (
 )
 
 func newTLSInputs() []textinput.Model {
-	labels := []string{"Min TLS (default 1.2): ", "Max TLS (default 1.3): ", "Cipher suites (default/none/names): ", "Allow legacy TLS 1.0/1.1? (yes/no): ", "Allow insecure suites? (yes/no): ", "Groups (default/none/names): ", "Disable hybrid groups? (yes/no): "}
+	labels := []string{"Min TLS (default 1.2): ", "Max TLS (default 1.3): ", "Cipher suites (default/none/names): ", "Allow legacy TLS 1.0/1.1? (yes/no): ", "Allow insecure suites? (yes/no): ", "Groups (default/none/names): ", "Disable hybrid groups? (yes/no): ", "Discovery versions (e.g. 1.2,1.3): "}
 	inputs := make([]textinput.Model, len(labels))
 	for i, label := range labels {
 		inputs[i] = textinput.New()

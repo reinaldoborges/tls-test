@@ -17,20 +17,22 @@ type Service interface {
 }
 
 type Model struct {
-	service     Service
-	input       textinput.Model
-	caInput     textinput.Model
-	trust       trustMode
-	tlsInputs   []textinput.Model
-	focused     int
-	catalog     bool
-	catalogPage int
-	width       int
-	height      int
-	scroll      int
-	result      *httpscheck.Result
-	running     bool
-	focusCmd    tea.Cmd
+	service         Service
+	input           textinput.Model
+	caInput         textinput.Model
+	trust           trustMode
+	tlsInputs       []textinput.Model
+	focused         int
+	catalog         bool
+	catalogPage     int
+	width           int
+	height          int
+	scroll          int
+	result          *httpscheck.Result
+	discovery       *httpscheck.DiscoveryResult
+	cancelDiscovery context.CancelFunc
+	running         bool
+	focusCmd        tea.Cmd
 }
 
 type resultMsg httpscheck.Result
@@ -62,6 +64,12 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.result = &result
 		m.running = false
 		return m, nil
+	case discoveryMsg:
+		result := httpscheck.DiscoveryResult(message)
+		m.discovery = &result
+		m.running = false
+		m.cancelDiscovery = nil
+		return m, nil
 	case tea.KeyPressMsg:
 		if message.Code == 'c' && message.Mod&tea.ModCtrl != 0 {
 			return m, tea.Quit
@@ -71,7 +79,13 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		if m.running {
+			if message.Code == 'x' && message.Mod&tea.ModCtrl != 0 && m.cancelDiscovery != nil {
+				m.cancelDiscovery()
+			}
 			return m, nil
+		}
+		if message.Code == 's' && message.Mod&tea.ModCtrl != 0 {
+			return m.startDiscovery()
 		}
 		if message.Code == 't' && message.Mod&tea.ModCtrl != 0 {
 			m.scroll = 0
@@ -107,6 +121,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			m.running = true
 			m.result = nil
+			m.discovery = nil
 			m.scroll = 0
 			mode := m.trust
 			if mode == trustUnverified {
@@ -172,12 +187,22 @@ func (m Model) content() string {
 	content.WriteByte('\n')
 	writeTLSControls(&content, m.tlsInputs, m.catalog, m.catalogPage)
 	content.WriteString("\nPress Tab to change fields; Enter to run one HTTPS GET. Redirects are not followed. Press Ctrl+C to quit.\n")
+	content.WriteString("Ctrl+S starts separate discovery using the selected versions, suites and groups; Ctrl+X cancels it.\n")
+	fmt.Fprintf(&content, "Discovery limits: %d attempts, %s total, %s per attempt. TLS 1.3 suite enumeration is unsupported.\n",
+		httpscheck.DiscoveryMaxAttempts, httpscheck.DiscoveryMaxDuration, httpscheck.DiscoveryAttemptTimeout)
 	if m.running {
-		content.WriteString("\nRunning one HTTPS test…\n")
+		if m.cancelDiscovery != nil {
+			content.WriteString("\nRunning discovery… Ctrl+X cancels.\n")
+		} else {
+			content.WriteString("\nRunning one HTTPS test…\n")
+		}
 	}
 	if m.result != nil {
 		content.WriteString("\n")
 		writeResult(&content, *m.result)
+	}
+	if m.discovery != nil {
+		writeDiscovery(&content, *m.discovery)
 	}
 	return content.String()
 }
