@@ -1,6 +1,7 @@
 package main
 
 import (
+	"flag"
 	"fmt"
 	"os"
 
@@ -11,7 +12,15 @@ import (
 )
 
 func main() {
-	program := tea.NewProgram(tui.NewModel(httpscheck.NewService()))
+	controlPane := flag.Bool("control-pane", false, "start the temporary, limited HTTPS control pane")
+	flag.Parse()
+
+	service := httpscheck.NewService()
+	var model tea.Model = tui.NewModel(service)
+	if *controlPane {
+		model = tui.NewControlPaneModel(service)
+	}
+	program := tea.NewProgram(model)
 	if _, err := program.Run(); err != nil {
 		fmt.Fprintln(os.Stderr, "terminal application failed:", err)
 		os.Exit(1)
