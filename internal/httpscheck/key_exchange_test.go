@@ -1,0 +1,153 @@
+package httpscheck
+
+import (
+	"context"
+	"crypto/mldsa"
+	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
+	"encoding/pem"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestKeyExchangeRestrictionAndObservation(t *testing.T) {
+	server := httptest.NewUnstartedServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	server.TLS = &tls.Config{MinVersion: tls.VersionTLS13, CurvePreferences: []tls.CurveID{tls.X25519}}
+	server.StartTLS()
+	defer server.Close()
+	config := Config{URL: server.URL, AdditionalCAPEM: serverCertificatePEM(t, server), TLS: TLSOptions{
+		Groups: []tls.CurveID{tls.CurveP256},
+	}}
+	result := NewService().Run(context.Background(), config)
+	if result.Failure == nil || result.Failure.Stage != StageTLS {
+		t.Fatalf("disjoint groups must fail: %+v", result)
+	}
+	config.TLS.Groups = []tls.CurveID{tls.X25519}
+	result = NewService().Run(context.Background(), config)
+	if result.Failure != nil || !result.TLS.NegotiatedGroup.Available || result.TLS.NegotiatedGroup.Value != "X25519" ||
+		result.TLS.ExchangeClass != "classical" {
+		t.Fatalf("matching group and classification: %+v", result)
+	}
+}
+
+func TestKeyExchangeGroupValidation(t *testing.T) {
+	tests := []struct {
+		options TLSOptions
+		message string
+	}{
+		{TLSOptions{Groups: []tls.CurveID{}}, "empty"},
+		{TLSOptions{Groups: []tls.CurveID{0xffff}}, "unsupported"},
+		{TLSOptions{Groups: []tls.CurveID{tls.MLKEM1024}, MaxVersion: tls.VersionTLS12}, "TLS 1.3"},
+		{TLSOptions{Groups: []tls.CurveID{tls.X25519MLKEM768}, DisableHybrid: true}, "conflicts"},
+		{TLSOptions{Groups: []tls.CurveID{tls.X25519}, CipherSuites: []uint16{tls.TLS_RSA_WITH_AES_128_GCM_SHA256}}, "conflicts"},
+	}
+	for _, tt := range tests {
+		result := NewService().Run(context.Background(), Config{URL: "https://127.0.0.1:1", TLS: tt.options})
+		if result.Failure == nil || result.Failure.Stage != StageInput || !strings.Contains(result.Failure.Message, tt.message) {
+			t.Errorf("%+v: expected input failure containing %q: %+v", tt.options, tt.message, result.Failure)
+		}
+	}
+}
+
+func TestPostQuantumGroupNegotiation(t *testing.T) {
+	for _, tt := range []struct {
+		group      tls.CurveID
+		class      string
+		components string
+	}{
+		{tls.X25519MLKEM768, "hybrid", "X25519, ML-KEM-768"},
+		{tls.SecP256r1MLKEM768, "hybrid", "P-256, ML-KEM-768"},
+		{tls.SecP384r1MLKEM1024, "hybrid", "P-384, ML-KEM-1024"},
+		{tls.MLKEM1024, "pure-PQC", "ML-KEM-1024"},
+	} {
+		t.Run(tt.group.String(), func(t *testing.T) {
+			server := httptest.NewUnstartedServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+			server.TLS = &tls.Config{MinVersion: tls.VersionTLS13, CurvePreferences: []tls.CurveID{tt.group}}
+			server.StartTLS()
+			defer server.Close()
+			result := NewService().Run(context.Background(), Config{URL: server.URL, AdditionalCAPEM: serverCertificatePEM(t, server), TLS: TLSOptions{Groups: []tls.CurveID{tt.group}}})
+			if result.Failure != nil || result.TLS.NegotiatedGroup.Value != tt.group.String() ||
+				result.TLS.ExchangeClass != tt.class || strings.Join(result.TLS.ExchangeComponents, ", ") != tt.components {
+				t.Fatalf("unexpected exchange: %+v", result)
+			}
+		})
+	}
+}
+
+func TestRSAExchangeCannotBypassGroupRestrictions(t *testing.T) {
+	server := httptest.NewUnstartedServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	server.TLS = &tls.Config{MinVersion: tls.VersionTLS12, MaxVersion: tls.VersionTLS12, CipherSuites: []uint16{tls.TLS_RSA_WITH_AES_128_GCM_SHA256}}
+	server.StartTLS()
+	defer server.Close()
+	config := Config{URL: server.URL, AdditionalCAPEM: serverCertificatePEM(t, server), TLS: TLSOptions{
+		MaxVersion: tls.VersionTLS12, CipherSuites: []uint16{tls.TLS_RSA_WITH_AES_128_GCM_SHA256}, AllowInsecureCiphers: true,
+	}}
+	result := NewService().Run(context.Background(), config)
+	if result.Failure != nil || result.TLS.NegotiatedGroup.Available || result.TLS.ExchangeClass != "RSA key exchange" ||
+		!strings.Contains(result.TLS.NegotiatedGroup.Reason, "no negotiated group") {
+		t.Fatalf("RSA exchange: %+v", result)
+	}
+	t.Setenv("GODEBUG", "tlsrsakex=1")
+	config.TLS.CipherSuites = nil
+	config.TLS.DisableHybrid = true
+	result = NewService().Run(context.Background(), config)
+	if result.Failure == nil || result.Failure.Stage != StageTLS {
+		t.Fatalf("restricted group bypassed by RSA: %+v", result)
+	}
+}
+
+func TestMLDSACertificateWithHybridExchange(t *testing.T) {
+	key, err := mldsa.GenerateKey(mldsa.MLDSA65())
+	if err != nil {
+		t.Skipf("ML-DSA locally unavailable: %v", err)
+	}
+
+	template := &x509.Certificate{
+		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour),
+		IPAddresses: []net.IP{net.ParseIP("127.0.0.1")},
+		KeyUsage:    x509.KeyUsageDigitalSignature | x509.KeyUsageCertSign,
+		ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+		IsCA:        true, BasicConstraintsValid: true,
+	}
+	der, err := x509.CreateCertificate(rand.Reader, template, template, key.Public(), key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := httptest.NewUnstartedServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	server.TLS = &tls.Config{MinVersion: tls.VersionTLS13, CurvePreferences: []tls.CurveID{tls.X25519MLKEM768},
+		Certificates: []tls.Certificate{{Certificate: [][]byte{der}, PrivateKey: key}},
+	}
+	server.StartTLS()
+	defer server.Close()
+	result := NewService().Run(context.Background(), Config{
+		URL: server.URL, AdditionalCAPEM: pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}),
+		TLS: TLSOptions{Groups: []tls.CurveID{tls.X25519MLKEM768}},
+	})
+	if result.Failure != nil || result.Verification.Status != StatusSucceeded || result.TLS.ExchangeClass != "hybrid" ||
+		len(result.TLS.PeerCertificates) != 1 || !strings.Contains(result.TLS.PeerCertificates[0].PublicKey, "ML-DSA") ||
+		result.TLS.HandshakeSignature.Available {
+		t.Fatalf("ML-DSA certificate with hybrid exchange: %+v", result)
+	}
+}
+
+func TestDisabledHybridAndLocalPolicy(t *testing.T) {
+	server := httptest.NewUnstartedServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	server.TLS = &tls.Config{MinVersion: tls.VersionTLS13, CurvePreferences: []tls.CurveID{tls.X25519MLKEM768}}
+	server.StartTLS()
+	defer server.Close()
+	config := Config{URL: server.URL, AdditionalCAPEM: serverCertificatePEM(t, server), TLS: TLSOptions{DisableHybrid: true}}
+	result := NewService().Run(context.Background(), config)
+	if result.Failure == nil || result.Failure.Stage != StageTLS {
+		t.Fatalf("disabled hybrid exchange must not negotiate: %+v", result)
+	}
+	t.Setenv("GODEBUG", "tlskex=pq")
+	result = NewService().Run(context.Background(), config)
+	if result.Failure == nil || result.Failure.Stage != StageInput || !strings.Contains(result.Failure.Message, "local") {
+		t.Fatalf("local restriction must not be silently ignored: %+v", result)
+	}
+}

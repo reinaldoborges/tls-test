@@ -54,8 +54,8 @@ func TestRunGETReportsNegotiatedHTTPAndBoundsBody(t *testing.T) {
 	if len(result.TLS.VerifiedChains) == 0 {
 		t.Fatalf("verified certificate chains were not retained: %+v", result.TLS)
 	}
-	if result.TLS.NegotiatedGroup.Available {
-		t.Fatalf("Go's unavailable negotiated group was reported as available: %+v", result.TLS.NegotiatedGroup)
+	if !result.TLS.NegotiatedGroup.Available || result.TLS.HandshakeSignature.Available || result.TLS.HandshakeSignature.Reason == "" {
+		t.Fatalf("negotiated group or unavailable signature scheme: %+v", result.TLS)
 	}
 }
 
