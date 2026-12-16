@@ -2,9 +2,12 @@ package tui
 
 import (
 	"context"
+	"crypto/tls"
 	"encoding/pem"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -13,6 +16,7 @@ import (
 
 	"charm.land/bubbles/v2/spinner"
 	"github.com/reinaldoborges/tls-test/internal/httpscheck"
+	"github.com/reinaldoborges/tls-test/internal/testconfig"
 )
 
 type controlPaneTestService struct {
@@ -41,15 +45,15 @@ func TestControlPaneRequiresFocusedStartAndReportsResult(t *testing.T) {
 	}
 	view := model.View().Content
 	for _, expected := range []string{
-		"Configuration", "Execution", "Report", "unavailable",
-		"Tab/Shift+Tab", "Left/Right: URL editing", "Start",
+		"Configuration", "Execution", "Report", "Min TLS", "Trust:",
+		"Tab/Shift+Tab", "Left/Right: text editing",
 	} {
 		if !strings.Contains(view, expected) {
 			t.Fatalf("initial pane omitted %q: %s", expected, view)
 		}
 	}
 
-	model.urlInput.SetValue("https://example.test/")
+	model.input.SetValue("https://example.test/")
 	next, command := model.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 	model = next.(ControlPaneModel)
 	if command != nil || service.calls != 0 {
@@ -68,11 +72,7 @@ func TestControlPaneRequiresFocusedStartAndReportsResult(t *testing.T) {
 	}
 	next, command = model.Update(tea.KeyPressMsg{Code: '1', Mod: tea.ModAlt})
 	model = next.(ControlPaneModel)
-	next, command = model.Update(tea.KeyPressMsg{Code: tea.KeyTab})
-	model = next.(ControlPaneModel)
-	if command != nil || service.calls != 0 {
-		t.Fatal("navigation initiated an HTTPS request")
-	}
+	model = focusControlPaneStart(t, model)
 	next, command = model.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 	model = next.(ControlPaneModel)
 	if command == nil || service.calls != 0 {
@@ -105,13 +105,362 @@ func TestControlPaneRequiresFocusedStartAndReportsResult(t *testing.T) {
 	}
 }
 
+func TestControlPaneExposesHTTPSConfigurationControls(t *testing.T) {
+	model := NewControlPaneModel(&controlPaneTestService{})
+	view := model.View().Content
+	for _, expected := range []string{"Min TLS", "Max TLS", "Cipher suites", "Allow legacy", "Allow insecure"} {
+		if !strings.Contains(view, expected) {
+			t.Errorf("configuration omitted %q: %s", expected, view)
+		}
+	}
+	if strings.Contains(view, "unavailable") {
+		t.Fatalf("full HTTPS controls are still advertised as unavailable: %s", view)
+	}
+	for model.focus != controlPaneGroupsFocus {
+		model, _ = pressControlPaneKey(t, model, tea.KeyTab)
+	}
+	view = model.View().Content
+	assertControlPaneFitsMinimumTerminal(t, model)
+	for _, expected := range append(controlPaneGroupNames, "Default (Go-managed group preference)") {
+		if !strings.Contains(view, expected) {
+			t.Errorf("group multi-select omitted %q: %s", expected, view)
+		}
+	}
+	model, _ = pressControlPaneKey(t, model, ' ')
+	if model.defaultGroupSelected || !model.selectedGroups[0] || model.tlsInputs[5].Value() != "X25519" {
+		t.Fatal("selecting a group did not replace the exclusive default selection")
+	}
+	model, _ = pressControlPaneKey(t, model, ' ')
+	if !model.selectedGroups[0] || model.validation == "" {
+		t.Fatal("empty explicit group selection was not rejected")
+	}
+	for range len(controlPaneGroupNames) {
+		model, _ = pressControlPaneKey(t, model, tea.KeyDown)
+	}
+	model, _ = pressControlPaneKey(t, model, ' ')
+	if !model.defaultGroupSelected || anySelected(model.selectedGroups) ||
+		model.tlsInputs[5].Value() != "default" {
+		t.Fatal("selecting Default did not clear the explicit groups")
+	}
+	for model.focus != controlPaneTrustFocus {
+		model, _ = pressControlPaneKey(t, model, tea.KeyTab)
+	}
+	model, _ = pressControlPaneKey(t, model, tea.KeyEnter)
+	if model.trust != trustSystemAndCustom {
+		t.Fatalf("trust control did not advance to system + custom CA: %s", model.trust)
+	}
+	model, _ = pressControlPaneKey(t, model, tea.KeyPressMsg{Code: 'l', Mod: tea.ModCtrl})
+	if !model.catalog || !strings.Contains(model.View().Content, "Implemented TLS") {
+		t.Fatal("Ctrl+L did not expose the cipher-suite catalog")
+	}
+	model, _ = pressControlPaneKey(t, model, tea.KeyPressMsg{Code: 'n', Mod: tea.ModCtrl})
+	if model.catalogPage != 1 || !strings.Contains(model.View().Content, "page 2/") {
+		t.Fatal("Ctrl+N did not advance the cipher-suite catalog")
+	}
+	for model.focus != controlPaneSaveFocus {
+		model, _ = pressControlPaneKey(t, model, tea.KeyTab)
+	}
+	if !strings.Contains(model.View().Content, "Save configuration") {
+		t.Fatal("save action was not keyboard reachable")
+	}
+	model, _ = pressControlPaneKey(t, model, tea.KeyTab)
+	if model.focus != controlPaneLoadFocus || !strings.Contains(model.View().Content, "Load configuration") {
+		t.Fatal("load action was not keyboard reachable")
+	}
+}
+
+func TestControlPaneMapsTLSAndCustomTrustIntoHTTPSRun(t *testing.T) {
+	fixture := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer fixture.Close()
+	fixtureCA := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: fixture.Certificate().Raw})
+
+	serviceCalls := 0
+	var observed httpscheck.Config
+	service := controlPaneServiceFunc(func(ctx context.Context, config httpscheck.Config) httpscheck.Result {
+		serviceCalls++
+		observed = config
+		return httpscheck.NewService().Run(ctx, config)
+	})
+	model := NewControlPaneModel(service)
+	model.input.SetValue(fixture.URL)
+	model.tlsInputs[0].SetValue("1.2")
+	model.tlsInputs[1].SetValue("1.2")
+	model.tlsInputs[2].SetValue("TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256")
+	model.tlsInputs[3].SetValue("yes")
+	model.tlsInputs[4].SetValue("yes")
+	model.tlsInputs[6].SetValue("yes")
+	model.trust = trustCustomOnly
+	model.hasEmbeddedCA = true
+	model.embeddedCAPEM = fixtureCA
+	model.selectedGroups[0] = true
+	model.defaultGroupSelected = false
+	model.syncGroupInput()
+	model = focusControlPaneStart(t, model)
+	model, command := pressControlPaneKey(t, model, tea.KeyEnter)
+	if command == nil {
+		t.Fatal("configured HTTPS request did not start")
+	}
+	model, _ = applyControlPaneCommand(t, model, command)
+	if serviceCalls != 1 {
+		t.Fatalf("service calls = %d, want one configured HTTPS test", serviceCalls)
+	}
+	got := observed
+	if !got.TrustOnlyCustomRoots || got.SkipVerification || !got.CustomCARequested ||
+		string(got.AdditionalCAPEM) != string(fixtureCA) ||
+		got.TLS.MinVersion != tls.VersionTLS12 || got.TLS.MaxVersion != tls.VersionTLS12 ||
+		!got.TLS.AllowLegacy || !got.TLS.AllowInsecureCiphers ||
+		len(got.TLS.CipherSuites) != 1 || got.TLS.CipherSuites[0] != tls.TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256 ||
+		!got.TLS.DisableHybrid || len(got.TLS.Groups) != 1 || got.TLS.Groups[0] != tls.X25519 {
+		t.Fatalf("configured HTTPS values were not applied to the service: %+v", got)
+	}
+	if model.result == nil || model.result.Verification.Status != httpscheck.StatusSucceeded ||
+		model.result.TLS.Version != "TLS 1.2" ||
+		model.result.TLS.CipherSuite != "TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256" ||
+		!model.result.TLS.NegotiatedGroup.Available || model.result.TLS.NegotiatedGroup.Value != "X25519" {
+		t.Fatalf("custom-root HTTPS run did not negotiate requested parameters: %+v", model.result)
+	}
+}
+
+func TestControlPaneUnverifiedRunWarnsAndResetsTrust(t *testing.T) {
+	service := &controlPaneTestService{result: httpscheck.Result{
+		Verification: httpscheck.VerificationResult{Status: httpscheck.StatusUnverified},
+		HTTP:         httpcheckSuccess(),
+	}}
+	model := NewControlPaneModel(service)
+	model.input.SetValue("https://example.test/")
+	model.trust = trustUnverified
+	if !strings.Contains(model.View().Content, "UNVERIFIED") {
+		t.Fatal("configuration did not warn before an unverified run")
+	}
+	model = focusControlPaneStart(t, model)
+	model, command := pressControlPaneKey(t, model, tea.KeyEnter)
+	if command == nil || !model.runUnverified || model.trust != trustSystem {
+		t.Fatal("unverified start did not mark the run and reset editable trust to system")
+	}
+	if view := model.View().Content; !strings.Contains(view, "UNVERIFIED") {
+		t.Fatalf("active unverified run was not prominently identified: %s", view)
+	}
+	assertControlPaneFitsMinimumTerminal(t, model)
+	model, _ = applyControlPaneCommand(t, model, command)
+	model, _ = pressControlPaneKey(t, model, tea.KeyPressMsg{Code: '3', Mod: tea.ModAlt})
+	if view := model.View().Content; !strings.Contains(view, "UNVERIFIED") {
+		t.Fatalf("unverified report was not prominently identified: %s", view)
+	}
+	if service.calls != 1 || !service.config.SkipVerification || service.config.CustomCARequested {
+		t.Fatalf("unverified settings were not honored: calls=%d config=%+v", service.calls, service.config)
+	}
+}
+
+func TestControlPaneOnlyRequiresCAFileForCustomTrust(t *testing.T) {
+	missingCA := filepath.Join(controlPaneTestDirectory(t), "missing-ca.pem")
+	service := &controlPaneTestService{result: httpscheck.Result{HTTP: httpcheckSuccess()}}
+	model := NewControlPaneModel(service)
+	model.input.SetValue("https://example.test/")
+	model.caInput.SetValue(missingCA)
+	model = focusControlPaneStart(t, model)
+	model, command := pressControlPaneKey(t, model, tea.KeyEnter)
+	if command == nil {
+		t.Fatal("unused CA path blocked a system-trust request")
+	}
+	model, _ = applyControlPaneCommand(t, model, command)
+	if service.calls != 1 {
+		t.Fatal("system-trust request did not reach service")
+	}
+
+	model, _ = pressControlPaneKey(t, model, tea.KeyPressMsg{Code: '1', Mod: tea.ModAlt})
+	model.trust = trustCustomOnly
+	model.result = &httpscheck.Result{HTTP: httpcheckSuccess()}
+	prior := model.result
+	model = focusControlPaneStart(t, model)
+	model, command = pressControlPaneKey(t, model, tea.KeyEnter)
+	if command != nil || service.calls != 1 ||
+		!strings.Contains(model.validation, "could not open CA file") || model.result != prior {
+		t.Fatalf("missing custom CA did not fail safely: cmd=%t calls=%d validation=%q",
+			command != nil, service.calls, model.validation)
+	}
+}
+
+func TestControlPaneSavesAndLoadsHTTPSConfigurationWithoutRunning(t *testing.T) {
+	service := &controlPaneTestService{}
+	model := NewControlPaneModel(service)
+	model.input.SetValue("https://saved.example/path")
+	model.trust = trustUnverified
+	model.tlsInputs[0].SetValue("1.2")
+	model.tlsInputs[1].SetValue("1.3")
+	model.tlsInputs[2].SetValue("default")
+	model.tlsInputs[6].SetValue("yes")
+	model.selectedGroups[0], model.selectedGroups[1] = true, true
+	model.defaultGroupSelected = false
+	model.syncGroupInput()
+	path := filepath.Join(controlPaneTestDirectory(t), "https-config.json")
+
+	for model.focus != controlPaneSaveFocus {
+		model, _ = pressControlPaneKey(t, model, tea.KeyTab)
+	}
+	model, _ = pressControlPaneKey(t, model, tea.KeyEnter)
+	assertControlPaneFitsMinimumTerminal(t, model)
+	if view := model.View().Content; !strings.Contains(view, "sensitive data") ||
+		!strings.Contains(view, "Configuration file:") {
+		t.Fatalf("guarded save prompt was not shown: %s", view)
+	}
+	model, _ = pasteControlPaneText(t, model, path)
+	model, _ = pressControlPaneKey(t, model, tea.KeyEnter)
+	if model.persistence.mode != persistenceInactive || !strings.Contains(model.persistence.status, "saved") {
+		t.Fatalf("save did not complete through the control pane: %s", model.persistence.status)
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm() != 0o600 {
+		t.Fatalf("saved configuration permissions = %o, want 600", info.Mode().Perm())
+	}
+	saved, err := testconfig.Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if saved.Operation != testconfig.HTTPSOperation || saved.URL != "https://saved.example/path" ||
+		saved.TrustPolicy != testconfig.TrustUnverified || saved.TLS.Groups != "X25519,CurveP256" ||
+		saved.TLS.DisableHybrid != "yes" {
+		t.Fatalf("saved HTTPS inputs were not preserved: %+v", saved)
+	}
+
+	model.input.SetValue("https://edited.example/")
+	model.trust = trustSystem
+	model.tlsInputs[5].SetValue("default")
+	for model.focus != controlPaneLoadFocus {
+		model, _ = pressControlPaneKey(t, model, tea.KeyTab)
+	}
+	model, _ = pressControlPaneKey(t, model, tea.KeyEnter)
+	model, _ = pasteControlPaneText(t, model, path)
+	model, _ = pressControlPaneKey(t, model, tea.KeyEnter)
+	if model.input.Value() != "https://saved.example/path" ||
+		model.trust != trustUnverified ||
+		model.tlsInputs[5].Value() != "X25519,CurveP256" ||
+		!strings.Contains(model.View().Content, "UNVERIFIED") {
+		t.Fatalf("load did not restore HTTPS settings and warning: %s", model.View().Content)
+	}
+	if service.calls != 0 || model.running {
+		t.Fatal("loading a configuration initiated a network request")
+	}
+}
+
+func TestControlPaneRejectsDiscoveryConfigurationWithoutChangingState(t *testing.T) {
+	directory := controlPaneTestDirectory(t)
+	path := filepath.Join(directory, "discovery-config.json")
+	discovery := testconfig.Config{
+		FormatVersion:     testconfig.CurrentFormatVersion,
+		Operation:         testconfig.DiscoveryOperation,
+		URL:               "https://discovery.example/",
+		TrustPolicy:       testconfig.TrustSystem,
+		TLS:               testconfig.TLSSettings{},
+		DiscoveryVersions: "1.3",
+	}
+	if err := testconfig.Save(path, discovery, false); err != nil {
+		t.Fatal(err)
+	}
+
+	service := &controlPaneTestService{}
+	model := NewControlPaneModel(service)
+	model.input.SetValue("https://keep.example/")
+	model.reportURL = "https://previous.example/"
+	model.result = &httpscheck.Result{HTTP: httpcheckSuccess()}
+	for model.focus != controlPaneLoadFocus {
+		model, _ = pressControlPaneKey(t, model, tea.KeyTab)
+	}
+	model, _ = pressControlPaneKey(t, model, tea.KeyEnter)
+	model, _ = pasteControlPaneText(t, model, path)
+	model, _ = pressControlPaneKey(t, model, tea.KeyEnter)
+	if model.input.Value() != "https://keep.example/" || model.reportURL != "https://previous.example/" ||
+		model.result == nil || !strings.Contains(model.persistence.status, "Discovery configuration is unavailable") {
+		t.Fatalf("discovery config changed HTTPS inputs/report or was not explained: status=%q view=%s",
+			model.persistence.status, model.View().Content)
+	}
+	model, _ = pressControlPaneKey(t, model, tea.KeyPressMsg{Code: '3', Mod: tea.ModAlt})
+	if !strings.Contains(model.View().Content, "HTTP: succeeded (200)") {
+		t.Fatalf("rejecting discovery configuration lost the prior report: %s", model.View().Content)
+	}
+	if service.calls != 0 {
+		t.Fatalf("loading discovery configuration ran an HTTPS request: %d calls", service.calls)
+	}
+}
+
+func TestControlPaneSaveRequiresOverwriteConfirmationAndShowsFilesystemErrors(t *testing.T) {
+	directory := controlPaneTestDirectory(t)
+	path := filepath.Join(directory, "existing.json")
+	initial := testconfig.Config{
+		FormatVersion: testconfig.CurrentFormatVersion,
+		Operation:     testconfig.HTTPSOperation,
+		URL:           "https://before.example/",
+		TrustPolicy:   testconfig.TrustSystem,
+	}
+	if err := testconfig.Save(path, initial, false); err != nil {
+		t.Fatal(err)
+	}
+
+	model := NewControlPaneModel(&controlPaneTestService{})
+	model.input.SetValue("https://after.example/")
+	for model.focus != controlPaneSaveFocus {
+		model, _ = pressControlPaneKey(t, model, tea.KeyTab)
+	}
+	model, _ = pressControlPaneKey(t, model, tea.KeyEnter)
+	model, _ = pasteControlPaneText(t, model, path)
+	model, _ = pressControlPaneKey(t, model, tea.KeyEnter)
+	if model.persistence.mode != persistenceConfirmOverwrite ||
+		!strings.Contains(model.View().Content, "Overwrite") {
+		t.Fatalf("existing configuration was not guarded by overwrite confirmation: %s", model.View().Content)
+	}
+	before, err := testconfig.Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if before.URL != initial.URL {
+		t.Fatal("existing configuration changed before overwrite confirmation")
+	}
+	model, _ = pressControlPaneKey(t, model, tea.KeyEscape)
+	if model.persistence.mode != persistenceInactive {
+		t.Fatal("Escape did not cancel overwrite confirmation")
+	}
+	afterCancel, err := testconfig.Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if afterCancel.URL != initial.URL {
+		t.Fatal("cancelled overwrite changed the existing file")
+	}
+
+	for model.focus != controlPaneSaveFocus {
+		model, _ = pressControlPaneKey(t, model, tea.KeyTab)
+	}
+	model, _ = pressControlPaneKey(t, model, tea.KeyEnter)
+	model, _ = pasteControlPaneText(t, model, path)
+	model, _ = pressControlPaneKey(t, model, tea.KeyEnter)
+	model, _ = pressControlPaneKey(t, model, tea.KeyEnter)
+	replaced, err := testconfig.Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if replaced.URL != "https://after.example/" {
+		t.Fatalf("confirmed overwrite URL = %q", replaced.URL)
+	}
+
+	model, _ = pressControlPaneKey(t, model, tea.KeyEnter)
+	model, _ = pasteControlPaneText(t, model, filepath.Join(directory, "missing", "config.json"))
+	model, _ = pressControlPaneKey(t, model, tea.KeyEnter)
+	if !strings.Contains(model.persistence.status, "could not create configuration") {
+		t.Fatalf("filesystem error was not surfaced: %s", model.View().Content)
+	}
+}
+
 func TestControlPaneInvalidStartPreservesPreviousReport(t *testing.T) {
 	service := &controlPaneTestService{result: httpscheck.Result{
 		HTTP: httpcheckSuccess(),
 	}}
 	model := NewControlPaneModel(service)
-	model.urlInput.SetValue("https://example.test/")
-	model, _ = pressControlPaneKey(t, model, tea.KeyTab)
+	model.input.SetValue("https://example.test/")
+	model = focusControlPaneStart(t, model)
 	model, command := pressControlPaneKey(t, model, tea.KeyEnter)
 	if command == nil {
 		t.Fatal("valid URL was not accepted")
@@ -124,8 +473,8 @@ func TestControlPaneInvalidStartPreservesPreviousReport(t *testing.T) {
 	}
 
 	model, _ = pressControlPaneKey(t, model, tea.KeyPressMsg{Code: '1', Mod: tea.ModAlt})
-	model.urlInput.SetValue("http://example.test/")
-	model, _ = pressControlPaneKey(t, model, tea.KeyTab)
+	model.input.SetValue("http://example.test/")
+	model = focusControlPaneStart(t, model)
 	model, command = pressControlPaneKey(t, model, tea.KeyEnter)
 	if command != nil || service.calls != 1 {
 		t.Fatal("an invalid URL started a request")
@@ -141,7 +490,25 @@ func TestControlPaneInvalidStartPreservesPreviousReport(t *testing.T) {
 	}
 
 	model, _ = pressControlPaneKey(t, model, tea.KeyPressMsg{Code: '1', Mod: tea.ModAlt})
-	model.urlInput.SetValue("https://new.example/")
+	model.input.SetValue("https://example.test/")
+	model.tlsInputs[0].SetValue("1.3")
+	model.tlsInputs[1].SetValue("1.2")
+	model = focusControlPaneStart(t, model)
+	model, command = pressControlPaneKey(t, model, tea.KeyEnter)
+	if command != nil || service.calls != 1 || !strings.Contains(model.validation, "invalid TLS version range") {
+		t.Fatalf("invalid TLS range started a request or lost its validation: cmd=%t calls=%d validation=%q",
+			command != nil, service.calls, model.validation)
+	}
+	model, _ = pressControlPaneKey(t, model, tea.KeyPressMsg{Code: '3', Mod: tea.ModAlt})
+	if view := model.View().Content; !strings.Contains(view, "HTTP: succeeded (200)") {
+		t.Fatalf("invalid TLS range destroyed the previous report: %s", view)
+	}
+
+	model, _ = pressControlPaneKey(t, model, tea.KeyPressMsg{Code: '1', Mod: tea.ModAlt})
+	model.tlsInputs[0].SetValue("")
+	model.tlsInputs[1].SetValue("")
+	model.input.SetValue("https://new.example/")
+	model = focusControlPaneStart(t, model)
 	model, command = pressControlPaneKey(t, model, tea.KeyEnter)
 	if command == nil || model.result != nil || !model.running {
 		t.Fatal("a valid start did not clear the previous report")
@@ -163,8 +530,8 @@ func TestControlPaneAreaNavigationAndResizeDoNotCancelRun(t *testing.T) {
 	service := &controlPaneTestService{result: httpscheck.Result{HTTP: httpcheckSuccess()}}
 	model := NewControlPaneModel(service)
 	model.width, model.height = 80, 25
-	model.urlInput.SetValue("https://example.test/")
-	model, _ = pressControlPaneKey(t, model, tea.KeyTab)
+	model.input.SetValue("https://example.test/")
+	model = focusControlPaneStart(t, model)
 	model, command := pressControlPaneKey(t, model, tea.KeyEnter)
 	if command == nil || !model.running {
 		t.Fatal("explicit start did not enter the running state")
@@ -183,7 +550,7 @@ func TestControlPaneAreaNavigationAndResizeDoNotCancelRun(t *testing.T) {
 	model, _ = pressControlPaneKey(t, model, tea.KeyPressMsg{Code: tea.KeyTab, Mod: tea.ModShift})
 	next, _ = model.Update(tea.KeyPressMsg{Code: 'x'})
 	model = next.(ControlPaneModel)
-	if model.urlInput.Value() != "https://example.test/" {
+	if model.input.Value() != "https://example.test/" {
 		t.Fatal("configuration remained editable while the HTTPS request was running")
 	}
 	model, _ = pressControlPaneKey(t, model, tea.KeyTab)
@@ -215,8 +582,8 @@ func TestControlPaneShowsFailureReport(t *testing.T) {
 		},
 	}}
 	model := NewControlPaneModel(service)
-	model.urlInput.SetValue("https://example.test/")
-	model, _ = pressControlPaneKey(t, model, tea.KeyTab)
+	model.input.SetValue("https://example.test/")
+	model = focusControlPaneStart(t, model)
 	model, command := pressControlPaneKey(t, model, tea.KeyEnter)
 	if command == nil {
 		t.Fatal("valid URL was not accepted")
@@ -232,36 +599,36 @@ func TestControlPaneShowsFailureReport(t *testing.T) {
 func TestControlPaneKeyboardNavigationKeepsHorizontalEditing(t *testing.T) {
 	service := &controlPaneTestService{}
 	model := NewControlPaneModel(service)
-	if !model.urlInput.Focused() {
+	if !model.input.Focused() {
 		t.Fatal("URL input is not focused initially")
 	}
 	next, _ := model.Update(tea.PasteMsg{Content: "https://example.test/"})
 	model = next.(ControlPaneModel)
-	if model.urlInput.Value() != "https://example.test/" {
+	if model.input.Value() != "https://example.test/" {
 		t.Fatal("pasting a URL did not edit the focused input")
 	}
-	model.urlInput.SetValue("https://example.test/")
-	model.urlInput.CursorEnd()
+	model.input.SetValue("https://example.test/")
+	model.input.CursorEnd()
 	model, _ = pressControlPaneKey(t, model, tea.KeyPressMsg{Code: tea.KeyLeft})
-	if position := model.urlInput.Position(); position != len("https://example.test/")-1 {
+	if position := model.input.Position(); position != len("https://example.test/")-1 {
 		t.Fatalf("Left key moved cursor to %d", position)
 	}
 	model, _ = pressControlPaneKey(t, model, 'x')
-	if model.urlInput.Value() != "https://example.testx/" {
-		t.Fatalf("Left did not remain available for text editing: %q", model.urlInput.Value())
+	if model.input.Value() != "https://example.testx/" {
+		t.Fatalf("Left did not remain available for text editing: %q", model.input.Value())
 	}
 
 	model, _ = pressControlPaneKey(t, model, tea.KeyDown)
-	if model.focus != controlPaneStartFocus {
-		t.Fatal("Down did not move focus to Start")
+	if model.focus != controlPaneMinimumFocus {
+		t.Fatal("Down did not move focus to the next control")
 	}
 	model, _ = pressControlPaneKey(t, model, tea.KeyUp)
 	if model.focus != controlPaneURLFocus {
 		t.Fatal("Up did not move focus to the URL field")
 	}
 	model, _ = pressControlPaneKey(t, model, tea.KeyTab)
-	if model.focus != controlPaneStartFocus {
-		t.Fatal("Tab did not move focus to Start")
+	if model.focus != controlPaneMinimumFocus {
+		t.Fatal("Tab did not move focus to the next control")
 	}
 	model, _ = pressControlPaneKey(t, model, tea.KeyPressMsg{Code: tea.KeyTab, Mod: tea.ModShift})
 	if model.focus != controlPaneURLFocus {
@@ -275,6 +642,11 @@ func TestControlPaneKeyboardNavigationKeepsHorizontalEditing(t *testing.T) {
 func TestControlPaneFitsMinimumTerminal(t *testing.T) {
 	model := NewControlPaneModel(&controlPaneTestService{})
 	model.width, model.height = 80, 25
+	assertControlPaneFitsMinimumTerminal(t, model)
+}
+
+func assertControlPaneFitsMinimumTerminal(t *testing.T, model ControlPaneModel) {
+	t.Helper()
 	view := model.View().Content
 	if lines := strings.Split(view, "\n"); len(lines) > 25 {
 		t.Fatalf("minimum-size view used %d rows, want at most 25", len(lines))
@@ -311,8 +683,8 @@ func TestControlPaneHTTPSFixtureUsesExistingServiceSemantics(t *testing.T) {
 		return httpscheck.NewService().Run(ctx, config)
 	})
 	model := NewControlPaneModel(wrapped)
-	model.urlInput.SetValue(fixture.URL + "/control-pane")
-	model, _ = pressControlPaneKey(t, model, tea.KeyTab)
+	model.input.SetValue(fixture.URL + "/control-pane")
+	model = focusControlPaneStart(t, model)
 	model, command := pressControlPaneKey(t, model, tea.KeyEnter)
 	if command == nil {
 		t.Fatal("fixture URL did not start")
@@ -366,6 +738,7 @@ func applyControlPaneCommand(t *testing.T, model ControlPaneModel, command tea.C
 			if _, isTick := nextMessage.(spinner.TickMsg); isTick {
 				continue
 			}
+
 			if nextMessage != nil {
 				result = nextMessage
 			}
@@ -377,4 +750,39 @@ func applyControlPaneCommand(t *testing.T, model ControlPaneModel, command tea.C
 		model = next.(ControlPaneModel)
 	}
 	return model, message
+}
+
+func focusControlPaneStart(t *testing.T, model ControlPaneModel) ControlPaneModel {
+	t.Helper()
+	for model.focus != controlPaneStartFocus {
+		model, _ = pressControlPaneKey(t, model, tea.KeyTab)
+	}
+	return model
+}
+
+func pasteControlPaneText(t *testing.T, model ControlPaneModel, text string) (ControlPaneModel, tea.Cmd) {
+	t.Helper()
+	next, command := model.Update(tea.PasteMsg{Content: text})
+	return next.(ControlPaneModel), command
+}
+
+func controlPaneTestDirectory(t *testing.T) string {
+	t.Helper()
+	root, err := filepath.Abs(filepath.Join("..", "..", ".tmp"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(root, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	directory, err := os.MkdirTemp(root, "tui-control-pane-test-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := os.RemoveAll(directory); err != nil {
+			t.Errorf("remove test configuration directory: %v", err)
+		}
+	})
+	return directory
 }

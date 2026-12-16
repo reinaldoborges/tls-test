@@ -43,15 +43,27 @@ from Go's TLS connection state; RSA key exchange has no group. Classification
 and components are shown only for recognized groups. The TLS handshake
 signature scheme is unavailable through Go's API.
 
-The existing full TUI remains the default. To try the temporary, limited
-control pane, run `./bin/tls-test-linux-amd64 --control-pane` (or the ARM64
-binary on ARM64). It requires an 80-by-25 terminal, shows Configuration,
-Execution, and Report areas, and starts a request only when the focused Start
-button is activated. Use Tab/Shift+Tab or Up/Down to move between the URL and
-Start controls, Alt+1/2/3 to switch areas, and Ctrl+C to quit. The pane supports
-only one HTTPS GET with system trust; TLS overrides, custom CAs, disabling
-verification, discovery, configuration save/load, and report export are
-unavailable there. Use the default TUI for those capabilities.
+The existing full TUI remains the default. To use the opt-in HTTPS control
+pane, run `./bin/tls-test-linux-amd64 --control-pane` (or the ARM64 binary on
+ARM64). It requires an 80-by-25 terminal, shows Configuration, Execution, and
+Report areas, and starts a request only when the focused Start button is
+activated. Use Tab/Shift+Tab or Up/Down to navigate controls, Alt+1/2/3 to
+switch areas, Left/Right to edit text, and Ctrl+C to quit. Its TLS and trust
+inputs use the same validation, compatibility, local-policy, and service
+semantics as the full TUI. The group multi-select uses Space to toggle and
+keeps Default exclusive of explicit selections; list order does not determine
+Go's negotiation preference. Ctrl+T cycles trust modes. Verification-disabled
+tests are warned about before start, marked throughout execution and reporting,
+and reset the editable trust setting to system roots after start.
+
+The control pane can save and load HTTPS configurations. Saving warns about
+sensitive URLs and queries, uses owner-only file permissions, and confirms
+overwrites; loading only changes editable inputs and never starts a request.
+Embedded CA certificates remain reusable and private keys are rejected.
+Discovery configurations are explicitly unavailable in this HTTPS-only pane
+and leave the current inputs and report unchanged when loaded. The pane does
+not add HTTPS cancellation or discovery controls; use the default TUI for
+discovery and report export.
 
 Certificate and hostname verification use system roots by default. Press
 Ctrl+T to cycle through system roots, system plus custom CAs, custom CAs only,

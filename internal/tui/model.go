@@ -48,6 +48,7 @@ type Model struct {
 	configOperation testconfig.Operation
 	embeddedCAPEM   []byte
 	hasEmbeddedCA   bool
+	controlPaneOnly bool
 }
 
 type resultMsg httpscheck.Result
