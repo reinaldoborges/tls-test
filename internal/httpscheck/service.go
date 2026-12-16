@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
-	"encoding/pem"
 	"errors"
 	"fmt"
 	"io"
@@ -28,6 +27,7 @@ const (
 	StatusNotAttempted Status = "not attempted"
 	StatusSucceeded    Status = "succeeded"
 	StatusFailed       Status = "failed"
+	StatusUnverified   Status = "unverified"
 	StatusRedirect     Status = "redirect"
 	StatusHTTPError    Status = "HTTP error"
 )
@@ -47,6 +47,7 @@ type Config struct {
 	URL                  string
 	AdditionalCAPEM      []byte
 	TrustOnlyCustomRoots bool
+	SkipVerification     bool
 	MaxResponseBytes     int64
 	TLS                  TLSOptions
 }
@@ -170,6 +171,9 @@ func (s *Service) Run(ctx context.Context, config Config) Result {
 		result.Verification.Status = StatusFailed
 		return result
 	}
+	if config.SkipVerification {
+		result.Verification.Status = StatusUnverified
+	}
 
 	var handshakeState tls.ConnectionState
 	var handshakeErr error
@@ -193,6 +197,9 @@ func (s *Service) Run(ctx context.Context, config Config) Result {
 	// Explicit verification retains peer certificates when the chain or name is rejected.
 	tlsConfig.VerifyConnection = func(state tls.ConnectionState) error {
 		handshakeState = state
+		if config.SkipVerification {
+			return nil
+		}
 		if len(state.PeerCertificates) == 0 {
 			return fmt.Errorf("server did not present a certificate")
 		}
@@ -254,7 +261,11 @@ func (s *Service) Run(ctx context.Context, config Config) Result {
 		populateTLSResult(&result.TLS, handshakeState)
 		if handshakeErr == nil && handshakeState.HandshakeComplete {
 			result.TLS.Status = StatusSucceeded
-			result.Verification.Status = StatusSucceeded
+			if config.SkipVerification {
+				result.Verification.Status = StatusUnverified
+			} else {
+				result.Verification.Status = StatusSucceeded
+			}
 		} else if handshakeErr != nil {
 			result.TLS.Status = StatusFailed
 			if isVerificationError(handshakeErr) {
@@ -325,48 +336,6 @@ func serverName(address string) string {
 	return strings.Trim(host, "[]")
 }
 
-func makeRootPool(config Config) (*x509.CertPool, error) {
-	if len(config.AdditionalCAPEM) == 0 && !config.TrustOnlyCustomRoots {
-		return nil, nil
-	}
-
-	var roots *x509.CertPool
-	if config.TrustOnlyCustomRoots {
-		roots = x509.NewCertPool()
-	} else {
-		var err error
-		roots, err = x509.SystemCertPool()
-		if err != nil || roots == nil {
-			return nil, fmt.Errorf("could not load system trust roots")
-		}
-	}
-	if len(config.AdditionalCAPEM) == 0 {
-		return roots, nil
-	}
-	remaining := config.AdditionalCAPEM
-	added := 0
-	for len(remaining) > 0 {
-		block, rest := pem.Decode(remaining)
-		if block == nil {
-			break
-		}
-		remaining = rest
-		if block.Type != "CERTIFICATE" {
-			continue
-		}
-		cert, err := x509.ParseCertificate(block.Bytes)
-		if err != nil {
-			return nil, fmt.Errorf("invalid CA certificate: %w", err)
-		}
-		roots.AddCert(cert)
-		added++
-	}
-	if added == 0 || len(strings.TrimSpace(string(remaining))) > 0 {
-		return nil, fmt.Errorf("CA input must contain at least one valid PEM certificate")
-	}
-	return roots, nil
-}
-
 func populateTLSResult(result *TLSResult, state tls.ConnectionState) {
 	result.Version = tlsVersionName(state.Version)
 	result.CipherSuite = tls.CipherSuiteName(state.CipherSuite)
@@ -401,7 +370,7 @@ func certificateInfo(cert *x509.Certificate) CertificateInfo {
 		NotBefore: cert.NotBefore,
 		NotAfter:  cert.NotAfter,
 		Signature: cert.SignatureAlgorithm.String(),
-		PublicKey: cert.PublicKeyAlgorithm.String(),
+		PublicKey: certificatePublicKey(cert),
 	}
 }
 

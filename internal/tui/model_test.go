@@ -13,8 +13,9 @@ import (
 )
 
 type testService struct {
-	calls int
-	url   string
+	calls  int
+	url    string
+	config httpscheck.Config
 }
 
 type programTestService struct {
@@ -33,10 +34,12 @@ func (s *programTestService) Run(_ context.Context, config httpscheck.Config) ht
 func (s *testService) Run(_ context.Context, config httpscheck.Config) httpscheck.Result {
 	s.calls++
 	s.url = config.URL
+	s.config = config
 	cert := httpscheck.CertificateInfo{
 		Subject: "CN=endpoint.test",
 		Issuer:  "CN=controlled test CA",
 	}
+
 	return httpscheck.Result{
 		TLS: httpscheck.TLSResult{
 			Status:           httpscheck.StatusSucceeded,
@@ -49,6 +52,43 @@ func (s *testService) Run(_ context.Context, config httpscheck.Config) httpschec
 	}
 }
 
+func TestTrustChoicesReachServiceAndWarnForOptOut(t *testing.T) {
+	service := &testService{}
+	model := NewModel(service)
+	model.input.SetValue("https://127.0.0.1/")
+	updated, _ := model.Update(tea.KeyPressMsg{Code: 't', Mod: tea.ModCtrl})
+	model = updated.(Model)
+	if !strings.Contains(model.View().Content, "system + custom") {
+		t.Fatal("supplemental CA mode not shown")
+	}
+	updated, _ = model.Update(tea.KeyPressMsg{Code: tea.KeyTab})
+	model = updated.(Model)
+	model.caInput.SetValue("../../README.md")
+	updated, cmd := model.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	model = updated.(Model)
+	msg := cmd()
+	if service.config.TrustOnlyCustomRoots || len(service.config.AdditionalCAPEM) == 0 || service.config.SkipVerification {
+		t.Fatalf("supplemental CA configuration = %+v", service.config)
+	}
+	updated, _ = model.Update(msg)
+	model = updated.(Model)
+	updated, _ = model.Update(tea.KeyPressMsg{Code: 't', Mod: tea.ModCtrl})
+	model = updated.(Model)
+	updated, _ = model.Update(tea.KeyPressMsg{Code: 't', Mod: tea.ModCtrl})
+	model = updated.(Model)
+	if view := model.View().Content; !strings.Contains(view, "WARNING") || !strings.Contains(view, "unverified") {
+		t.Fatalf("opt-out warning missing: %s", view)
+	}
+	updated, cmd = model.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	model = updated.(Model)
+	_ = cmd()
+	if !service.config.SkipVerification {
+		t.Fatal("opt-out was not sent to service")
+	}
+	if strings.Contains(model.View().Content, "WARNING") {
+		t.Fatal("opt-out should reset after the test starts")
+	}
+}
 func TestProgramRunsEnteredURLFromTerminalInput(t *testing.T) {
 	input, inputWriter := io.Pipe()
 	service := &programTestService{calls: make(chan string, 1)}
