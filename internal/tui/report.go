@@ -11,20 +11,56 @@ import (
 
 	"github.com/reinaldoborges/tls-test/internal/httpscheck"
 	"github.com/reinaldoborges/tls-test/internal/report"
+	"github.com/reinaldoborges/tls-test/internal/testconfig"
 )
 
 type inputSnapshot struct {
-	url           string
-	tls           httpscheck.TLSOptions
-	trust         trustMode
-	caPath        string
-	hasEmbeddedCA bool
+	url               string
+	tls               httpscheck.TLSOptions
+	trust             trustMode
+	caPath            string
+	hasEmbeddedCA     bool
+	embeddedCAPEM     []byte
+	settings          testconfig.TLSSettings
+	operation         testconfig.Operation
+	discoveryVersions string
+}
+
+func snapshotFromTestConfig(config testconfig.Config) inputSnapshot {
+	snapshot := inputSnapshot{
+		url: config.URL, trust: trustModeForPolicy(config.TrustPolicy),
+		settings: config.TLS, operation: config.Operation,
+		discoveryVersions: config.DiscoveryVersions,
+		embeddedCAPEM:     append([]byte(nil), config.AdditionalCAPEM...),
+	}
+	snapshot.hasEmbeddedCA = len(snapshot.embeddedCAPEM) > 0
+	if snapshot.hasEmbeddedCA {
+		snapshot.caPath = "[embedded CA certificates]"
+	}
+	return snapshot
 }
 
 func (m Model) inputSnapshot(options httpscheck.TLSOptions) inputSnapshot {
 	return inputSnapshot{
 		url: m.input.Value(), tls: options, trust: m.trust,
 		caPath: m.caInput.Value(), hasEmbeddedCA: m.hasEmbeddedCA,
+		embeddedCAPEM: append([]byte(nil), m.embeddedCAPEM...),
+		settings: testconfig.TLSSettings{
+			Minimum: m.tlsInputs[0].Value(), Maximum: m.tlsInputs[1].Value(),
+			CipherSuites: m.tlsInputs[2].Value(), AllowLegacy: m.tlsInputs[3].Value(),
+			AllowInsecure: m.tlsInputs[4].Value(), Groups: m.tlsInputs[5].Value(),
+			DisableHybrid: m.tlsInputs[6].Value(),
+		},
+		operation: m.configOperation, discoveryVersions: m.tlsInputs[7].Value(),
+	}
+}
+
+func (s inputSnapshot) testConfig(caPEM []byte) testconfig.Config {
+	return testconfig.Config{
+		FormatVersion: testconfig.CurrentFormatVersion,
+		Operation:     s.operation, URL: s.url, TrustPolicy: trustPolicy(s.trust),
+		AdditionalCAPEM: append([]byte(nil), caPEM...), TLS: s.settings,
+		DiscoveryVersions: s.discoveryVersions,
 	}
 }
 

@@ -90,7 +90,7 @@ func (m Model) updatePersistence(message tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			m.persistence.status = err.Error()
 			return m, nil
 		}
-		m.applyConfiguration(config)
+		m.applyInputSnapshot(snapshotFromTestConfig(config))
 		m.persistence.mode = persistenceInactive
 		m.persistence.status = fmt.Sprintf("Loaded %s configuration into editable inputs. Choose an operation and start it explicitly.", config.Operation)
 		return m, nil
@@ -109,60 +109,42 @@ func (m Model) updatePersistence(message tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 }
 
 func (m Model) configurationForSave() (testconfig.Config, error) {
-	settings := testconfig.TLSSettings{
-		Minimum:       m.tlsInputs[0].Value(),
-		Maximum:       m.tlsInputs[1].Value(),
-		CipherSuites:  m.tlsInputs[2].Value(),
-		AllowLegacy:   m.tlsInputs[3].Value(),
-		AllowInsecure: m.tlsInputs[4].Value(),
-		Groups:        m.tlsInputs[5].Value(),
-		DisableHybrid: m.tlsInputs[6].Value(),
-	}
-	if _, err := parseTLSInputs(m.tlsInputs); err != nil {
+	options, err := parseTLSInputs(m.tlsInputs)
+	if err != nil {
 		return testconfig.Config{}, err
 	}
-	config := testconfig.Config{
-		FormatVersion:     testconfig.CurrentFormatVersion,
-		Operation:         m.configOperation,
-		URL:               m.input.Value(),
-		TrustPolicy:       trustPolicy(m.trust),
-		TLS:               settings,
-		DiscoveryVersions: m.tlsInputs[7].Value(),
-	}
-	if m.hasEmbeddedCA {
-		config.AdditionalCAPEM = append([]byte(nil), m.embeddedCAPEM...)
-	} else if strings.TrimSpace(m.caInput.Value()) != "" {
-		ca, err := readCAFile(m.caInput.Value())
+	snapshot := m.inputSnapshot(options)
+	var ca []byte
+	if snapshot.hasEmbeddedCA {
+		ca = snapshot.embeddedCAPEM
+	} else if strings.TrimSpace(snapshot.caPath) != "" {
+		ca, err = readCAFile(snapshot.caPath)
 		if err != nil {
 			return testconfig.Config{}, err
 		}
-		config.AdditionalCAPEM = ca
 	}
+	config := snapshot.testConfig(ca)
 	if err := config.Validate(); err != nil {
 		return testconfig.Config{}, err
 	}
 	return config, nil
 }
 
-func (m *Model) applyConfiguration(config testconfig.Config) {
-	m.input.SetValue(config.URL)
-	m.trust = trustModeForPolicy(config.TrustPolicy)
-	m.tlsInputs[0].SetValue(config.TLS.Minimum)
-	m.tlsInputs[1].SetValue(config.TLS.Maximum)
-	m.tlsInputs[2].SetValue(config.TLS.CipherSuites)
-	m.tlsInputs[3].SetValue(config.TLS.AllowLegacy)
-	m.tlsInputs[4].SetValue(config.TLS.AllowInsecure)
-	m.tlsInputs[5].SetValue(config.TLS.Groups)
-	m.tlsInputs[6].SetValue(config.TLS.DisableHybrid)
-	m.tlsInputs[7].SetValue(config.DiscoveryVersions)
-	m.configOperation = config.Operation
-	m.embeddedCAPEM = append([]byte(nil), config.AdditionalCAPEM...)
-	m.hasEmbeddedCA = len(m.embeddedCAPEM) > 0
-	if m.hasEmbeddedCA {
-		m.caInput.SetValue("[embedded CA certificates]")
-	} else {
-		m.caInput.SetValue("")
-	}
+func (m *Model) applyInputSnapshot(snapshot inputSnapshot) {
+	m.input.SetValue(snapshot.url)
+	m.trust = snapshot.trust
+	m.tlsInputs[0].SetValue(snapshot.settings.Minimum)
+	m.tlsInputs[1].SetValue(snapshot.settings.Maximum)
+	m.tlsInputs[2].SetValue(snapshot.settings.CipherSuites)
+	m.tlsInputs[3].SetValue(snapshot.settings.AllowLegacy)
+	m.tlsInputs[4].SetValue(snapshot.settings.AllowInsecure)
+	m.tlsInputs[5].SetValue(snapshot.settings.Groups)
+	m.tlsInputs[6].SetValue(snapshot.settings.DisableHybrid)
+	m.tlsInputs[7].SetValue(snapshot.discoveryVersions)
+	m.configOperation = snapshot.operation
+	m.embeddedCAPEM = append([]byte(nil), snapshot.embeddedCAPEM...)
+	m.hasEmbeddedCA = snapshot.hasEmbeddedCA
+	m.caInput.SetValue(snapshot.caPath)
 }
 
 func trustPolicy(mode trustMode) testconfig.TrustPolicy {

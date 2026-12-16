@@ -190,6 +190,40 @@ func TestLoadedCAIsReusedWithoutItsOriginalFile(t *testing.T) {
 	}
 }
 
+func TestSavingResolvesCAFileAndResavesEmbeddedCA(t *testing.T) {
+	ca := persistenceTestCA(t)
+	dir := t.TempDir()
+	source := filepath.Join(dir, "ca.pem")
+	if err := os.WriteFile(source, ca, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	model := NewModel(&testService{})
+	model.input.SetValue("https://example.test/")
+	model.trust = trustCustomOnly
+	model.caInput.SetValue(source)
+	config, err := model.configurationForSave()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(config.AdditionalCAPEM, ca) {
+		t.Fatal("save did not embed CA file contents")
+	}
+	if err := os.Remove(source); err != nil {
+		t.Fatal(err)
+	}
+	model.applyInputSnapshot(snapshotFromTestConfig(config))
+	if model.caInput.Value() != "[embedded CA certificates]" {
+		t.Fatalf("loaded CA display = %q", model.caInput.Value())
+	}
+	resaved, err := model.configurationForSave()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(resaved.AdditionalCAPEM, ca) {
+		t.Fatal("resave did not retain embedded CA")
+	}
+}
+
 func persistenceTestCA(t *testing.T) []byte {
 	t.Helper()
 	key, err := rsa.GenerateKey(rand.Reader, 2048)
