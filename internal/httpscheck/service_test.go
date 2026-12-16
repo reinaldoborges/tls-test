@@ -168,15 +168,18 @@ func TestHTTPErrorIsNotReportedAsTLSFailure(t *testing.T) {
 }
 
 func TestRunRejectsInvalidURLs(t *testing.T) {
-	for _, rawURL := range []string{
-		"http://example.test/",
-		"https://",
-		"https://example.test:0/",
-		"https://example.test:not-a-port/",
+	for _, test := range []struct {
+		rawURL  string
+		wantErr string
+	}{
+		{rawURL: "http://example.test/", wantErr: "URL must be an absolute HTTPS URL with a host"},
+		{rawURL: "https://", wantErr: "URL must be an absolute HTTPS URL with a host"},
+		{rawURL: "https://example.test:0/", wantErr: "URL port must be between 1 and 65535"},
+		{rawURL: "https://example.test:not-a-port/", wantErr: "invalid HTTPS URL"},
 	} {
-		t.Run(rawURL, func(t *testing.T) {
-			result := NewService().Run(context.Background(), Config{URL: rawURL})
-			if result.Failure == nil || result.Failure.Stage != StageInput {
+		t.Run(test.rawURL, func(t *testing.T) {
+			result := NewService().Run(context.Background(), Config{URL: test.rawURL})
+			if result.Failure == nil || result.Failure.Stage != StageInput || result.Failure.Message != test.wantErr {
 				t.Fatalf("failure = %+v", result.Failure)
 			}
 		})

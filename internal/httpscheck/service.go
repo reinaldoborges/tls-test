@@ -10,9 +10,10 @@ import (
 	"net"
 	"net/http"
 	"net/url"
-	"strconv"
 	"strings"
 	"time"
+
+	"github.com/reinaldoborges/tls-test/internal/urlpolicy"
 )
 
 const (
@@ -338,23 +339,20 @@ func (s *Service) Run(ctx context.Context, config Config) Result {
 }
 
 func validateURL(raw string) (*url.URL, error) {
-	parsed, err := url.Parse(raw)
-	if err != nil {
+	parsed, reason := urlpolicy.Parse(raw)
+	switch reason {
+	case urlpolicy.ReasonNone:
+		return parsed, nil
+	case urlpolicy.ReasonMalformedURL:
 		return nil, fmt.Errorf("invalid HTTPS URL")
-	}
-	if parsed.Scheme != "https" || parsed.Opaque != "" || parsed.Hostname() == "" {
+	case urlpolicy.ReasonHTTPSRequired, urlpolicy.ReasonAbsoluteURLRequired:
 		return nil, fmt.Errorf("URL must be an absolute HTTPS URL with a host")
-	}
-	if parsed.User != nil {
+	case urlpolicy.ReasonUserInfoNotAllowed:
 		return nil, fmt.Errorf("URL user information is not allowed")
+	case urlpolicy.ReasonInvalidPort:
+		return nil, fmt.Errorf("URL port must be between 1 and 65535")
 	}
-	if port := parsed.Port(); port != "" {
-		value, err := strconv.ParseUint(port, 10, 16)
-		if err != nil || value == 0 {
-			return nil, fmt.Errorf("URL port must be between 1 and 65535")
-		}
-	}
-	return parsed, nil
+	panic("unhandled URL policy rejection reason")
 }
 
 func serverName(address string) string {

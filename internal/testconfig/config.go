@@ -12,14 +12,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net/url"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"time"
 
 	"github.com/reinaldoborges/tls-test/internal/discoveryversions"
+	"github.com/reinaldoborges/tls-test/internal/urlpolicy"
 )
 
 const (
@@ -265,20 +264,18 @@ func (config Config) Validate() error {
 }
 
 func validateURL(raw string) error {
-	parsed, err := url.Parse(raw)
-	if err != nil || parsed.Scheme != "https" || parsed.Opaque != "" || parsed.Hostname() == "" {
+	_, reason := urlpolicy.Parse(raw)
+	switch reason {
+	case urlpolicy.ReasonNone:
+		return nil
+	case urlpolicy.ReasonMalformedURL, urlpolicy.ReasonHTTPSRequired, urlpolicy.ReasonAbsoluteURLRequired:
 		return fmt.Errorf("URL must be an absolute HTTPS URL with a host")
-	}
-	if parsed.User != nil {
+	case urlpolicy.ReasonUserInfoNotAllowed:
 		return fmt.Errorf("URL user information is not allowed")
+	case urlpolicy.ReasonInvalidPort:
+		return fmt.Errorf("URL port must be between 1 and 65535")
 	}
-	if port := parsed.Port(); port != "" {
-		value, err := strconv.ParseUint(port, 10, 16)
-		if err != nil || value == 0 {
-			return fmt.Errorf("URL port must be between 1 and 65535")
-		}
-	}
-	return nil
+	panic("unhandled URL policy rejection reason")
 }
 
 func validateCAPEM(data []byte) error {

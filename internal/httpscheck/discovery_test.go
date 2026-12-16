@@ -141,6 +141,17 @@ func TestDiscoveryTrustAndLocalLimits(t *testing.T) {
 		t.Fatalf("invalid time limit was accepted: %+v", result)
 	}
 }
+
+func TestDiscoveryPreservesURLValidationContext(t *testing.T) {
+	result := httpscheck.NewService().Discover(context.Background(), httpscheck.DiscoveryConfig{
+		Config:   httpscheck.Config{URL: "https://example.test:0/"},
+		Versions: []uint16{tls.VersionTLS12},
+	})
+	if result.Stopped != "URL port must be between 1 and 65535" {
+		t.Fatalf("discovery stopped with %q, want URL validation diagnostic", result.Stopped)
+	}
+}
+
 func TestDiscoveryTimeLimitStopsInFlightHandshake(t *testing.T) {
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {

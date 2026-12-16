@@ -152,6 +152,14 @@ func TestInvalidConfigurationIsRejectedInsteadOfDefaulted(t *testing.T) {
 	}
 }
 
+func TestConfigurationPreservesURLValidationDiagnostic(t *testing.T) {
+	config := validConfig(HTTPSOperation)
+	config.URL = "https://example.test:0/"
+	if err := config.Validate(); err == nil || err.Error() != "URL port must be between 1 and 65535" {
+		t.Fatalf("Validate() error = %v, want URL port validation diagnostic", err)
+	}
+}
+
 func TestSaveRequiresOverwriteConfirmationAndSurfacesFilesystemErrors(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "configuration.json")
 	first := validConfig(HTTPSOperation)
