@@ -983,6 +983,31 @@ func TestControlPaneResizeGuidanceFitsAndKeepsActiveRunControlsVisible(t *testin
 	}
 }
 
+func TestDiscoveryAuthorizationWarningIsVisibleBeforeStartAtMinimumSize(t *testing.T) {
+	model := NewControlPaneModel(&controlPaneDiscoveryService{})
+	model.width, model.height = 80, 25
+	model = switchControlPaneOperation(t, model)
+	model = focusControlPaneStart(t, model)
+
+	view := strings.Join(strings.Fields(strings.ReplaceAll(model.View().Content, "│", " ")), " ")
+	for _, expected := range []string{
+		"Start server capability discovery",
+		"multiple TLS connections (up to 32 in 30 seconds)",
+		"no HTTP request",
+		"authorized to assess",
+		"keep scope limited",
+		"rate and impact",
+	} {
+		if !strings.Contains(view, expected) {
+			t.Errorf("minimum-size discovery start view omitted %q: %s", expected, view)
+		}
+	}
+	if strings.Index(view, "WARNING: Discovery") > strings.Index(view, "Start server capability discovery") {
+		t.Fatal("discovery warning did not precede the Start action")
+	}
+	assertControlPaneFitsMinimumTerminal(t, model)
+}
+
 func assertControlPaneFitsMinimumTerminal(t *testing.T, model ControlPaneModel) {
 	t.Helper()
 	view := model.View().Content
