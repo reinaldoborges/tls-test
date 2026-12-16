@@ -7,10 +7,13 @@ import (
 	"os"
 	"strings"
 	"time"
-	"unicode/utf8"
 
+	"charm.land/bubbles/v2/list"
+	"charm.land/bubbles/v2/spinner"
+	"charm.land/bubbles/v2/textinput"
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
+	"github.com/charmbracelet/x/ansi"
 )
 
 type configuration struct {
@@ -26,22 +29,41 @@ type report struct {
 type tickMsg struct{ id int }
 
 type model struct {
-	width, height, area, variant, focus, cursor, scroll int
-	config                                              configuration
-	saved                                               *configuration
-	active                                              configuration
-	result                                              *report
-	state, notice, validation, validationField          string
-	running                                             bool
-	runID, elapsed                                      int
-	observations                                        []string
+	width, height, area, variant, focus, scroll int
+	config                                      configuration
+	saved                                       *configuration
+	active                                      configuration
+	result                                      *report
+	state, notice, validation, validationField  string
+	running, groupsOpen                         bool
+	runID, elapsed                              int
+	observations                                []string
+	inputs                                      map[string]textinput.Model
+	spinner                                     spinner.Model
+	groups                                      list.Model
 }
 
 var layouts = []string{"A: Top tabs", "B: Navigation rail", "C: Status dashboard"}
 var areas = []string{"Configuration", "Execution", "Report"}
+var groupNames = []string{"default", "X25519", "CurveP256", "CurveP384", "CurveP521", "X25519MLKEM768", "SecP256r1MLKEM768", "SecP384r1MLKEM1024", "MLKEM1024"}
+
+type groupItem struct {
+	name    string
+	checked bool
+}
+
+func (g groupItem) FilterValue() string { return g.name }
+func (g groupItem) Description() string { return "" }
+func (g groupItem) Title() string {
+	check := " "
+	if g.checked {
+		check = "x"
+	}
+	return "[" + check + "] " + g.name
+}
 
 func initialModel() model {
-	return model{
+	m := model{
 		variant: 1,
 		config: configuration{
 			operation: "HTTPS test", target: "https://example.test/",
@@ -49,8 +71,22 @@ func initialModel() model {
 			groups: "default", versions: "1.2,1.3", trust: "System roots",
 			scenario: "Success",
 		},
-		state: "Ready",
+		state:   "Ready",
+		inputs:  make(map[string]textinput.Model),
+		spinner: spinner.New(spinner.WithSpinner(spinner.MiniDot), spinner.WithStyle(ui.title)),
 	}
+	for field, value := range map[string]string{
+		"target": m.config.target, "minTLS": m.config.minTLS, "maxTLS": m.config.maxTLS,
+		"ciphers": m.config.ciphers, "versions": m.config.versions,
+	} {
+		input := textinput.New()
+		input.Prompt = ""
+		input.SetWidth(30)
+		input.SetStyles(ui.input)
+		input.SetValue(value)
+		m.inputs[field] = input
+	}
+	return m
 }
 
 func (m model) Init() tea.Cmd { return nil }
@@ -81,8 +117,6 @@ func (m *model) textField() *string {
 		return &m.config.maxTLS
 	case "ciphers":
 		return &m.config.ciphers
-	case "groups":
-		return &m.config.groups
 	case "versions":
 		return &m.config.versions
 	default:
@@ -93,10 +127,93 @@ func (m *model) textField() *string {
 func (m *model) focusField(delta int) {
 	n := len(m.fields())
 	m.focus = (m.focus + delta + n) % n
-	m.cursor, m.scroll = 0, 0
-	if value := m.textField(); value != nil {
-		m.cursor = utf8.RuneCountInString(*value)
+	m.scroll = 0
+}
+
+func (m *model) syncFocus() tea.Cmd {
+	field := m.fields()[m.focus]
+	var cmd tea.Cmd
+	for name, input := range m.inputs {
+		if name == field && m.area == 0 && !m.running && !m.groupsOpen {
+			cmd = input.Focus()
+		} else {
+			input.Blur()
+		}
+		m.inputs[name] = input
 	}
+	return cmd
+}
+
+func (m *model) syncInputs() {
+	values := map[string]string{
+		"target": m.config.target, "minTLS": m.config.minTLS, "maxTLS": m.config.maxTLS,
+		"ciphers": m.config.ciphers, "versions": m.config.versions,
+	}
+	for name, value := range values {
+		input := m.inputs[name]
+		input.SetValue(value)
+		m.inputs[name] = input
+	}
+}
+
+func (m *model) openGroups() tea.Cmd {
+	selected := make(map[string]bool)
+	for _, name := range strings.Split(m.config.groups, ",") {
+		selected[strings.TrimSpace(name)] = true
+	}
+	items := make([]list.Item, 0, len(groupNames))
+	for _, name := range groupNames {
+		items = append(items, groupItem{name: name, checked: selected[name]})
+	}
+	delegate := list.NewDefaultDelegate()
+	delegate.ShowDescription = false
+	delegate.SetSpacing(0)
+	delegate.Styles.SelectedTitle = ui.listSelected
+	delegate.Styles.NormalTitle = ui.listNormal
+	m.groups = list.New(items, delegate, 48, 10)
+	m.groups.SetFilteringEnabled(false)
+	m.groups.SetShowTitle(false)
+	m.groups.SetShowStatusBar(false)
+	m.groups.SetShowPagination(false)
+	m.groups.SetShowHelp(false)
+	m.groupsOpen = true
+	m.scroll = 0
+	return m.syncFocus()
+}
+
+func (m *model) toggleGroup() {
+	selected, ok := m.groups.SelectedItem().(groupItem)
+	if !ok {
+		return
+	}
+	selected.checked = !selected.checked
+	for i, entry := range m.groups.Items() {
+		item := entry.(groupItem)
+		switch {
+		case item.name == selected.name:
+			item.checked = selected.checked
+		case selected.checked && (selected.name == "default" || item.name == "default"):
+			item.checked = false
+		}
+		m.groups.SetItem(i, item)
+	}
+}
+
+func (m *model) applyGroups() {
+	var selected []string
+	for _, entry := range m.groups.Items() {
+		item := entry.(groupItem)
+		if item.checked {
+			selected = append(selected, item.name)
+		}
+	}
+	if len(selected) == 0 {
+		m.config.groups = "none"
+	} else {
+		m.config.groups = strings.Join(selected, ",")
+	}
+	m.groupsOpen = false
+	m.validation, m.validationField = "", ""
 }
 
 func (m *model) switchOperation() {
@@ -119,7 +236,7 @@ func (m *model) start() tea.Cmd {
 		m.validation = "Target: enter a valid https:// URL with a host."
 		m.validationField = "target"
 		m.notice = "No run started; the previous report is unchanged."
-		return nil
+		return m.syncFocus()
 	}
 	if m.config.minTLS == "" || m.config.maxTLS == "" ||
 		(m.config.operation == "Discovery" && m.config.versions == "") {
@@ -132,7 +249,14 @@ func (m *model) start() tea.Cmd {
 			m.focus, m.validationField = 6, "versions"
 		}
 		m.notice = "No run started; the previous report is unchanged."
-		return nil
+		return m.syncFocus()
+	}
+	if m.config.groups == "none" {
+		m.area, m.focus = 0, 5
+		m.validation = "Choose default or at least one group."
+		m.validationField = "groups"
+		m.notice = "No run started; the previous report is unchanged."
+		return m.syncFocus()
 	}
 	m.validation, m.validationField, m.notice = "", "", "Simulated run started; no network request was made."
 	m.active = m.config
@@ -144,7 +268,7 @@ func (m *model) start() tea.Cmd {
 	if m.config.trust == "Verification disabled" {
 		m.config.trust = "System roots"
 	}
-	return nextTick(m.runID)
+	return tea.Batch(nextTick(m.runID), m.spinner.Tick, m.syncFocus())
 }
 
 func (m *model) finish(outcome string) {
@@ -152,6 +276,25 @@ func (m *model) finish(outcome string) {
 	m.state = outcome
 	m.result = &report{config: m.active, outcome: outcome, observations: append([]string(nil), m.observations...)}
 	m.notice = "Simulated report ready. Your current area and focus are unchanged."
+}
+
+func (m *model) updateInput(msg tea.Msg) tea.Cmd {
+	field := m.fields()[m.focus]
+	input, ok := m.inputs[field]
+	if !ok {
+		return nil
+	}
+	old := input.Value()
+	var cmd tea.Cmd
+	input, cmd = input.Update(msg)
+	m.inputs[field] = input
+	if value := m.textField(); value != nil {
+		*value = input.Value()
+		if old != *value {
+			m.validation, m.validationField = "", ""
+		}
+	}
+	return cmd
 }
 
 func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
@@ -176,7 +319,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			if m.elapsed >= 12 {
 				m.finish("Completed")
-				return m, nil
+				return m, m.syncFocus()
 			}
 		} else if m.elapsed >= 6 {
 			if m.active.scenario == "TLS failure" {
@@ -184,26 +327,58 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			} else {
 				m.finish("Completed")
 			}
-			return m, nil
+			return m, m.syncFocus()
 		}
 		return m, nextTick(m.runID)
+	case spinner.TickMsg:
+		if !m.running {
+			return m, nil
+		}
+		var cmd tea.Cmd
+		m.spinner, cmd = m.spinner.Update(msg)
+		return m, cmd
 	case tea.KeyPressMsg:
+		if m.groupsOpen {
+			switch msg.Keystroke() {
+			case "ctrl+c":
+				return m, tea.Quit
+			case "esc":
+				m.groupsOpen = false
+				return m, m.syncFocus()
+			case "enter":
+				m.applyGroups()
+				return m, m.syncFocus()
+			case "space":
+				m.toggleGroup()
+				return m, nil
+			default:
+				var cmd tea.Cmd
+				m.groups, cmd = m.groups.Update(msg)
+				return m, cmd
+			}
+		}
+		if m.area == 0 && !m.running && m.textField() != nil {
+			switch msg.Keystroke() {
+			case "ctrl+w", "ctrl+e", "ctrl+v", "ctrl+u", "ctrl+d":
+				return m, m.updateInput(msg)
+			}
+		}
 		switch msg.Keystroke() {
 		case "ctrl+c":
 			return m, tea.Quit
-		case "f1", "ctrl+g":
+		case "f1", "ctrl+g", "alt+1":
 			m.area, m.scroll = 0, 0
-			return m, nil
-		case "f2", "ctrl+w":
+			return m, m.syncFocus()
+		case "f2", "ctrl+w", "alt+2":
 			m.area, m.scroll = 1, 0
-			return m, nil
-		case "f3", "ctrl+r":
+			return m, m.syncFocus()
+		case "f3", "ctrl+r", "alt+3":
 			m.area, m.scroll = 2, 0
-			return m, nil
+			return m, m.syncFocus()
 		case "f4":
 			m.variant = (m.variant + len(layouts) - 1) % len(layouts)
 			return m, nil
-		case "f5", "ctrl+v":
+		case "f5", "ctrl+v", "alt+v":
 			m.variant = (m.variant + 1) % len(layouts)
 			return m, nil
 		case "ctrl+s":
@@ -214,7 +389,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			} else {
 				m.notice = "Only an active discovery can be cancelled in this prototype."
 			}
-			return m, nil
+			return m, m.syncFocus()
 		case "ctrl+o":
 			if m.running {
 				m.notice = "Configuration is locked during a run."
@@ -231,12 +406,13 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.notice = "SIMULATED load: no in-memory configuration has been saved."
 			} else {
 				m.config = *m.saved
-				m.focus, m.cursor = 0, 0
+				m.focus = 0
 				m.validation, m.validationField = "", ""
+				m.syncInputs()
 				m.notice = "SIMULATED load: restored in-memory configuration; no file read."
 			}
-			return m, nil
-		case "ctrl+e":
+			return m, m.syncFocus()
+		case "ctrl+e", "alt+e":
 			if m.result == nil {
 				m.notice = "SIMULATED export: no report is ready."
 			} else {
@@ -256,10 +432,10 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		switch msg.Keystroke() {
 		case "tab":
 			m.focusField(1)
-			return m, nil
+			return m, m.syncFocus()
 		case "shift+tab":
 			m.focusField(-1)
-			return m, nil
+			return m, m.syncFocus()
 		case "pgdown", "ctrl+d":
 			m.scroll += 3
 			return m, nil
@@ -278,7 +454,9 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			switch field {
 			case "operation":
 				m.switchOperation()
-				return m, nil
+				return m, m.syncFocus()
+			case "groups":
+				return m, m.openGroups()
 			case "trust":
 				if m.config.trust == "System roots" {
 					m.config.trust = "Verification disabled"
@@ -295,36 +473,12 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				return m, nil
 			}
 		}
-		if value := m.textField(); value != nil {
-			runes := []rune(*value)
-			m.cursor = min(m.cursor, len(runes))
-			switch msg.Keystroke() {
-			case "left":
-				m.cursor = max(0, m.cursor-1)
-			case "right":
-				m.cursor = min(len(runes), m.cursor+1)
-			case "home":
-				m.cursor = 0
-			case "end":
-				m.cursor = len(runes)
-			case "backspace":
-				if m.cursor > 0 {
-					runes = append(runes[:m.cursor-1], runes[m.cursor:]...)
-					m.cursor--
-				}
-			case "delete":
-				if m.cursor < len(runes) {
-					runes = append(runes[:m.cursor], runes[m.cursor+1:]...)
-				}
-			default:
-				if msg.Text != "" && msg.Mod&tea.ModCtrl == 0 {
-					insert := []rune(msg.Text)
-					runes = append(runes[:m.cursor], append(insert, runes[m.cursor:]...)...)
-					m.cursor += len(insert)
-				}
-			}
-			*value = string(runes)
-			m.validation, m.validationField = "", ""
+		if m.textField() != nil {
+			return m, m.updateInput(msg)
+		}
+	default:
+		if m.area == 0 && !m.running && !m.groupsOpen {
+			return m, m.updateInput(msg)
 		}
 	}
 	return m, nil
@@ -354,7 +508,7 @@ func (m model) configLines() ([]string, int) {
 		case "ciphers":
 			label, value = "Ciphers", m.config.ciphers
 		case "groups":
-			label, value = "Groups", m.config.groups
+			label, value = "Groups", m.config.groups+"  [Enter to choose]"
 		case "versions":
 			label, value = "Discovery versions", m.config.versions
 		case "trust":
@@ -368,10 +522,8 @@ func (m model) configLines() ([]string, int) {
 			label = "[ START SELECTED OPERATION ]  Enter or Ctrl+S"
 		}
 		if field != "start" {
-			if i == m.focus && m.textField() != nil && !m.running {
-				runes := []rune(value)
-				at := min(m.cursor, len(runes))
-				value = string(runes[:at]) + "|" + string(runes[at:])
+			if input, ok := m.inputs[field]; ok {
+				value = input.View()
 			}
 			lines = append(lines, fmt.Sprintf("%s%-19s %s", marker, label+":", value))
 		} else {
@@ -395,10 +547,10 @@ func (m model) configLines() ([]string, int) {
 func (m model) executionLines() []string {
 	lines := []string{"EXECUTION  (SIMULATED)", "", "State: " + m.state}
 	if m.running || m.result != nil {
-		lines = append(lines, "Operation: "+m.active.operation, "Target: "+m.active.target, "Trust for this run: "+m.active.trust)
+		lines = append(lines, "Operation: "+m.active.operation, "Target: "+m.active.target, "Trust for this run: "+m.active.trust, "Requested groups: "+m.active.groups)
 	}
 	if m.running {
-		lines = append(lines, "", "Running... no network request is being made.")
+		lines = append(lines, "", m.spinner.View()+" Running... no network request is being made.")
 		if m.active.operation == "Discovery" {
 			lines = append(lines, fmt.Sprintf("Simulated observations completed: %d", len(m.observations)), "Ctrl+X cancels discovery and retains completed observations.")
 		} else {
@@ -423,7 +575,7 @@ func (m model) reportLines() []string {
 		return []string{"TEST REPORT  (SIMULATED)", "", "No report yet. Start an operation in Configuration."}
 	}
 	r := m.result
-	lines := []string{"TEST REPORT  (SIMULATED)", "", "Outcome: " + r.outcome, "Operation: " + r.config.operation, "Target: " + r.config.target, "Trust: " + r.config.trust}
+	lines := []string{"TEST REPORT  (SIMULATED)", "", "Outcome: " + r.outcome, "Operation: " + r.config.operation, "Target: " + r.config.target, "Trust: " + r.config.trust, "Requested groups: " + r.config.groups}
 	if r.config.trust == "Verification disabled" {
 		lines = append(lines, "WARNING: certificate and hostname verification were disabled.")
 	}
@@ -431,7 +583,7 @@ func (m model) reportLines() []string {
 		if r.outcome == "Failed" {
 			lines = append(lines, "", "Failure stage: TLS handshake", "Sample error: handshake failed.", "HTTP response: unavailable")
 		} else {
-			lines = append(lines, "", "TLS: connected; negotiated TLS 1.3", "Cipher: TLS_AES_128_GCM_SHA256", "Group: X25519MLKEM768", "HTTP: 200 OK", "Header: content-type: text/plain", "Body: simulated response", "Certificate: example.test (sample only)", "Revocation: not checked")
+			lines = append(lines, "", "TLS: connected; negotiated TLS 1.3", "Cipher: TLS_AES_128_GCM_SHA256", "Group: X25519MLKEM768 (illustrative sample)", "HTTP: 200 OK", "Header: content-type: text/plain", "Body: simulated response", "Certificate: example.test (sample only)", "Revocation: not checked")
 		}
 	} else {
 		lines = append(lines, "", "Stop reason: "+r.outcome, "Completed observations:")
@@ -443,57 +595,57 @@ func (m model) reportLines() []string {
 		}
 		lines = append(lines, "", "Partial observations do not prove server-wide non-support.", "Rejected, inconclusive, and local limitation are distinct.")
 	}
-	return append(lines, "", "Ctrl+E simulates export; no file is written.")
+	return append(lines, "", "Alt+E simulates export; no file is written.")
 }
 
 func clip(s string, width int) string {
-	r := []rune(s)
-	if len(r) > width {
-		return string(r[:max(0, width-1)]) + "~"
+	if ansi.StringWidth(s) > width {
+		return ansi.Truncate(s, width, "~")
 	}
-	return s + strings.Repeat(" ", max(0, width-len(r)))
+	return s + strings.Repeat(" ", max(0, width-ansi.StringWidth(s)))
 }
 
 func wrap(s string, width int) []string {
-	r := []rune(s)
-	if len(r) == 0 {
+	if s == "" {
 		return []string{""}
 	}
-	var result []string
-	for len(r) > width {
-		end := width
-		for i := width - 1; i > 0; i-- {
-			if r[i] == ' ' {
-				end = i
-				break
-			}
-		}
-		result = append(result, string(r[:end]))
-		r = []rune(strings.TrimLeft(string(r[end:]), " "))
-	}
-	return append(result, string(r))
+	return strings.Split(ansi.Wrap(s, width, ""), "\n")
 }
 
-var (
-	titleStyle   = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("#81d4fa"))
-	borderStyle  = lipgloss.NewStyle().Foreground(lipgloss.Color("#64b5f6"))
-	activeStyle  = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("#101820")).Background(lipgloss.Color("#80deea"))
-	buttonStyle  = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("#10251b")).Background(lipgloss.Color("#a5d6a7"))
-	warningStyle = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("#ffb74d"))
-	statusStyle  = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("#c5e1a5"))
-)
+var ui = func() struct {
+	title, border, active, button, warning, status, listSelected, listNormal lipgloss.Style
+	input                                                                    textinput.Styles
+} {
+	s := struct {
+		title, border, active, button, warning, status, listSelected, listNormal lipgloss.Style
+		input                                                                    textinput.Styles
+	}{
+		title:        lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("#81d4fa")),
+		border:       lipgloss.NewStyle().Foreground(lipgloss.Color("#64b5f6")),
+		active:       lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("#101820")).Background(lipgloss.Color("#80deea")),
+		button:       lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("#10251b")).Background(lipgloss.Color("#a5d6a7")),
+		warning:      lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("#ffb74d")),
+		status:       lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("#c5e1a5")),
+		listSelected: lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("#101820")).Background(lipgloss.Color("#80deea")),
+		listNormal:   lipgloss.NewStyle().Foreground(lipgloss.Color("#dddddd")),
+		input:        textinput.DefaultDarkStyles(),
+	}
+	s.input.Cursor.Color = lipgloss.Color("#80deea")
+	s.input.Cursor.Blink = true
+	return s
+}()
 
 func styleBody(line string, width int) string {
 	text := clip(line, width)
 	switch {
 	case strings.HasPrefix(line, "> [ START"), strings.HasPrefix(line, "  [ START"):
-		return buttonStyle.Render(text)
+		return ui.button.Render(text)
 	case strings.HasPrefix(line, "> "):
-		return activeStyle.Render(text)
+		return ui.active.Render(text)
 	case strings.Contains(line, "WARNING"), strings.Contains(line, "ERROR"):
-		return warningStyle.Render(text)
+		return ui.warning.Render(text)
 	case strings.HasPrefix(line, "TEST "), strings.HasPrefix(line, "EXECUTION "):
-		return titleStyle.Render(text)
+		return ui.title.Render(text)
 	default:
 		return text
 	}
@@ -511,13 +663,18 @@ func (m model) View() tea.View {
 	}
 	var body []string
 	selected := 0
-	switch m.area {
-	case 0:
-		body, selected = m.configLines()
-	case 1:
-		body = m.executionLines()
-	case 2:
-		body = m.reportLines()
+	if m.groupsOpen {
+		body = []string{"SELECT GROUPS", "Up/Down: move  Space: toggle  Enter: apply  Esc: cancel", ""}
+		body = append(body, strings.Split(m.groups.View(), "\n")...)
+	} else {
+		switch m.area {
+		case 0:
+			body, selected = m.configLines()
+		case 1:
+			body = m.executionLines()
+		case 2:
+			body = m.reportLines()
+		}
 	}
 	var wrapped []string
 	selectedLine := selected
@@ -544,7 +701,7 @@ func (m model) View() tea.View {
 		}
 	}
 	var screen []string
-	screen = append(screen, titleStyle.Render("TLS TEST / CONTROL PANE  --  THROWAWAY PROTOTYPE / NO NETWORK"))
+	screen = append(screen, ui.title.Render("TLS TEST / CONTROL PANE  --  THROWAWAY PROTOTYPE / NO NETWORK"))
 	switch m.variant {
 	case 0:
 		screen = append(screen, fmt.Sprintf("[F1 %s%s]  [F2 %s%s]  [F3 %s%s]", areas[0], selectedMark(m.area == 0), areas[1], selectedMark(m.area == 1), areas[2], selectedMark(m.area == 2)))
@@ -553,8 +710,12 @@ func (m model) View() tea.View {
 	case 2:
 		screen = append(screen, fmt.Sprintf("WORKSPACE: %s  |  F1 Configuration  F2 Execution  F3 Report", areas[m.area]))
 	}
-	screen = append(screen, statusStyle.Render(clip(fmt.Sprintf("STATUS: %s | %s | report: %s | target: %s", m.statusOperation(), m.state, m.reportState(), m.statusTarget()), m.width)))
-	screen = append(screen, borderStyle.Render(strings.Repeat("-", min(m.width, 100))))
+	state := m.state
+	if m.running {
+		state = m.spinner.View() + " " + state
+	}
+	screen = append(screen, ui.status.Render(clip(fmt.Sprintf("STATUS: %s | %s | report: %s | target: %s", m.statusOperation(), state, m.reportState(), m.statusTarget()), m.width)))
+	screen = append(screen, ui.border.Render(strings.Repeat("-", min(m.width, 100))))
 	if m.variant == 1 {
 		for i := 0; i < bodyHeight+2; i++ {
 			rail := []string{"", "NAVIGATION", "", "F1 Configure", "F2 Execution", "F3 Report", "", "CURRENT", areas[m.area], "", "STATE", m.state}
@@ -579,18 +740,18 @@ func (m model) View() tea.View {
 				left = "│" + clip(label, 16) + "│"
 			}
 			if i == 3+m.area {
-				left = activeStyle.Render(left)
+				left = ui.active.Render(left)
 			} else {
-				left = borderStyle.Render(left)
+				left = ui.border.Render(left)
 			}
 			var content string
 			switch i {
 			case 0:
-				content = borderStyle.Render("┌" + strings.Repeat("─", bodyWidth) + "┐")
+				content = ui.border.Render("┌" + strings.Repeat("─", bodyWidth) + "┐")
 			case bodyHeight + 1:
-				content = borderStyle.Render("└" + strings.Repeat("─", bodyWidth) + "┘")
+				content = ui.border.Render("└" + strings.Repeat("─", bodyWidth) + "┘")
 			default:
-				content = borderStyle.Render("│") + styleBody(visible[i-1], bodyWidth) + borderStyle.Render("│")
+				content = ui.border.Render("│") + styleBody(visible[i-1], bodyWidth) + ui.border.Render("│")
 			}
 			screen = append(screen, left+" "+content)
 		}
@@ -603,16 +764,16 @@ func (m model) View() tea.View {
 				if i < len(dashboard) {
 					right = dashboard[i]
 				}
-				screen = append(screen, styleBody(line, bodyWidth)+borderStyle.Render(" │")+statusStyle.Render(clip(right, 24)))
+				screen = append(screen, styleBody(line, bodyWidth)+ui.border.Render(" │")+ui.status.Render(clip(right, 24)))
 			default:
 				screen = append(screen, styleBody(line, bodyWidth))
 			}
 		}
 	}
 	screen = append(screen, clip("NOTICE: "+m.notice, m.width))
-	screen = append(screen, clip("F1/2/3 or Ctrl+G/W/R: areas | Tab: focus | Space: select | Ctrl+S: start", m.width))
-	screen = append(screen, clip("Ctrl+X: cancel | Ctrl+O/L/E: simulated save/load/export | PgUp/PgDn: scroll", m.width))
-	screen = append(screen, clip("F4 < "+layouts[m.variant]+" > F5 (Ctrl+V) | Ctrl+C: quit", m.width))
+	screen = append(screen, clip("F1/2/3 or Alt+1/2/3: areas | Tab: focus | Space: select | Ctrl+S: start", m.width))
+	screen = append(screen, clip("Ctrl+X: cancel | Ctrl+O/L: save/load | Alt+E: export | PgUp/PgDn: scroll", m.width))
+	screen = append(screen, clip("F4 < "+layouts[m.variant]+" > F5 (Alt+V) | Ctrl+C: quit", m.width))
 	view := tea.NewView(strings.Join(screen, "\n"))
 	view.AltScreen = true
 	return view
