@@ -1,0 +1,80 @@
+# Issue #14: PQC interoperability evidence
+
+**Run:** 2026-12-16 04:55 UTC
+
+**Base:** `integration/issue-9` at `e239023b8c5e08ea070b22889b20bc866cca097a`
+
+**Peer:** `openquantumsafe/oqs-ossl3:interop@sha256:20d2693d0fe51d4c4528cc07a7d8c94aa12c71dd75aa627bbb56de1575b9a3b4`
+
+**Runner:** Docker 29.10.0; `golang:1.27.5-bookworm@sha256:d4287285014a0f2664e06158c254c19ac707abbdc2120e66cf6a5b6b6d29ed8f` (`go1.27.5`)
+
+**Peer versions:** OpenSSL 3.4.0; OQS Provider 0.8.0 (`ec1e843`); liboqs 0.12.0. The provider reported active.
+
+## Repeat the controlled checks
+
+On a Linux host with Docker, run:
+
+```sh
+./scripts/interop-test.sh
+```
+
+The script pins both images by digest, uses only loopback-published local
+containers, restricts each TLS 1.3 test to one group, checks the negotiated
+group from the Go client's `tls.ConnectionState`, and removes its generated
+certificates and containers on exit. Exit status `2` means the checks ran but
+the release gate remains blocked; it is not an all-clear.
+
+## Results
+
+| Check | Result | Observed parameters |
+|---|---|---|
+| Independent OpenSSL peer, hybrid exchange | **Passed** | TLS 1.3; actual group `X25519MLKEM768`; Go classified `hybrid`; peer certificate `ECDSA (P-256)`; Go certificate verification `succeeded`. |
+| Independent OpenSSL peer, pure ML-KEM | **Passed** | TLS 1.3; actual group `MLKEM1024` (OpenSSL group name `mlkem1024`); Go classified `pure-PQC`; peer certificate `ECDSA (P-256)`; Go certificate verification `succeeded`. |
+| Pure ML-DSA-65 chain, Go X.509 validation | **Passed separately** | Go generated an ML-DSA-65 root and server leaf; leaf public key and root public key are ML-DSA, leaf signature is ML-DSA-65, SAN `localhost`, server-auth EKU; `x509.Certificate.Verify` returned a two-certificate chain. |
+| Same ML-DSA chain, OpenSSL OQS-provider validation | **Passed separately** | OpenSSL output: `leaf.pem: OK`. |
+| OpenSSL TLS server presenting that ML-DSA chain to the app | **Blocked** | `openssl s_server` could not load the Go-generated PKCS#8 ML-DSA private key: `Could not find server certificate private key ... unsupported`. No end-to-end TLS authentication success was demonstrated. |
+
+The successful exchange tests use an ECDSA server certificate intentionally,
+so they isolate key exchange from certificate authentication. The two
+standalone chain-verification results do not prove that the app can complete a
+TLS handshake authenticated by an ML-DSA certificate.
+
+Selected output from the repeatable runner:
+
+```text
+OpenSSL 3.4.0 22 Oct 2024 (Library: OpenSSL 3.4.0 22 Oct 2024)
+OQS Provider v.0.8.0 (ec1e843) based on liboqs v.0.12.0
+TLS=TLS 1.3 negotiated_group=X25519MLKEM768 exchange_class=hybrid peer_certificate_key=ECDSA (P-256) verification=succeeded
+TLS=TLS 1.3 negotiated_group=MLKEM1024 exchange_class=pure-PQC peer_certificate_key=ECDSA (P-256) verification=succeeded
+Go X.509 validation=succeeded leaf_key=ML-DSA leaf_signature=ML-DSA-65 root_key=ML-DSA chain_length=2
+leaf.pem: OK
+Could not find server certificate private key from /interop/leaf.key
+error:1608010C:STORE routines:ossl_store_handle_load_result:unsupported
+RELEASE GATE BLOCKED: end-to-end TLS authentication using the ML-DSA certificate did not succeed.
+interop_exit_status=2
+```
+
+The task request also reported an earlier direct Go-to-peer ML-DSA certificate
+handshake failure (`tls_choose_sigalg:no suitable signature algorithm`). This
+runner did not reproduce that specific error: its separate ML-DSA TLS-server
+attempt stopped at OpenSSL's private-key loader before a handshake.
+
+## Release decision
+
+The independently implemented peer and repeatable setup are identified, and
+both required key-exchange checks passed with the negotiated groups observed.
+Pure ML-DSA X.509 chain validation passed in Go and in the peer's OpenSSL OQS
+provider. However, the supported client/server ML-DSA TLS-authentication check
+did not complete. **Issue #14 remains a release blocker and is not closure
+ready.** Do not mark the gate satisfied until an end-to-end TLS handshake
+authenticated by a pure ML-DSA chain succeeds and its peer versions,
+parameters, and result are recorded.
+
+No third-party endpoint was contacted.
+
+## References
+
+- [OpenSSL `s_server`](https://docs.openssl.org/3.5/man1/openssl-s_server/)
+- [OpenSSL curve/group configuration](https://docs.openssl.org/3.5/man3/SSL_CTX_set1_curves/)
+- [OQS Provider usage](https://github.com/open-quantum-safe/oqs-provider/blob/main/USAGE.md)
+- [OQS Provider algorithms](https://github.com/open-quantum-safe/oqs-provider/blob/main/ALGORITHMS.md)
