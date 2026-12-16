@@ -14,6 +14,9 @@ type TLSOptions struct {
 	// A nil slice uses Go's defaults; an empty slice explicitly selects none.
 	CipherSuites         []uint16
 	AllowInsecureCiphers bool
+	// Groups nil uses Go defaults; an empty selection is invalid.
+	Groups        []tls.CurveID
+	DisableHybrid bool
 }
 
 func (o TLSOptions) versionRange() (uint16, uint16, []string, error) {
