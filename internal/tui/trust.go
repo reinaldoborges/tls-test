@@ -41,9 +41,9 @@ func (m trustMode) usesCA() bool {
 	return m == trustSystemAndCustom || m == trustCustomOnly
 }
 
-func runTest(service Service, rawURL string, mode trustMode, caPath string) tea.Cmd {
+func runTest(service Service, rawURL string, mode trustMode, caPath string, options httpscheck.TLSOptions) tea.Cmd {
 	return func() tea.Msg {
-		config := httpscheck.Config{URL: rawURL, TrustOnlyCustomRoots: mode == trustCustomOnly, SkipVerification: mode == trustUnverified}
+		config := httpscheck.Config{URL: rawURL, TLS: options, TrustOnlyCustomRoots: mode == trustCustomOnly, SkipVerification: mode == trustUnverified}
 		if mode.usesCA() {
 			pem, err := readCAFile(caPath)
 			if err != nil {

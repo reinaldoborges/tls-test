@@ -49,6 +49,7 @@ type Config struct {
 	TrustOnlyCustomRoots bool
 	SkipVerification     bool
 	MaxResponseBytes     int64
+	TLS                  TLSOptions
 }
 
 type Service struct {
@@ -60,6 +61,7 @@ type Result struct {
 	Verification VerificationResult
 	HTTP         HTTPResult
 	Failure      *Failure
+	Warnings     []string
 }
 
 type TLSResult struct {
@@ -129,6 +131,19 @@ func (s *Service) Run(ctx context.Context, config Config) Result {
 		return result
 	}
 
+	minVersion, maxVersion, warnings, err := config.TLS.versionRange()
+	if err != nil {
+		result.Failure = &Failure{Stage: StageInput, Message: err.Error()}
+		return result
+	}
+	result.Warnings = warnings
+	cipherWarnings, err := config.TLS.validateCiphers(minVersion, maxVersion)
+	if err != nil {
+		result.Failure = &Failure{Stage: StageInput, Message: err.Error()}
+		return result
+	}
+	result.Warnings = append(result.Warnings, cipherWarnings...)
+
 	maxResponseBytes := config.MaxResponseBytes
 	if maxResponseBytes == 0 {
 		maxResponseBytes = DefaultMaxResponseBytes
@@ -162,7 +177,9 @@ func (s *Service) Run(ctx context.Context, config Config) Result {
 
 	dialer := &net.Dialer{}
 	tlsConfig := &tls.Config{
-		MinVersion:         tls.VersionTLS12,
+		MinVersion:         minVersion,
+		MaxVersion:         maxVersion,
+		CipherSuites:       config.TLS.CipherSuites,
 		RootCAs:            roots,
 		NextProtos:         []string{"h2", "http/1.1"},
 		InsecureSkipVerify: true,

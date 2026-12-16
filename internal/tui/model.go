@@ -17,14 +17,20 @@ type Service interface {
 }
 
 type Model struct {
-	service  Service
-	input    textinput.Model
-	caInput  textinput.Model
-	trust    trustMode
-	caFocus  bool
-	result   *httpscheck.Result
-	running  bool
-	focusCmd tea.Cmd
+	service     Service
+	input       textinput.Model
+	caInput     textinput.Model
+	trust       trustMode
+	tlsInputs   []textinput.Model
+	focused     int
+	catalog     bool
+	catalogPage int
+	width       int
+	height      int
+	scroll      int
+	result      *httpscheck.Result
+	running     bool
+	focusCmd    tea.Cmd
 }
 
 type resultMsg httpscheck.Result
@@ -39,7 +45,7 @@ func NewModel(service Service) Model {
 	caInput.Prompt = "CA PEM file: "
 	caInput.Placeholder = "path/to/ca.pem"
 	caInput.SetWidth(72)
-	return Model{service: service, input: input, caInput: caInput, focusCmd: focusCmd}
+	return Model{service: service, input: input, caInput: caInput, tlsInputs: newTLSInputs(), focusCmd: focusCmd}
 }
 
 func (m Model) Init() tea.Cmd {
@@ -48,6 +54,9 @@ func (m Model) Init() tea.Cmd {
 
 func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch message := msg.(type) {
+	case tea.WindowSizeMsg:
+		m.width, m.height = message.Width, message.Height
+		return m, nil
 	case resultMsg:
 		result := httpscheck.Result(message)
 		m.result = &result
@@ -57,64 +66,112 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if message.Code == 'c' && message.Mod&tea.ModCtrl != 0 {
 			return m, tea.Quit
 		}
+		if message.Mod&tea.ModCtrl != 0 && (message.Code == 'd' || message.Code == 'u') {
+			m.scrollByPage(message.Code == 'd')
+			return m, nil
+		}
 		if m.running {
 			return m, nil
 		}
 		if message.Code == 't' && message.Mod&tea.ModCtrl != 0 {
+			m.scroll = 0
 			m.trust = (m.trust + 1) % trustModeCount
-			if !m.trust.usesCA() && m.caFocus {
+			if !m.trust.usesCA() && m.focused == len(m.tlsInputs)+1 {
 				m.caInput.Blur()
-				m.caFocus = false
+				m.focused = 0
 				return m, m.input.Focus()
 			}
 			return m, nil
 		}
-		if message.Code == tea.KeyTab && m.trust.usesCA() {
-			m.caFocus = !m.caFocus
-			if m.caFocus {
-				m.input.Blur()
-				return m, m.caInput.Focus()
+		if message.Mod&tea.ModCtrl != 0 {
+			switch message.Code {
+			case 'l':
+				m.catalog = !m.catalog
+				return m, nil
+			case 'n':
+				if m.catalog {
+					m.catalogPage++
+					return m, nil
+				}
 			}
-			m.caInput.Blur()
-			return m, m.input.Focus()
 		}
 		switch message.Code {
 		case tea.KeyEnter:
+			if m.running {
+				return m, nil
+			}
+			options, err := parseTLSInputs(m.tlsInputs)
+			if err != nil {
+				m.result = &httpscheck.Result{Failure: &httpscheck.Failure{Stage: httpscheck.StageInput, Message: err.Error()}}
+				return m, nil
+			}
 			m.running = true
 			m.result = nil
+			m.scroll = 0
 			mode := m.trust
 			if mode == trustUnverified {
 				m.trust = trustSystem
 			}
-			return m, runTest(m.service, m.input.Value(), mode, m.caInput.Value())
-		default:
-			var command tea.Cmd
-			if m.caFocus {
-				m.caInput, command = m.caInput.Update(message)
+			return m, runTest(m.service, m.input.Value(), mode, m.caInput.Value(), options)
+		case tea.KeyTab:
+			if m.focused == 0 {
+				m.input.Blur()
+			} else if m.focused == len(m.tlsInputs)+1 {
+				m.caInput.Blur()
 			} else {
-				m.input, command = m.input.Update(message)
+				m.tlsInputs[m.focused-1].Blur()
 			}
-			return m, command
+			if m.focused == 0 && m.trust.usesCA() {
+				m.focused = len(m.tlsInputs) + 1
+				return m, m.caInput.Focus()
+			}
+			if m.focused == len(m.tlsInputs)+1 {
+				m.focused = 1
+			} else {
+				m.focused = (m.focused + 1) % (len(m.tlsInputs) + 1)
+			}
+			if m.focused == 0 {
+				return m, m.input.Focus()
+			}
+			return m, m.tlsInputs[m.focused-1].Focus()
+		default:
+			return m.updateInput(message)
 		}
 	}
+	return m.updateInput(msg)
+}
+
+func (m Model) updateInput(msg tea.Msg) (tea.Model, tea.Cmd) {
 	var command tea.Cmd
-	m.input, command = m.input.Update(msg)
+	if m.focused == 0 {
+		m.input, command = m.input.Update(msg)
+	} else if m.focused == len(m.tlsInputs)+1 {
+		m.caInput, command = m.caInput.Update(msg)
+	} else {
+		m.tlsInputs[m.focused-1], command = m.tlsInputs[m.focused-1].Update(msg)
+	}
 	return m, command
 }
 
 func (m Model) View() tea.View {
+	return tea.NewView(m.visibleContent())
+}
+
+func (m Model) content() string {
 	var content strings.Builder
 	content.WriteString("Safe HTTPS test\n\n")
 	content.WriteString(m.input.View())
 	fmt.Fprintf(&content, "\nTrust: %s (Ctrl+T to change)\n", m.trust)
 	if m.trust.usesCA() {
 		content.WriteString(m.caInput.View())
-		content.WriteString("\nTab switches between URL and CA file.\n")
+		content.WriteString("\n")
 	}
 	if m.trust == trustUnverified {
 		content.WriteString("WARNING: certificate and hostname verification are disabled for the next test; the connection will be unverified.\n")
 	}
-	content.WriteString("\n\nPress Enter to run one HTTPS GET. Redirects are not followed. Press Ctrl+C to quit.\n")
+	content.WriteByte('\n')
+	writeTLSControls(&content, m.tlsInputs, m.catalog, m.catalogPage)
+	content.WriteString("\nPress Tab to change fields; Enter to run one HTTPS GET. Redirects are not followed. Press Ctrl+C to quit.\n")
 	if m.running {
 		content.WriteString("\nRunning one HTTPS test…\n")
 	}
@@ -122,10 +179,13 @@ func (m Model) View() tea.View {
 		content.WriteString("\n")
 		writeResult(&content, *m.result)
 	}
-	return tea.NewView(content.String())
+	return content.String()
 }
 
 func writeResult(content *strings.Builder, result httpscheck.Result) {
+	for _, warning := range result.Warnings {
+		fmt.Fprintln(content, warning)
+	}
 	fmt.Fprintf(content, "TLS: %s", result.TLS.Status)
 	content.WriteByte('\n')
 	fmt.Fprintf(content, "TLS version: %s\n", availableOrUnavailable(result.TLS.Version))

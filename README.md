@@ -40,3 +40,18 @@ The screen warns before the test and marks its outcome unverified. The choice
 resets to system trust after starting that test. Peer certificates and verified
 chains are reported separately; verification does not check revocation, and
 the TLS handshake signature scheme is unavailable through Go's TLS API.
+Use Tab to access TLS controls. The default range is TLS 1.2–1.3. Enter
+minimum and maximum versions (1.0, 1.1, 1.2 or 1.3); the range includes every
+intermediate version. SSL is unsupported. TLS 1.0 and 1.1 are obsolete and
+require an explicit `yes` opt-in.
+
+Use Ctrl+L to show the implemented TLS 1.0–1.2 cipher catalog and Ctrl+N to
+page through it. Enter comma-separated exact suite names, `default`, or `none`.
+Insecure suites (marked `*`) require a separate `yes` opt-in. An explicit empty
+selection is rejected unless the range is TLS 1.3 only. Individual TLS 1.3
+cipher selection is unsupported; older-suite restrictions do not constrain
+TLS 1.3. Unavailable, incompatible, and unsupported options fail rather than
+reverting to defaults. Explicit older-suite selections and legacy versions
+are rejected under local FIPS mode, where availability cannot be guaranteed.
+
+Use Ctrl+D and Ctrl+U to scroll through the controls and results.
