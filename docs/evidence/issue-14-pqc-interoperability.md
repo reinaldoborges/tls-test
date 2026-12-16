@@ -1,6 +1,6 @@
 # Issue #14: PQC interoperability evidence
 
-**Run:** 2026-12-16 04:44 UTC
+**Run:** 2026-12-16 04:55 UTC
 
 **Base:** `integration/issue-9` at `e239023b8c5e08ea070b22889b20bc866cca097a`
 
@@ -30,7 +30,7 @@ the release gate remains blocked; it is not an all-clear.
 |---|---|---|
 | Independent OpenSSL peer, hybrid exchange | **Passed** | TLS 1.3; actual group `X25519MLKEM768`; Go classified `hybrid`; peer certificate `ECDSA (P-256)`; Go certificate verification `succeeded`. |
 | Independent OpenSSL peer, pure ML-KEM | **Passed** | TLS 1.3; actual group `MLKEM1024` (OpenSSL group name `mlkem1024`); Go classified `pure-PQC`; peer certificate `ECDSA (P-256)`; Go certificate verification `succeeded`. |
-| Pure ML-DSA-65 chain, Go X.509 validation | **Passed separately** | Go generated a ML-DSA-65 root and server leaf; leaf public key and root public key are ML-DSA, leaf signature is ML-DSA-65, SAN `localhost`, server-auth EKU; `x509.Certificate.Verify` returned a two-certificate chain. |
+| Pure ML-DSA-65 chain, Go X.509 validation | **Passed separately** | Go generated an ML-DSA-65 root and server leaf; leaf public key and root public key are ML-DSA, leaf signature is ML-DSA-65, SAN `localhost`, server-auth EKU; `x509.Certificate.Verify` returned a two-certificate chain. |
 | Same ML-DSA chain, OpenSSL OQS-provider validation | **Passed separately** | OpenSSL output: `leaf.pem: OK`. |
 | OpenSSL TLS server presenting that ML-DSA chain to the app | **Blocked** | `openssl s_server` could not load the Go-generated PKCS#8 ML-DSA private key: `Could not find server certificate private key ... unsupported`. No end-to-end TLS authentication success was demonstrated. |
 
