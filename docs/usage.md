@@ -53,17 +53,17 @@ inputs use the same validation, compatibility, local-policy, and service
 semantics as the full TUI. The group multi-select uses Space to toggle and
 keeps Default exclusive of explicit selections; list order does not determine
 Go's negotiation preference. Ctrl+T cycles trust modes. Verification-disabled
-tests are warned about before start, marked throughout execution and reporting,
-and reset the editable trust setting to system roots after start.
+operations are warned about before start, marked throughout execution and
+reporting, and reset the editable trust setting to system roots after start.
 
-The control pane can save and load HTTPS configurations. Saving warns about
-sensitive URLs and queries, uses owner-only file permissions, and confirms
-overwrites; loading only changes editable inputs and never starts a request.
-Embedded CA certificates remain reusable and private keys are rejected.
-Discovery configurations are explicitly unavailable in this HTTPS-only pane
-and leave the current inputs and report unchanged when loaded. The pane does
-not add HTTPS cancellation or discovery controls; use the default TUI for
-discovery and report export.
+The control pane can save and load HTTPS or discovery configurations. Switching
+operations retains shared TLS/trust settings and discovery-specific versions.
+Saving warns about sensitive URLs and queries, uses owner-only file permissions,
+and confirms overwrites; loading restores the saved operation and inputs but
+never starts a connection. Embedded CA certificates remain reusable and
+private keys are rejected. Discovery can be cancelled with Ctrl+X, including
+below the minimum terminal size; HTTPS cancellation is not available in the
+pane. The existing default TUI remains available and supports report export.
 
 Certificate and hostname verification use system roots by default. Press
 Ctrl+T to cycle through system roots, system plus custom CAs, custom CAs only,
@@ -108,15 +108,19 @@ server non-support.
 
 ## Server capability discovery
 
-Discovery is a separate action; Enter still performs only one HTTPS GET.
-Select the desired discovery versions as a comma-separated list in the
-discovery field, and set the existing version range, suite, group, legacy,
-insecure-suite and trust controls. Press Ctrl+S to start and Ctrl+X to cancel.
-The configured range bounds the selected versions. Explicit suites and groups
-are tested as individual combinations; `default` uses the ordinary offer,
-subject to the other restrictions, instead of enumerating it. Discovery
-connects directly to the URL host and port using fresh TLS handshakes, without
-session reuse or HTTP requests.
+In the existing default TUI, Enter performs one HTTPS GET and discovery is a
+separate action.
+In the opt-in control pane, select Server capability discovery in Configuration,
+enter the desired discovery versions as a comma-separated list, and use the
+shared version range, suite, group, legacy, insecure-suite and trust controls.
+Activate the focused Start button to begin; Ctrl+X cancels discovery only.
+Startup, editing, navigation and loading never connect. In the existing default
+TUI, Ctrl+S starts discovery and Ctrl+X cancels it. The configured range bounds
+the selected versions. Explicit suites and groups are tested as individual
+combinations; `default` uses the ordinary offer, subject to the other
+restrictions, instead of enumerating it. Discovery connects directly to the URL
+host and port using fresh TLS handshakes, without session reuse or HTTP
+requests.
 
 Discovery stops after at most 32 combinations, 30 seconds total, or 5 seconds
 per handshake. Cancellation retains completed observations. Each observation
@@ -149,19 +153,20 @@ reset for the next export.
 
 ## Test configurations
 
-Press Ctrl+O to save a reusable HTTPS or discovery configuration. Ctrl+P
-switches which operation the configuration represents; Ctrl+R loads a
-configuration into editable inputs. Saving warns that URLs and queries may
-contain secrets, asks for a destination, and requires confirmation before
-overwriting an existing file. Configuration files are created with owner-only
-permissions.
+In the existing default TUI, press Ctrl+O to save a reusable HTTPS or discovery
+configuration; Ctrl+P switches operation and Ctrl+R loads it. In the opt-in
+control pane, select Save or Load configuration and activate the focused
+button. Saving warns that URLs and queries may contain secrets, asks for a
+destination, and requires confirmation before overwriting an existing file.
+Configuration files are created with owner-only permissions.
 
-Loading never starts a request. Press Enter to explicitly run an HTTPS test or
-Ctrl+S to explicitly start discovery. Saved settings retain the URL, TLS and
-discovery selections, trust policy, and supplied CA certificate bytes, so an
-embedded CA remains available if its original file is removed. Private keys
-are rejected and never saved. A configuration that disables verification
-shows the unverified warning again after it is loaded.
+Loading never starts a request. The default TUI uses Enter for an HTTPS test
+and Ctrl+S for discovery; the control pane requires the focused Start button.
+Saved settings retain the URL, TLS and discovery selections, trust policy, and
+supplied CA certificate bytes, so an embedded CA remains available if its
+original file is removed. Private keys are rejected and never saved. A
+configuration that disables verification shows the unverified warning again
+after it is loaded.
 
 The exchange classification and components describe key agreement, not the
 certificate key or its signature, the symmetric cipher, or TLS authentication.

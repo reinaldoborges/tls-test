@@ -90,11 +90,6 @@ func (m Model) updatePersistence(message tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			m.persistence.status = err.Error()
 			return m, nil
 		}
-		if m.controlPaneOnly && config.Operation != testconfig.HTTPSOperation {
-			m.persistence.mode = persistenceInactive
-			m.persistence.status = "Discovery configuration is unavailable in the HTTPS control pane; editable inputs and the previous report were left unchanged."
-			return m, nil
-		}
 		m.applyInputSnapshot(snapshotFromTestConfig(config))
 		m.persistence.mode = persistenceInactive
 		m.persistence.status = fmt.Sprintf("Loaded %s configuration into editable inputs. Choose an operation and start it explicitly.", config.Operation)

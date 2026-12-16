@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"context"
 	"crypto/tls"
 	"fmt"
 	"strings"
@@ -10,6 +11,7 @@ import (
 	"charm.land/lipgloss/v2"
 
 	"github.com/reinaldoborges/tls-test/internal/httpscheck"
+	"github.com/reinaldoborges/tls-test/internal/testconfig"
 	"github.com/reinaldoborges/tls-test/internal/urlpolicy"
 )
 
@@ -34,6 +36,8 @@ const (
 	controlPaneGroupsFocus
 	controlPaneHybridFocus
 	controlPaneCAFocus
+	controlPaneOperationFocus
+	controlPaneDiscoveryVersionsFocus
 	controlPaneTrustFocus
 	controlPaneStartFocus
 	controlPaneSaveFocus
@@ -43,6 +47,39 @@ const (
 var controlPaneGroupNames = []string{
 	"X25519", "CurveP256", "CurveP384", "CurveP521", "X25519MLKEM768",
 	"SecP256r1MLKEM768", "SecP384r1MLKEM1024", "MLKEM1024",
+}
+
+func controlPaneDiscoveryStatus(result httpscheck.DiscoveryResult) string {
+	if result.Stopped != "" {
+		if strings.Contains(strings.ToLower(result.Stopped), "cancel") {
+			return "Discovery cancelled."
+		}
+		return "Discovery stopped: " + result.Stopped
+	}
+	return "Discovery completed."
+}
+
+func controlPaneOperationName(operation testconfig.Operation) string {
+	if operation == testconfig.DiscoveryOperation {
+		return "Server capability discovery"
+	}
+	return "HTTPS test"
+}
+
+func controlPaneStartLabel(operation testconfig.Operation) string {
+	if operation == testconfig.DiscoveryOperation {
+		return "server capability discovery"
+	}
+	return "HTTPS test"
+}
+
+func (m *ControlPaneModel) toggleOperation() {
+	if m.configOperation == testconfig.HTTPSOperation {
+		m.configOperation = testconfig.DiscoveryOperation
+	} else {
+		m.configOperation = testconfig.HTTPSOperation
+	}
+	m.validation = ""
 }
 
 var controlPaneStyles = struct {
@@ -63,7 +100,7 @@ var controlPaneStyles = struct {
 	warning: lipgloss.NewStyle().Bold(true),
 }
 
-// ControlPaneModel is the explicitly opted-in, full HTTPS test control pane.
+// ControlPaneModel is the explicitly opted-in HTTPS and discovery control pane.
 type ControlPaneModel struct {
 	Model
 	spinner              spinner.Model
@@ -80,10 +117,9 @@ type ControlPaneModel struct {
 	reportScroll         int
 }
 
-// NewControlPaneModel creates the opt-in HTTPS control-pane interface.
+// NewControlPaneModel creates the opt-in control-pane interface.
 func NewControlPaneModel(service Service) ControlPaneModel {
 	model := NewModel(service)
-	model.controlPaneOnly = true
 	model.width = controlPaneMinimumWidth
 	model.height = controlPaneMinimumHeight
 	model.input.SetWidth(48)
@@ -126,6 +162,13 @@ func (m ControlPaneModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.running = false
 		m.status = controlPaneStatus(result)
 		return m, nil
+	case discoveryMsg:
+		result := httpscheck.DiscoveryResult(message)
+		m.discovery = &result
+		m.running = false
+		m.cancelDiscovery = nil
+		m.status = controlPaneDiscoveryStatus(result)
+		return m, nil
 	case spinner.TickMsg:
 		if !m.running {
 			return m, nil
@@ -141,7 +184,7 @@ func (m ControlPaneModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.persistence.path, command = m.persistence.path.Update(msg)
 			return m, command
 		}
-		if m.running || m.area != controlPaneConfig || m.focus != controlPaneURLFocus {
+		if m.running || m.area != controlPaneConfig {
 			return m, nil
 		}
 		return m.updateFocusedInput(msg)
@@ -163,6 +206,10 @@ func (m ControlPaneModel) updateKey(message tea.KeyPressMsg) (tea.Model, tea.Cmd
 		return m, nil
 	}
 	if m.running {
+		if message.Code == 'x' && message.Mod&tea.ModCtrl != 0 && m.cancelDiscovery != nil {
+			m.cancelDiscovery()
+			m.status = "Cancelling server capability discovery…"
+		}
 		return m, nil
 	}
 	if message.Mod&tea.ModCtrl != 0 {
@@ -200,6 +247,9 @@ func (m ControlPaneModel) updateKey(message tea.KeyPressMsg) (tea.Model, tea.Cmd
 	switch {
 	case message.Code == tea.KeyEnter:
 		switch m.focus {
+		case controlPaneOperationFocus:
+			m.toggleOperation()
+			return m, nil
 		case controlPaneStartFocus:
 			return m.start()
 		case controlPaneSaveFocus:
@@ -215,6 +265,10 @@ func (m ControlPaneModel) updateKey(message tea.KeyPressMsg) (tea.Model, tea.Cmd
 		return m, nil
 	case m.focus == controlPaneGroupsFocus && (message.Code == ' ' || message.Text == " "):
 		m.toggleGroupSelection()
+		return m, nil
+	case m.focus == controlPaneOperationFocus &&
+		(message.Code == tea.KeyLeft || message.Code == tea.KeyRight):
+		m.toggleOperation()
 		return m, nil
 	case m.focus == controlPaneTrustFocus && (message.Code == tea.KeyLeft || message.Code == tea.KeyRight):
 		direction := 1
@@ -250,6 +304,14 @@ func (m ControlPaneModel) updateFocusedInput(message tea.Msg) (tea.Model, tea.Cm
 		var command tea.Cmd
 		m.tlsInputs[index], command = m.tlsInputs[index].Update(message)
 		if m.tlsInputs[index].Value() != previous {
+			m.validation = ""
+		}
+		return m, command
+	case controlPaneDiscoveryVersionsFocus:
+		previous := m.tlsInputs[7].Value()
+		var command tea.Cmd
+		m.tlsInputs[7], command = m.tlsInputs[7].Update(message)
+		if m.tlsInputs[7].Value() != previous {
 			m.validation = ""
 		}
 		return m, command
@@ -295,6 +357,10 @@ func (m ControlPaneModel) focusOrder() []int {
 	if m.trust.usesCA() {
 		fields = append(fields, controlPaneCAFocus)
 	}
+	fields = append(fields, controlPaneOperationFocus)
+	if m.configOperation == testconfig.DiscoveryOperation {
+		fields = append(fields, controlPaneDiscoveryVersionsFocus)
+	}
 	return append(fields, controlPaneStartFocus, controlPaneSaveFocus, controlPaneLoadFocus)
 }
 
@@ -313,6 +379,8 @@ func (m *ControlPaneModel) setFocus(focus int) {
 		m.tlsInputs[focus-controlPaneMinimumFocus].Focus()
 	case controlPaneCAFocus:
 		m.caInput.Focus()
+	case controlPaneDiscoveryVersionsFocus:
+		m.tlsInputs[7].Focus()
 	}
 }
 
@@ -325,6 +393,8 @@ func (m ControlPaneModel) focusCommand() tea.Cmd {
 		return m.tlsInputs[m.focus-controlPaneMinimumFocus].Focus()
 	case controlPaneCAFocus:
 		return m.caInput.Focus()
+	case controlPaneDiscoveryVersionsFocus:
+		return m.tlsInputs[7].Focus()
 	default:
 		return nil
 	}
@@ -408,6 +478,9 @@ func anySelected(values []bool) bool {
 }
 
 func (m ControlPaneModel) start() (tea.Model, tea.Cmd) {
+	if m.configOperation == testconfig.DiscoveryOperation {
+		return m.startDiscovery()
+	}
 	m.syncGroupInput()
 	target, reason := urlpolicy.Parse(m.input.Value())
 	if reason != urlpolicy.ReasonNone {
@@ -445,6 +518,71 @@ func (m ControlPaneModel) start() (tea.Model, tea.Cmd) {
 	return m, tea.Batch(m.spinner.Tick, command)
 }
 
+func (m ControlPaneModel) startDiscovery() (tea.Model, tea.Cmd) {
+	service, ok := m.service.(discoveryService)
+	if !ok {
+		m.validation = "server capability discovery is unavailable"
+		return m, nil
+	}
+	m.syncGroupInput()
+	target, reason := urlpolicy.Parse(m.input.Value())
+	if reason != urlpolicy.ReasonNone {
+		m.validation = controlPaneValidationMessage(reason)
+		return m, nil
+	}
+	options, err := parseTLSInputs(m.tlsInputs)
+	if err != nil {
+		m.validation = err.Error()
+		return m, nil
+	}
+	snapshot := m.Model.inputSnapshot(options)
+	snapshot.url = target.String()
+	discovery, err := snapshot.discoveryConfig()
+	if err != nil {
+		m.validation = err.Error()
+		return m, nil
+	}
+	if err := validateControlPaneRunConfig(snapshot); err != nil {
+		m.validation = err.Error()
+		return m, nil
+	}
+	if snapshot.trust.usesCA() {
+		if snapshot.hasEmbeddedCA {
+			discovery.Config.AdditionalCAPEM = append([]byte(nil), snapshot.embeddedCAPEM...)
+		} else {
+			discovery.Config.AdditionalCAPEM, err = readCAFile(snapshot.caPath)
+			if err != nil {
+				m.validation = err.Error()
+				return m, nil
+			}
+		}
+	}
+	m.requestedConfig = discovery.Config
+	m.discoveryConfig = discovery
+	m.reportURL = target.String()
+	m.runUnverified = snapshot.trust == trustUnverified
+	m.result = nil
+	m.discovery = nil
+	m.reportScroll = 0
+	m.running = true
+	m.status = "Running server capability discovery…"
+	if m.runUnverified {
+		m.status = "WARNING: Running discovery unverified"
+	}
+	m.area = controlPaneExecution
+	m.validation = ""
+	ctx, cancel := context.WithCancel(context.Background())
+	m.cancelDiscovery = cancel
+	if m.runUnverified {
+		m.trust = trustSystem
+	}
+	command := func() tea.Msg {
+		defer cancel()
+		return discoveryMsg(service.Discover(ctx, discovery))
+	}
+	return m, tea.Batch(m.spinner.Tick, command)
+}
+
 func validateControlPaneRunConfig(snapshot inputSnapshot) error {
 	var ca []byte
 	if snapshot.trust.usesCA() {
@@ -465,7 +603,7 @@ func validateControlPaneRunConfig(snapshot inputSnapshot) error {
 func (m ControlPaneModel) View() tea.View {
 	if m.width < controlPaneMinimumWidth || m.height < controlPaneMinimumHeight {
 		message := fmt.Sprintf(
-			"Resize to at least %d columns by %d rows. Ctrl+C quits; an active HTTPS test continues.",
+			"Resize to at least %d columns by %d rows. Ctrl+C quits; an active operation continues and Ctrl+X cancels discovery.",
 			controlPaneMinimumWidth, controlPaneMinimumHeight,
 		)
 		return tea.NewView(controlPaneStyles.warning.Render(message))
@@ -482,9 +620,11 @@ func (m ControlPaneModel) View() tea.View {
 			status = "WARNING: Running unverified"
 		}
 		status = fmt.Sprintf("%s %s", m.spinner.View(), status)
+	} else if m.trust == trustUnverified {
+		status = "WARNING: Next " + controlPaneOperationName(m.configOperation) + " will be UNVERIFIED"
 	}
 	footer := fmt.Sprintf(
-		"Status: %s\nAlt+1/2/3: areas • Tab/Shift+Tab or Up/Down: controls\nEnter: focused action • Left/Right: text editing • Ctrl+C: quit\nSpace: groups • Ctrl+T: trust • Ctrl+U/D: report scroll",
+		"Status: %s\nAlt+1/2/3: areas • Tab/Shift+Tab or Up/Down: controls\nEnter: focused action • Left/Right: text editing • Ctrl+C: quit\nCtrl+X cancels discovery only • Space: groups • Ctrl+T: trust\nCtrl+U/D: report scroll",
 		status,
 	)
 	return tea.NewView(body + "\n" + footer)
@@ -561,8 +701,13 @@ func (m ControlPaneModel) navigationRail() string {
 }
 
 func (m ControlPaneModel) configurationContent() string {
+	if m.focus == controlPaneGroupsFocus {
+		return m.groupSelectionContent()
+	}
 	var out strings.Builder
-	out.WriteString(controlPaneStyles.title.Render("Configuration — HTTPS test"))
+	fmt.Fprintf(&out, "%s\n", controlPaneStyles.title.Render("Configuration — "+controlPaneOperationName(m.configOperation)))
+	writeControlField(&out, m.focus == controlPaneOperationFocus,
+		"Operation: "+controlPaneOperationName(m.configOperation)+" (←/→ or Enter to change)")
 	out.WriteString("\n\n")
 	if m.persistence.status != "" && m.persistence.mode == persistenceInactive {
 		fmt.Fprintf(&out, "%s\n\n", m.persistence.status)
@@ -577,36 +722,12 @@ func (m ControlPaneModel) configurationContent() string {
 		out.WriteString("  (←/→ or Enter to change)")
 	}
 	if m.trust == trustUnverified {
-		out.WriteString("\nWARNING: The next HTTPS test will be UNVERIFIED; certificate and hostname checks are disabled.")
+		fmt.Fprintf(&out, "\nWARNING: The next %s will be UNVERIFIED; certificate and hostname checks are disabled.",
+			controlPaneOperationName(m.configOperation))
 	}
 	if m.validation != "" {
 		out.WriteString("\n")
 		out.WriteString(controlPaneStyles.warning.Render("Input error: " + m.validation))
-	}
-	if m.focus == controlPaneGroupsFocus {
-		out.WriteByte('\n')
-		out.WriteString("Groups: multi-select (↑/↓ move, Space select). Default is exclusive of explicit selections.\n")
-		for index, group := range controlPaneGroupNames {
-			marker := " "
-			if m.selectedGroups[index] {
-				marker = "✓"
-			}
-			cursor := "  "
-			if m.groupCursor == index {
-				cursor = "› "
-			}
-			fmt.Fprintf(&out, "%s[%s] %s\n", cursor, marker, group)
-		}
-		cursor, marker := "  ", " "
-		if m.groupCursor == len(controlPaneGroupNames) {
-			cursor = "› "
-		}
-		if m.defaultGroupSelected {
-			marker = "✓"
-		}
-		fmt.Fprintf(&out, "%s[%s] Default (Go-managed group preference)\n", cursor, marker)
-		out.WriteString("Selection list order does not determine Go's negotiation preference.")
-		return out.String()
 	}
 	out.WriteString("\n\n")
 	for index := 0; index < 5; index++ {
@@ -618,6 +739,10 @@ func (m ControlPaneModel) configurationContent() string {
 	}
 	fmt.Fprintf(&out, "\nGroups: %s", groups)
 	writeControlField(&out, m.focus == controlPaneHybridFocus, m.tlsInputs[6].View())
+	if m.configOperation == testconfig.DiscoveryOperation {
+		writeControlField(&out, m.focus == controlPaneDiscoveryVersionsFocus, m.tlsInputs[7].View())
+		out.WriteString("Discovery TLS versions must be explicit and inside the selected TLS range.\n")
+	}
 	if m.trust.usesCA() {
 		writeControlField(&out, m.focus == controlPaneCAFocus, m.caInput.View())
 	}
@@ -629,9 +754,9 @@ func (m ControlPaneModel) configurationContent() string {
 		writeTLSControls(&out, m.tlsInputs, true, m.catalogPage)
 	}
 	if m.focus == controlPaneStartFocus {
-		out.WriteString("\n› [ Start HTTPS test ]")
+		fmt.Fprintf(&out, "\n› [ Start %s ]", controlPaneStartLabel(m.configOperation))
 	} else {
-		out.WriteString("\n  [ Start HTTPS test ]")
+		fmt.Fprintf(&out, "\n  [ Start %s ]", controlPaneStartLabel(m.configOperation))
 	}
 	if m.focus == controlPaneSaveFocus {
 		out.WriteString("   › [ Save configuration ]")
@@ -643,6 +768,37 @@ func (m ControlPaneModel) configurationContent() string {
 	} else {
 		out.WriteString("     [ Load configuration ]")
 	}
+	return out.String()
+}
+
+func (m ControlPaneModel) groupSelectionContent() string {
+	var out strings.Builder
+	fmt.Fprintf(&out, "%s\n", controlPaneStyles.title.Render("Configuration — "+controlPaneOperationName(m.configOperation)))
+	fmt.Fprintf(&out, "Trust: %s\n", m.trust)
+	if m.trust == trustUnverified {
+		out.WriteString(controlPaneStyles.warning.Render("WARNING: certificate and hostname checks are disabled.") + "\n")
+	}
+	out.WriteString("Groups: ↑/↓ move • Space toggles • Default is exclusive\n")
+	out.WriteString("Go's negotiation preference does not follow list order.\n")
+	for index, group := range controlPaneGroupNames {
+		marker := " "
+		if m.selectedGroups[index] {
+			marker = "✓"
+		}
+		cursor := "  "
+		if m.groupCursor == index {
+			cursor = "› "
+		}
+		fmt.Fprintf(&out, "%s[%s] %s\n", cursor, marker, group)
+	}
+	cursor, marker := "  ", " "
+	if m.groupCursor == len(controlPaneGroupNames) {
+		cursor = "› "
+	}
+	if m.defaultGroupSelected {
+		marker = "✓"
+	}
+	fmt.Fprintf(&out, "%s[%s] Default (Go-managed group preference)", cursor, marker)
 	return out.String()
 }
 
@@ -667,10 +823,14 @@ func (m ControlPaneModel) executionContent() string {
 	out.WriteString(controlPaneStyles.title.Render("Execution"))
 	out.WriteString("\n\n")
 	if m.runUnverified {
-		out.WriteString(controlPaneStyles.warning.Render("!!! UNVERIFIED HTTPS TEST — certificate and hostname verification are disabled !!!\n\n"))
+		out.WriteString(controlPaneStyles.warning.Render("!!! UNVERIFIED OPERATION — certificate and hostname verification are disabled !!!\n\n"))
 	}
 	if m.running {
-		out.WriteString("Running one bounded HTTPS GET…\n")
+		if m.cancelDiscovery != nil {
+			out.WriteString("Running bounded server capability discovery… Ctrl+X cancels.\n")
+		} else {
+			out.WriteString("Running one bounded HTTPS GET…\n")
+		}
 	} else {
 		fmt.Fprintf(&out, "%s\n", m.status)
 	}
@@ -685,8 +845,26 @@ func (m ControlPaneModel) executionContent() string {
 
 func (m ControlPaneModel) reportContent() string {
 	var out strings.Builder
-	out.WriteString(controlPaneStyles.title.Render("Report"))
+	if m.discovery != nil {
+		out.WriteString(controlPaneStyles.title.Render("Server capability discovery report"))
+	} else {
+		out.WriteString(controlPaneStyles.title.Render("Report"))
+	}
 	out.WriteString("\n\n")
+	if m.discovery != nil {
+		if m.runUnverified || m.discoveryConfig.Config.SkipVerification {
+			out.WriteString(controlPaneStyles.warning.Render("!!! UNVERIFIED: certificate and hostname verification were disabled !!!\n\n"))
+		}
+		fmt.Fprintf(&out, "Target: %s\nOutcome: %s\n", m.reportURL, controlPaneDiscoveryStatus(*m.discovery))
+		versions := make([]string, 0, len(m.discoveryConfig.Versions))
+		for _, version := range m.discoveryConfig.Versions {
+			versions = append(versions, tls.VersionName(version))
+		}
+		fmt.Fprintf(&out, "Requested TLS versions: %s\n", strings.Join(versions, ", "))
+		fmt.Fprintf(&out, "Trust policy: %s\n\n", trustForConfig(m.discoveryConfig.Config))
+		writeDiscovery(&out, *m.discovery)
+		return out.String()
+	}
 	if m.result == nil {
 		out.WriteString("No HTTPS test report yet. Configure a URL and activate Start.")
 		return out.String()
