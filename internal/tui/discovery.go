@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	tea "charm.land/bubbletea/v2"
+	"github.com/reinaldoborges/tls-test/internal/discoveryversions"
 	"github.com/reinaldoborges/tls-test/internal/httpscheck"
 )
 
@@ -70,29 +71,22 @@ func parseDiscoveryVersions(value string) ([]uint16, error) {
 	if strings.TrimSpace(value) == "" {
 		return nil, fmt.Errorf("select discovery versions explicitly")
 	}
-	var versions []uint16
-	seen := map[uint16]bool{}
-	for _, name := range strings.Split(value, ",") {
-		var version uint16
-		switch strings.TrimSpace(name) {
-		case "1.0":
-			version = tls.VersionTLS10
-		case "1.1":
-			version = tls.VersionTLS11
-		case "1.2":
-			version = tls.VersionTLS12
-		case "1.3":
-			version = tls.VersionTLS13
+	versions, err := discoveryversions.Parse(value)
+	if err != nil {
+		parseError, ok := err.(*discoveryversions.ParseError)
+		if !ok {
+			return nil, err
+		}
+		switch parseError.Kind {
+		case discoveryversions.InvalidToken:
+			return nil, fmt.Errorf("invalid discovery version %q", parseError.OriginalToken)
+		case discoveryversions.DuplicateToken:
+			return nil, fmt.Errorf("duplicate discovery version %q", parseError.OriginalToken)
 		default:
-			return nil, fmt.Errorf("invalid discovery version %q", name)
+			return nil, err
 		}
-		if seen[version] {
-			return nil, fmt.Errorf("duplicate discovery version %q", name)
-		}
-		seen[version] = true
-		versions = append(versions, version)
 	}
-	return versions, nil
+	return versions, err
 }
 
 func writeDiscovery(content *strings.Builder, result httpscheck.DiscoveryResult) {

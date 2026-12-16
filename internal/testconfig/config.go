@@ -18,6 +18,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/reinaldoborges/tls-test/internal/discoveryversions"
 )
 
 const (
@@ -525,23 +527,22 @@ func ParseGroups(value string) ([]tls.CurveID, bool, error) {
 }
 
 func parseDiscoveryVersions(value string) ([]uint16, error) {
-	if strings.TrimSpace(value) == "" {
-		return nil, nil
-	}
-	var versions []uint16
-	seen := map[uint16]bool{}
-	for _, name := range strings.Split(value, ",") {
-		version, err := ParseTLSVersion(strings.TrimSpace(name))
-		if err != nil || version == 0 {
-			return nil, fmt.Errorf("invalid discovery version %q", strings.TrimSpace(name))
+	versions, err := discoveryversions.Parse(value)
+	if err != nil {
+		parseError, ok := err.(*discoveryversions.ParseError)
+		if !ok {
+			return nil, err
 		}
-		if seen[version] {
-			return nil, fmt.Errorf("duplicate discovery version %q", strings.TrimSpace(name))
+		switch parseError.Kind {
+		case discoveryversions.InvalidToken:
+			return nil, fmt.Errorf("invalid discovery version %q", parseError.TrimmedToken)
+		case discoveryversions.DuplicateToken:
+			return nil, fmt.Errorf("duplicate discovery version %q", parseError.TrimmedToken)
+		default:
+			return nil, err
 		}
-		seen[version] = true
-		versions = append(versions, version)
 	}
-	return versions, nil
+	return versions, err
 }
 
 func selectedRange(settings TLSSettings) (uint16, uint16) {

@@ -47,3 +47,21 @@ func TestDiscoveryIsSeparateAndCancellable(t *testing.T) {
 		t.Fatalf("partial results missing: %s", view)
 	}
 }
+
+func TestParseDiscoveryVersionsPreservesTUIDiagnostics(t *testing.T) {
+	tests := []struct {
+		input string
+		want  string
+	}{
+		{input: " \t ", want: "select discovery versions explicitly"},
+		{input: "1.2,  invalid ", want: `invalid discovery version "  invalid "`},
+		{input: "1.2, 1.2 ", want: `duplicate discovery version " 1.2 "`},
+	}
+
+	for _, test := range tests {
+		_, err := parseDiscoveryVersions(test.input)
+		if err == nil || err.Error() != test.want {
+			t.Errorf("parseDiscoveryVersions(%q) error = %v, want %q", test.input, err, test.want)
+		}
+	}
+}

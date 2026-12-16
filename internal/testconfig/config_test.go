@@ -51,6 +51,41 @@ func TestDiscoveryConfigurationRoundTrip(t *testing.T) {
 	}
 }
 
+func TestDiscoveryConfigurationVersionValidation(t *testing.T) {
+	tests := []struct {
+		name     string
+		versions string
+		minimum  string
+		maximum  string
+		wantErr  string
+	}{
+		{name: "whitespace is accepted", versions: " 1.2 , 1.3 "},
+		{name: "invalid token uses trimmed diagnostic", versions: "1.2,  invalid ", wantErr: `invalid discovery version "invalid"`},
+		{name: "duplicate token uses trimmed diagnostic", versions: "1.2, 1.2 ", wantErr: `duplicate discovery version "1.2"`},
+		{name: "empty selection remains a configuration error", wantErr: "discovery configuration must select at least one TLS version"},
+		{name: "version outside range remains a configuration error", versions: "1.3", minimum: "1.2", maximum: "1.2", wantErr: "discovery version TLS 1.3 is outside the configured TLS range"},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			config := validConfig(DiscoveryOperation)
+			config.DiscoveryVersions = test.versions
+			config.TLS.Minimum = test.minimum
+			config.TLS.Maximum = test.maximum
+			err := config.Validate()
+			if test.wantErr == "" {
+				if err != nil {
+					t.Fatal(err)
+				}
+				return
+			}
+			if err == nil || err.Error() != test.wantErr {
+				t.Fatalf("Validate() error = %v, want %q", err, test.wantErr)
+			}
+		})
+	}
+}
+
 func TestSavedConfigurationCarriesCABytesWithoutSourceFile(t *testing.T) {
 	ca := testCA(t)
 	source := filepath.Join(t.TempDir(), "ca.pem")
