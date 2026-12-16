@@ -56,7 +56,8 @@ interop_exit_status=2
 
 ## Native OpenSSL ML-DSA TLS-authentication follow-up
 
-**Run:** 2026-12-16 05:24 UTC
+**Run:** 2026-12-16 05:32 UTC
+
 **OpenSSL peer:** multi-arch image
 `openquantumsafe/oqs-ossl3:latest@sha256:fbb6e06842a2ba2bce0721ebb5ffe62c909ce8443382fd9a102c8381b2d1b3f7`,
 amd64 child
@@ -67,8 +68,9 @@ OQS-provider config so native OpenSSL's default provider handled ML-DSA.
 
 The pinned runner generated a native ML-DSA-65 root and server leaf, confirmed
 the leaf chain with `openssl verify`, and started `s_server` with TLS 1.3,
-classical group `X25519`, and `-sigalgs mldsa65`. The Go 1.27.5 client trusted
-the generated root. The handshake **failed**:
+classical group `X25519`, and `-sigalgs mldsa65`. The Go 1.27.5 client was
+configured to trust the generated root. The handshake **failed before the
+client verified the presented chain**:
 
 ```text
 independent OpenSSL ML-DSA TLS authentication failed: stage=TLS error=remote error: tls: handshake failure
