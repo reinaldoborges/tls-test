@@ -430,10 +430,10 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		switch msg.Keystroke() {
-		case "tab":
+		case "tab", "down":
 			m.focusField(1)
 			return m, m.syncFocus()
-		case "shift+tab":
+		case "shift+tab", "up":
 			m.focusField(-1)
 			return m, m.syncFocus()
 		case "pgdown", "ctrl+d":
@@ -771,7 +771,7 @@ func (m model) View() tea.View {
 		}
 	}
 	screen = append(screen, clip("NOTICE: "+m.notice, m.width))
-	screen = append(screen, clip("F1/2/3 or Alt+1/2/3: areas | Tab: focus | Space: select | Ctrl+S: start", m.width))
+	screen = append(screen, clip("F1/2/3 or Alt+1/2/3: areas | Tab/Up/Down: focus | Space: select | Ctrl+S start", m.width))
 	screen = append(screen, clip("Ctrl+X: cancel | Ctrl+O/L: save/load | Alt+E: export | PgUp/PgDn: scroll", m.width))
 	screen = append(screen, clip("F4 < "+layouts[m.variant]+" > F5 (Alt+V) | Ctrl+C: quit", m.width))
 	view := tea.NewView(strings.Join(screen, "\n"))
