@@ -10,6 +10,7 @@ import (
 	"unicode/utf8"
 
 	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
 )
 
 type configuration struct {
@@ -41,6 +42,7 @@ var areas = []string{"Configuration", "Execution", "Report"}
 
 func initialModel() model {
 	return model{
+		variant: 1,
 		config: configuration{
 			operation: "HTTPS test", target: "https://example.test/",
 			minTLS: "1.2", maxTLS: "1.3", ciphers: "default",
@@ -472,13 +474,38 @@ func wrap(s string, width int) []string {
 	return append(result, string(r))
 }
 
+var (
+	titleStyle   = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("#81d4fa"))
+	borderStyle  = lipgloss.NewStyle().Foreground(lipgloss.Color("#64b5f6"))
+	activeStyle  = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("#101820")).Background(lipgloss.Color("#80deea"))
+	buttonStyle  = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("#10251b")).Background(lipgloss.Color("#a5d6a7"))
+	warningStyle = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("#ffb74d"))
+	statusStyle  = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("#c5e1a5"))
+)
+
+func styleBody(line string, width int) string {
+	text := clip(line, width)
+	switch {
+	case strings.HasPrefix(line, "> [ START"), strings.HasPrefix(line, "  [ START"):
+		return buttonStyle.Render(text)
+	case strings.HasPrefix(line, "> "):
+		return activeStyle.Render(text)
+	case strings.Contains(line, "WARNING"), strings.Contains(line, "ERROR"):
+		return warningStyle.Render(text)
+	case strings.HasPrefix(line, "TEST "), strings.HasPrefix(line, "EXECUTION "):
+		return titleStyle.Render(text)
+	default:
+		return text
+	}
+}
+
 func (m model) View() tea.View {
 	if m.width < 80 || m.height < 25 {
 		return tea.NewView(fmt.Sprintf("PROTOTYPE: resize terminal to at least 80x25 (now %dx%d). Ctrl+C quits.", m.width, m.height))
 	}
 	bodyWidth := m.width
 	if m.variant == 1 {
-		bodyWidth -= 19
+		bodyWidth -= 21
 	} else if m.variant == 2 {
 		bodyWidth -= 26
 	}
@@ -502,6 +529,9 @@ func (m model) View() tea.View {
 	}
 	body = wrapped
 	bodyHeight := m.height - 8
+	if m.variant == 1 {
+		bodyHeight -= 2
+	}
 	scroll := m.scroll
 	if m.area == 0 {
 		scroll = max(scroll, selected-bodyHeight+2)
@@ -514,7 +544,7 @@ func (m model) View() tea.View {
 		}
 	}
 	var screen []string
-	screen = append(screen, "TLS TEST / CONTROL PANE  --  THROWAWAY PROTOTYPE / NO NETWORK")
+	screen = append(screen, titleStyle.Render("TLS TEST / CONTROL PANE  --  THROWAWAY PROTOTYPE / NO NETWORK"))
 	switch m.variant {
 	case 0:
 		screen = append(screen, fmt.Sprintf("[F1 %s%s]  [F2 %s%s]  [F3 %s%s]", areas[0], selectedMark(m.area == 0), areas[1], selectedMark(m.area == 1), areas[2], selectedMark(m.area == 2)))
@@ -523,26 +553,60 @@ func (m model) View() tea.View {
 	case 2:
 		screen = append(screen, fmt.Sprintf("WORKSPACE: %s  |  F1 Configuration  F2 Execution  F3 Report", areas[m.area]))
 	}
-	screen = append(screen, fmt.Sprintf("STATUS: %s | %s | report: %s | target: %s", m.statusOperation(), m.state, m.reportState(), m.statusTarget()))
-	screen = append(screen, strings.Repeat("-", min(m.width, 100)))
-	for i, line := range visible {
-		switch m.variant {
-		case 1:
-			rail := []string{" NAVIGATION", "", " F1 Configuration", " F2 Execution", " F3 Report", "", " Current:", " " + areas[m.area], "", " State:", " " + m.state}
-			left := ""
-			if i < len(rail) {
-				left = rail[i]
+	screen = append(screen, statusStyle.Render(clip(fmt.Sprintf("STATUS: %s | %s | report: %s | target: %s", m.statusOperation(), m.state, m.reportState(), m.statusTarget()), m.width)))
+	screen = append(screen, borderStyle.Render(strings.Repeat("-", min(m.width, 100))))
+	if m.variant == 1 {
+		for i := 0; i < bodyHeight+2; i++ {
+			rail := []string{"", "NAVIGATION", "", "F1 Configure", "F2 Execution", "F3 Report", "", "CURRENT", areas[m.area], "", "STATE", m.state}
+			var left string
+			switch i {
+			case 0:
+				left = "┌" + strings.Repeat("─", 16) + "┐"
+			case bodyHeight + 1:
+				left = "└" + strings.Repeat("─", 16) + "┘"
+			default:
+				label := ""
+				if i < len(rail) {
+					label = rail[i]
+				}
+				if i >= 3 && i <= 5 {
+					if i == 3+m.area {
+						label = "> " + label
+					} else {
+						label = "  " + label
+					}
+				}
+				left = "│" + clip(label, 16) + "│"
 			}
-			screen = append(screen, clip(left, 18)+"|"+clip(line, bodyWidth))
-		case 2:
-			dashboard := []string{" RUN SNAPSHOT", "", " " + m.statusOperation(), " " + m.state, "", " Report: " + m.reportState(), "", " Trust:", " " + m.statusTrust(), "", " No real I/O"}
-			right := ""
-			if i < len(dashboard) {
-				right = dashboard[i]
+			if i == 3+m.area {
+				left = activeStyle.Render(left)
+			} else {
+				left = borderStyle.Render(left)
 			}
-			screen = append(screen, clip(line, bodyWidth)+" |"+clip(right, 24))
-		default:
-			screen = append(screen, clip(line, bodyWidth))
+			var content string
+			switch i {
+			case 0:
+				content = borderStyle.Render("┌" + strings.Repeat("─", bodyWidth) + "┐")
+			case bodyHeight + 1:
+				content = borderStyle.Render("└" + strings.Repeat("─", bodyWidth) + "┘")
+			default:
+				content = borderStyle.Render("│") + styleBody(visible[i-1], bodyWidth) + borderStyle.Render("│")
+			}
+			screen = append(screen, left+" "+content)
+		}
+	} else {
+		for i, line := range visible {
+			switch m.variant {
+			case 2:
+				dashboard := []string{" RUN SNAPSHOT", "", " " + m.statusOperation(), " " + m.state, "", " Report: " + m.reportState(), "", " Trust:", " " + m.statusTrust(), "", " No real I/O"}
+				right := ""
+				if i < len(dashboard) {
+					right = dashboard[i]
+				}
+				screen = append(screen, styleBody(line, bodyWidth)+borderStyle.Render(" │")+statusStyle.Render(clip(right, 24)))
+			default:
+				screen = append(screen, styleBody(line, bodyWidth))
+			}
 		}
 	}
 	screen = append(screen, clip("NOTICE: "+m.notice, m.width))
