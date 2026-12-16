@@ -19,7 +19,9 @@ type discoveryMsg httpscheck.DiscoveryResult
 func (m Model) startDiscovery() (tea.Model, tea.Cmd) {
 	service, ok := m.service.(discoveryService)
 	if !ok {
+		m.discoveryConfig = httpscheck.DiscoveryConfig{Config: m.reportInputs(httpscheck.TLSOptions{})}
 		m.discovery = &httpscheck.DiscoveryResult{Stopped: "discovery is unavailable"}
+		m.result = nil
 		return m, nil
 	}
 	options, err := parseTLSInputs(m.tlsInputs)
@@ -27,6 +29,7 @@ func (m Model) startDiscovery() (tea.Model, tea.Cmd) {
 	if err == nil {
 		versions, err = parseDiscoveryVersions(m.tlsInputs[7].Value())
 	}
+	m.discoveryConfig = httpscheck.DiscoveryConfig{Config: m.reportInputs(options), Versions: versions}
 	if err != nil {
 		m.discovery = &httpscheck.DiscoveryResult{Stopped: err.Error()}
 		m.result = nil
@@ -46,14 +49,20 @@ func (m Model) startDiscovery() (tea.Model, tea.Cmd) {
 		Versions: versions,
 	}
 	path := m.caInput.Value()
+	caPEM := append([]byte(nil), m.embeddedCAPEM...)
+	hasCAPEM := m.hasEmbeddedCA
 	return m, func() tea.Msg {
 		defer cancel()
 		if mode.usesCA() {
-			pem, err := readCAFile(path)
-			if err != nil {
-				return discoveryMsg(httpscheck.DiscoveryResult{Stopped: "local trust error: " + err.Error()})
+			if hasCAPEM {
+				config.Config.AdditionalCAPEM = caPEM
+			} else {
+				certificates, err := readCAFile(path)
+				if err != nil {
+					return discoveryMsg(httpscheck.DiscoveryResult{Stopped: "local trust error: " + err.Error()})
+				}
+				config.Config.AdditionalCAPEM = certificates
 			}
-			config.Config.AdditionalCAPEM = pem
 		}
 		return discoveryMsg(service.Discover(ctx, config))
 	}

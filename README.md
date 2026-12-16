@@ -94,6 +94,37 @@ than silently dropping the suite. Results are partial observations, not a
 complete inventory. Verification opt-out applies to one discovery run and
 is prominently marked unverified.
 
+## Exporting reports
+
+After an HTTPS test or discovery finishes (including a failure or cancellation),
+press Ctrl+E, enter a destination, and press Enter. Existing files require
+confirmation before overwrite; filesystem errors are shown in the export
+screen. Ctrl+G cancels. No report is written automatically.
+
+Reports mask response-header values and URL queries by default, including in
+errors. Masked text is labelled; conservative query masking may omit additional
+text after a question mark. Response-body contents and CA material are omitted.
+For each export, Ctrl+B independently opts into whole response-header values
+and Ctrl+Q opts into original URL queries. Full headers may themselves contain
+URL queries and other sensitive data even when Ctrl+Q is off. Both choices
+reset for the next export.
+
+## Test configurations
+
+Press Ctrl+O to save a reusable HTTPS or discovery configuration. Ctrl+P
+switches which operation the configuration represents; Ctrl+R loads a
+configuration into editable inputs. Saving warns that URLs and queries may
+contain secrets, asks for a destination, and requires confirmation before
+overwriting an existing file. Configuration files are created with owner-only
+permissions.
+
+Loading never starts a request. Press Enter to explicitly run an HTTPS test or
+Ctrl+S to explicitly start discovery. Saved settings retain the URL, TLS and
+discovery selections, trust policy, and supplied CA certificate bytes, so an
+embedded CA remains available if its original file is removed. Private keys
+are rejected and never saved. A configuration that disables verification
+shows the unverified warning again after it is loaded.
+
 The exchange classification and components describe key agreement, not the
 certificate key or its signature, the symmetric cipher, or TLS authentication.
 ML-KEM numbers identify parameter sets, not security-bit counts. Go supports
