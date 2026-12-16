@@ -17,11 +17,15 @@ type Service interface {
 }
 
 type Model struct {
-	service  Service
-	input    textinput.Model
-	result   *httpscheck.Result
-	running  bool
-	focusCmd tea.Cmd
+	service     Service
+	input       textinput.Model
+	tlsInputs   []textinput.Model
+	focused     int
+	catalog     bool
+	catalogPage int
+	result      *httpscheck.Result
+	running     bool
+	focusCmd    tea.Cmd
 }
 
 type resultMsg httpscheck.Result
@@ -32,7 +36,7 @@ func NewModel(service Service) Model {
 	input.Placeholder = "https://example.test/"
 	input.SetWidth(72)
 	focusCmd := input.Focus()
-	return Model{service: service, input: input, focusCmd: focusCmd}
+	return Model{service: service, input: input, tlsInputs: newTLSInputs(), focusCmd: focusCmd}
 }
 
 func (m Model) Init() tea.Cmd {
@@ -47,29 +51,61 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.running = false
 		return m, nil
 	case tea.KeyPressMsg:
+		if message.Mod&tea.ModCtrl != 0 {
+			switch message.Code {
+			case 'l':
+				m.catalog = !m.catalog
+				return m, nil
+			case 'n':
+				if m.catalog {
+					m.catalogPage++
+					return m, nil
+				}
+			}
+		}
 		switch message.Code {
 		case tea.KeyEnter:
 			if m.running {
 				return m, nil
 			}
+			options, err := parseTLSInputs(m.tlsInputs)
+			if err != nil {
+				m.result = &httpscheck.Result{Failure: &httpscheck.Failure{Stage: httpscheck.StageInput, Message: err.Error()}}
+				return m, nil
+			}
 			m.running = true
 			m.result = nil
-			return m, runTest(m.service, m.input.Value())
+			return m, runTest(m.service, m.input.Value(), options)
+		case tea.KeyTab:
+			if m.focused == 0 {
+				m.input.Blur()
+			} else {
+				m.tlsInputs[m.focused-1].Blur()
+			}
+			m.focused = (m.focused + 1) % (len(m.tlsInputs) + 1)
+			if m.focused == 0 {
+				return m, m.input.Focus()
+			}
+			return m, m.tlsInputs[m.focused-1].Focus()
 		case 'c':
 			if message.Mod&tea.ModCtrl != 0 {
 				return m, tea.Quit
 			}
-			var command tea.Cmd
-			m.input, command = m.input.Update(message)
-			return m, command
+			return m.updateInput(message)
 		default:
-			var command tea.Cmd
-			m.input, command = m.input.Update(message)
-			return m, command
+			return m.updateInput(message)
 		}
 	}
+	return m.updateInput(msg)
+}
+
+func (m Model) updateInput(msg tea.Msg) (tea.Model, tea.Cmd) {
 	var command tea.Cmd
-	m.input, command = m.input.Update(msg)
+	if m.focused == 0 {
+		m.input, command = m.input.Update(msg)
+	} else {
+		m.tlsInputs[m.focused-1], command = m.tlsInputs[m.focused-1].Update(msg)
+	}
 	return m, command
 }
 
@@ -77,7 +113,9 @@ func (m Model) View() tea.View {
 	var content strings.Builder
 	content.WriteString("Safe HTTPS test\n\n")
 	content.WriteString(m.input.View())
-	content.WriteString("\n\nPress Enter to run one HTTPS GET. Redirects are not followed. Press Ctrl+C to quit.\n")
+	content.WriteByte('\n')
+	writeTLSControls(&content, m.tlsInputs, m.catalog, m.catalogPage)
+	content.WriteString("\nPress Tab to change fields; Enter to run one HTTPS GET. Redirects are not followed. Press Ctrl+C to quit.\n")
 	if m.running {
 		content.WriteString("\nRunning one HTTPS test…\n")
 	}
@@ -88,13 +126,16 @@ func (m Model) View() tea.View {
 	return tea.NewView(content.String())
 }
 
-func runTest(service Service, rawURL string) tea.Cmd {
+func runTest(service Service, rawURL string, options httpscheck.TLSOptions) tea.Cmd {
 	return func() tea.Msg {
-		return resultMsg(service.Run(context.Background(), httpscheck.Config{URL: rawURL}))
+		return resultMsg(service.Run(context.Background(), httpscheck.Config{URL: rawURL, TLS: options}))
 	}
 }
 
 func writeResult(content *strings.Builder, result httpscheck.Result) {
+	for _, warning := range result.Warnings {
+		fmt.Fprintln(content, warning)
+	}
 	fmt.Fprintf(content, "TLS: %s", result.TLS.Status)
 	content.WriteByte('\n')
 	fmt.Fprintf(content, "TLS version: %s\n", availableOrUnavailable(result.TLS.Version))
