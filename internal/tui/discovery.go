@@ -46,14 +46,20 @@ func (m Model) startDiscovery() (tea.Model, tea.Cmd) {
 		Versions: versions,
 	}
 	path := m.caInput.Value()
+	caPEM := append([]byte(nil), m.embeddedCAPEM...)
+	hasCAPEM := m.hasEmbeddedCA
 	return m, func() tea.Msg {
 		defer cancel()
 		if mode.usesCA() {
-			pem, err := readCAFile(path)
-			if err != nil {
-				return discoveryMsg(httpscheck.DiscoveryResult{Stopped: "local trust error: " + err.Error()})
+			if hasCAPEM {
+				config.Config.AdditionalCAPEM = caPEM
+			} else {
+				certificates, err := readCAFile(path)
+				if err != nil {
+					return discoveryMsg(httpscheck.DiscoveryResult{Stopped: "local trust error: " + err.Error()})
+				}
+				config.Config.AdditionalCAPEM = certificates
 			}
-			config.Config.AdditionalCAPEM = pem
 		}
 		return discoveryMsg(service.Discover(ctx, config))
 	}

@@ -1,0 +1,542 @@
+// Package testconfig provides portable, TUI-independent test configuration
+// persistence.
+package testconfig
+
+import (
+	"bytes"
+	"crypto/fips140"
+	"crypto/tls"
+	"crypto/x509"
+	"encoding/json"
+	"encoding/pem"
+	"errors"
+	"fmt"
+	"io"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+)
+
+const (
+	CurrentFormatVersion = 1
+	maxConfigBytes       = 2 * 1024 * 1024
+	maxCAPEMBytes        = 1024 * 1024
+)
+
+type Operation string
+
+const (
+	HTTPSOperation     Operation = "https"
+	DiscoveryOperation Operation = "discovery"
+)
+
+type TrustPolicy string
+
+const (
+	TrustSystem          TrustPolicy = "system"
+	TrustSystemAndCustom TrustPolicy = "system-and-custom"
+	TrustCustomOnly      TrustPolicy = "custom-only"
+	TrustUnverified      TrustPolicy = "unverified"
+)
+
+var ErrAlreadyExists = errors.New("configuration file already exists")
+
+// Config contains editable input values, not the result of a network
+// operation. CA certificates are embedded as PEM bytes; private keys are
+// never accepted.
+type Config struct {
+	FormatVersion     int         `json:"format_version"`
+	Operation         Operation   `json:"operation"`
+	URL               string      `json:"url"`
+	TrustPolicy       TrustPolicy `json:"trust_policy"`
+	AdditionalCAPEM   []byte      `json:"additional_ca_pem,omitempty"`
+	TLS               TLSSettings `json:"tls"`
+	DiscoveryVersions string      `json:"discovery_versions,omitempty"`
+}
+
+// TLSSettings retains the exact editable values used by the TUI, including
+// blank/default selections, rather than substituting local defaults.
+type TLSSettings struct {
+	Minimum       string `json:"minimum"`
+	Maximum       string `json:"maximum"`
+	CipherSuites  string `json:"cipher_suites"`
+	AllowLegacy   string `json:"allow_legacy"`
+	AllowInsecure string `json:"allow_insecure"`
+	Groups        string `json:"groups"`
+	DisableHybrid string `json:"disable_hybrid"`
+}
+
+func Marshal(config Config) ([]byte, error) {
+	if err := config.Validate(); err != nil {
+		return nil, err
+	}
+	data, err := json.MarshalIndent(config, "", "  ")
+	if err != nil {
+		return nil, fmt.Errorf("could not encode test configuration: %w", err)
+	}
+	if len(data)+1 > maxConfigBytes {
+		return nil, fmt.Errorf("configuration exceeds the %d-byte size limit", maxConfigBytes)
+	}
+	return append(data, '\n'), nil
+}
+
+func Unmarshal(data []byte) (Config, error) {
+	if len(data) == 0 || len(data) > maxConfigBytes {
+		return Config{}, fmt.Errorf("configuration must contain between 1 and %d bytes", maxConfigBytes)
+	}
+	if err := requireConfigurationFields(data); err != nil {
+		return Config{}, err
+	}
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.DisallowUnknownFields()
+	var config Config
+	if err := decoder.Decode(&config); err != nil {
+		return Config{}, fmt.Errorf("could not decode test configuration: %w", err)
+	}
+	if err := decoder.Decode(new(any)); err != io.EOF {
+		return Config{}, fmt.Errorf("configuration must contain one JSON object")
+	}
+	if err := config.Validate(); err != nil {
+		return Config{}, err
+	}
+	return config, nil
+}
+
+func requireConfigurationFields(data []byte) error {
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(data, &fields); err != nil {
+		return fmt.Errorf("could not decode test configuration: %w", err)
+	}
+	for _, name := range []string{"format_version", "operation", "url", "trust_policy", "tls"} {
+		value, ok := fields[name]
+		if !ok || bytes.Equal(bytes.TrimSpace(value), []byte("null")) {
+			return fmt.Errorf("configuration is missing required field %q", name)
+		}
+	}
+	var tlsFields map[string]json.RawMessage
+	if err := json.Unmarshal(fields["tls"], &tlsFields); err != nil || tlsFields == nil {
+		return fmt.Errorf("configuration field %q must be an object", "tls")
+	}
+	for _, name := range []string{"minimum", "maximum", "cipher_suites", "allow_legacy", "allow_insecure", "groups", "disable_hybrid"} {
+		value, ok := tlsFields[name]
+		if !ok || bytes.Equal(bytes.TrimSpace(value), []byte("null")) {
+			return fmt.Errorf("configuration is missing required TLS field %q", name)
+		}
+	}
+	return nil
+}
+
+func Load(path string) (Config, error) {
+	if strings.TrimSpace(path) == "" {
+		return Config{}, fmt.Errorf("configuration path is required")
+	}
+	file, err := os.Open(path)
+	if err != nil {
+		return Config{}, fmt.Errorf("could not open configuration: %w", err)
+	}
+	defer file.Close()
+	data, err := io.ReadAll(io.LimitReader(file, maxConfigBytes+1))
+	if err != nil {
+		return Config{}, fmt.Errorf("could not read configuration: %w", err)
+	}
+	return Unmarshal(data)
+}
+
+func Save(path string, config Config, overwrite bool) error {
+	if strings.TrimSpace(path) == "" {
+		return fmt.Errorf("configuration path is required")
+	}
+	data, err := Marshal(config)
+	if err != nil {
+		return err
+	}
+	if !overwrite {
+		file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+		if errors.Is(err, os.ErrExist) {
+			return ErrAlreadyExists
+		}
+		if err != nil {
+			return fmt.Errorf("could not create configuration: %w", err)
+		}
+		_, writeErr := file.Write(data)
+		closeErr := file.Close()
+		if writeErr != nil {
+			return fmt.Errorf("could not write configuration: %w", writeErr)
+		}
+		if closeErr != nil {
+			return fmt.Errorf("could not close configuration: %w", closeErr)
+		}
+		return nil
+	}
+
+	if info, err := os.Lstat(path); err == nil && !info.Mode().IsRegular() {
+		return fmt.Errorf("configuration destination is not a regular file")
+	} else if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("could not inspect configuration destination: %w", err)
+	}
+	file, err := os.CreateTemp(filepath.Dir(path), ".testconfig-*")
+	if err != nil {
+		return fmt.Errorf("could not create configuration: %w", err)
+	}
+	tempPath := file.Name()
+	defer os.Remove(tempPath)
+	if err := file.Chmod(0o600); err != nil {
+		_ = file.Close()
+		return fmt.Errorf("could not set configuration permissions: %w", err)
+	}
+	if _, err := file.Write(data); err != nil {
+		_ = file.Close()
+		return fmt.Errorf("could not write configuration: %w", err)
+	}
+	if err := file.Sync(); err != nil {
+		_ = file.Close()
+		return fmt.Errorf("could not sync configuration: %w", err)
+	}
+	if err := file.Close(); err != nil {
+		return fmt.Errorf("could not close configuration: %w", err)
+	}
+	if err := os.Rename(tempPath, path); err != nil {
+		return fmt.Errorf("could not replace configuration: %w", err)
+	}
+	return nil
+}
+
+func (config Config) Validate() error {
+	if config.FormatVersion != CurrentFormatVersion {
+		return fmt.Errorf("unsupported configuration format version %d", config.FormatVersion)
+	}
+	if config.Operation != HTTPSOperation && config.Operation != DiscoveryOperation {
+		return fmt.Errorf("unsupported operation %q", config.Operation)
+	}
+	if err := validateURL(config.URL); err != nil {
+		return err
+	}
+	switch config.TrustPolicy {
+	case TrustSystem, TrustUnverified:
+		if len(config.AdditionalCAPEM) > 0 {
+			if err := validateCAPEM(config.AdditionalCAPEM); err != nil {
+				return err
+			}
+		}
+	case TrustSystemAndCustom, TrustCustomOnly:
+		if err := validateCAPEM(config.AdditionalCAPEM); err != nil {
+			return err
+		}
+	default:
+		return fmt.Errorf("unsupported trust policy %q", config.TrustPolicy)
+	}
+	if err := config.TLS.validate(); err != nil {
+		return err
+	}
+	versions, err := parseDiscoveryVersions(config.DiscoveryVersions)
+	if err != nil {
+		return err
+	}
+	if config.Operation == DiscoveryOperation && len(versions) == 0 {
+		return fmt.Errorf("discovery configuration must select at least one TLS version")
+	}
+	minimum, maximum := selectedRange(config.TLS)
+	for _, version := range versions {
+		if version < minimum || version > maximum {
+			return fmt.Errorf("discovery version %s is outside the configured TLS range", tls.VersionName(version))
+		}
+	}
+	return nil
+}
+
+func validateURL(raw string) error {
+	parsed, err := url.Parse(raw)
+	if err != nil || parsed.Scheme != "https" || parsed.Opaque != "" || parsed.Hostname() == "" {
+		return fmt.Errorf("URL must be an absolute HTTPS URL with a host")
+	}
+	if parsed.User != nil {
+		return fmt.Errorf("URL user information is not allowed")
+	}
+	if port := parsed.Port(); port != "" {
+		value, err := strconv.ParseUint(port, 10, 16)
+		if err != nil || value == 0 {
+			return fmt.Errorf("URL port must be between 1 and 65535")
+		}
+	}
+	return nil
+}
+
+func validateCAPEM(data []byte) error {
+	if len(data) == 0 {
+		return fmt.Errorf("custom trust policy requires CA certificates")
+	}
+	if len(data) > maxCAPEMBytes {
+		return fmt.Errorf("CA input must contain between 1 and %d bytes", maxCAPEMBytes)
+	}
+	remaining := bytes.TrimSpace(data)
+	count := 0
+	for len(remaining) > 0 {
+		if !bytes.HasPrefix(remaining, []byte("-----BEGIN CERTIFICATE-----")) {
+			if bytes.Contains(remaining, []byte("PRIVATE KEY")) {
+				return fmt.Errorf("private key material is not allowed in a test configuration")
+			}
+			return fmt.Errorf("CA input must contain only PEM certificates")
+		}
+		block, rest := pem.Decode(remaining)
+		if block == nil {
+			if bytes.Contains(remaining, []byte("PRIVATE KEY")) {
+				return fmt.Errorf("private key material is not allowed in a test configuration")
+			}
+			return fmt.Errorf("CA input must contain only PEM certificates")
+		}
+		if strings.Contains(block.Type, "PRIVATE KEY") {
+			return fmt.Errorf("private key material is not allowed in a test configuration")
+		}
+		if block.Type != "CERTIFICATE" || len(block.Headers) != 0 {
+			return fmt.Errorf("CA input must contain only PEM certificates")
+		}
+		cert, err := x509.ParseCertificate(block.Bytes)
+		if err != nil {
+			return fmt.Errorf("invalid CA certificate: %w", err)
+		}
+		if !cert.IsCA || !cert.BasicConstraintsValid || (cert.KeyUsage != 0 && cert.KeyUsage&x509.KeyUsageCertSign == 0) {
+			return fmt.Errorf("certificate is not a usable CA: %s", cert.Subject)
+		}
+		now := time.Now()
+		if now.Before(cert.NotBefore) || now.After(cert.NotAfter) {
+			return fmt.Errorf("CA certificate is not currently valid: %s", cert.Subject)
+		}
+		count++
+		remaining = bytes.TrimSpace(rest)
+	}
+	if count == 0 {
+		return fmt.Errorf("CA input must contain at least one PEM certificate")
+	}
+	return nil
+}
+
+func (settings TLSSettings) validate() error {
+	minimum, err := parseVersion(settings.Minimum)
+	if err != nil {
+		return err
+	}
+	maximum, err := parseVersion(settings.Maximum)
+	if err != nil {
+		return err
+	}
+	min, max := minimum, maximum
+	if min == 0 {
+		min = tls.VersionTLS12
+	}
+	if max == 0 {
+		max = tls.VersionTLS13
+	}
+	if min > max {
+		return fmt.Errorf("invalid TLS version range")
+	}
+	allowLegacy, err := parseOptIn(settings.AllowLegacy)
+	if err != nil {
+		return err
+	}
+	allowInsecure, err := parseOptIn(settings.AllowInsecure)
+	if err != nil {
+		return err
+	}
+	disableHybrid, err := parseOptIn(settings.DisableHybrid)
+	if err != nil {
+		return err
+	}
+	if min < tls.VersionTLS12 && !allowLegacy {
+		return fmt.Errorf("TLS 1.0 and 1.1 require explicit legacy opt-in")
+	}
+	suites, explicitSuites, err := parseSuites(settings.CipherSuites)
+	if err != nil {
+		return err
+	}
+	if fips140.Enabled() && (min < tls.VersionTLS12 || explicitSuites) {
+		return fmt.Errorf("explicit legacy versions or cipher suites are unavailable under local FIPS policy")
+	}
+	if explicitSuites && len(suites) == 0 && min < tls.VersionTLS13 {
+		return fmt.Errorf("empty cipher suite selection is invalid when TLS 1.0–1.2 is enabled")
+	}
+	for _, id := range suites {
+		var selected *tls.CipherSuite
+		for _, suite := range append(tls.CipherSuites(), tls.InsecureCipherSuites()...) {
+			if suite.ID == id {
+				selected = suite
+				break
+			}
+		}
+		if selected == nil {
+			return fmt.Errorf("cipher suite %#04x is unsupported or locally unavailable", id)
+		}
+		compatible := false
+		for _, version := range selected.SupportedVersions {
+			if version == tls.VersionTLS13 {
+				return fmt.Errorf("individual TLS 1.3 cipher suite selection is unsupported: %s", selected.Name)
+			}
+			if version >= min && version <= max {
+				compatible = true
+			}
+		}
+		if !compatible {
+			return fmt.Errorf("cipher suite %s is incompatible with the selected TLS range", selected.Name)
+		}
+		if selected.Insecure && !allowInsecure {
+			return fmt.Errorf("insecure cipher suite %s requires explicit opt-in", selected.Name)
+		}
+	}
+	groups, explicitGroups, err := parseGroups(settings.Groups)
+	if err != nil {
+		return err
+	}
+	if fips140.Enabled() && (explicitGroups || disableHybrid) {
+		return fmt.Errorf("explicit key exchange groups are unavailable under local FIPS policy")
+	}
+	if explicitGroups || disableHybrid {
+		for _, setting := range strings.Split(os.Getenv("GODEBUG"), ",") {
+			if strings.HasPrefix(setting, "tlskex=") && setting != "tlskex=all" && setting != "tlskex=" {
+				return fmt.Errorf("explicit key exchange groups are unavailable under local %s policy", setting)
+			}
+		}
+	}
+	if explicitGroups && len(groups) == 0 {
+		return fmt.Errorf("empty key exchange group selection is invalid")
+	}
+	for _, group := range groups {
+		if disableHybrid && isHybridGroup(group) {
+			return fmt.Errorf("hybrid group %s conflicts with disabling hybrid exchange", group)
+		}
+		if max < tls.VersionTLS13 && !isClassicalGroup(group) {
+			return fmt.Errorf("group %s requires TLS 1.3", group)
+		}
+		for _, id := range suites {
+			if strings.HasPrefix(tls.CipherSuiteName(id), "TLS_RSA_WITH_") {
+				return fmt.Errorf("RSA key exchange suite %s conflicts with group restrictions", tls.CipherSuiteName(id))
+			}
+		}
+	}
+	return nil
+}
+
+func parseVersion(value string) (uint16, error) {
+	switch strings.TrimSpace(value) {
+	case "":
+		return 0, nil
+	case "1.0":
+		return tls.VersionTLS10, nil
+	case "1.1":
+		return tls.VersionTLS11, nil
+	case "1.2":
+		return tls.VersionTLS12, nil
+	case "1.3":
+		return tls.VersionTLS13, nil
+	default:
+		return 0, fmt.Errorf("unknown TLS version %q; SSL is unsupported", value)
+	}
+}
+
+func parseOptIn(value string) (bool, error) {
+	switch strings.ToLower(strings.TrimSpace(value)) {
+	case "", "no":
+		return false, nil
+	case "yes":
+		return true, nil
+	default:
+		return false, fmt.Errorf("opt-in must be yes or no")
+	}
+}
+
+func parseSuites(value string) ([]uint16, bool, error) {
+	value = strings.TrimSpace(value)
+	if value == "" || strings.EqualFold(value, "default") {
+		return nil, false, nil
+	}
+	if strings.EqualFold(value, "none") {
+		return []uint16{}, true, nil
+	}
+	var selected []uint16
+	for _, name := range strings.Split(value, ",") {
+		name = strings.TrimSpace(name)
+		found := false
+		for _, suite := range append(tls.CipherSuites(), tls.InsecureCipherSuites()...) {
+			if name == suite.Name {
+				selected = append(selected, suite.ID)
+				found = true
+				break
+			}
+		}
+		if !found {
+			return nil, true, fmt.Errorf("cipher suite %q is unsupported or locally unavailable", name)
+		}
+	}
+	return selected, true, nil
+}
+
+func parseGroups(value string) ([]tls.CurveID, bool, error) {
+	value = strings.TrimSpace(value)
+	if value == "" || strings.EqualFold(value, "default") {
+		return nil, false, nil
+	}
+	if strings.EqualFold(value, "none") {
+		return []tls.CurveID{}, true, nil
+	}
+	available := []tls.CurveID{
+		tls.X25519, tls.CurveP256, tls.CurveP384, tls.CurveP521,
+		tls.X25519MLKEM768, tls.SecP256r1MLKEM768, tls.SecP384r1MLKEM1024, tls.MLKEM1024,
+	}
+	var selected []tls.CurveID
+	for _, name := range strings.Split(value, ",") {
+		name = strings.TrimSpace(name)
+		found := false
+		for _, id := range available {
+			if name == id.String() {
+				selected = append(selected, id)
+				found = true
+				break
+			}
+		}
+		if !found {
+			return nil, true, fmt.Errorf("group %q is unsupported or locally unavailable", name)
+		}
+	}
+	return selected, true, nil
+}
+
+func parseDiscoveryVersions(value string) ([]uint16, error) {
+	if strings.TrimSpace(value) == "" {
+		return nil, nil
+	}
+	var versions []uint16
+	seen := map[uint16]bool{}
+	for _, name := range strings.Split(value, ",") {
+		version, err := parseVersion(strings.TrimSpace(name))
+		if err != nil || version == 0 {
+			return nil, fmt.Errorf("invalid discovery version %q", strings.TrimSpace(name))
+		}
+		if seen[version] {
+			return nil, fmt.Errorf("duplicate discovery version %q", strings.TrimSpace(name))
+		}
+		seen[version] = true
+		versions = append(versions, version)
+	}
+	return versions, nil
+}
+
+func selectedRange(settings TLSSettings) (uint16, uint16) {
+	minimum, _ := parseVersion(settings.Minimum)
+	maximum, _ := parseVersion(settings.Maximum)
+	if minimum == 0 {
+		minimum = tls.VersionTLS12
+	}
+	if maximum == 0 {
+		maximum = tls.VersionTLS13
+	}
+	return minimum, maximum
+}
+
+func isClassicalGroup(group tls.CurveID) bool {
+	return group == tls.X25519 || group == tls.CurveP256 || group == tls.CurveP384 || group == tls.CurveP521
+}
+
+func isHybridGroup(group tls.CurveID) bool {
+	return group == tls.X25519MLKEM768 || group == tls.SecP256r1MLKEM768 || group == tls.SecP384r1MLKEM1024
+}
