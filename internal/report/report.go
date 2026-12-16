@@ -108,6 +108,7 @@ type redactor struct {
 	headers      []string
 	queries      bool
 	knownQueries []string
+	replacer     *strings.Replacer
 }
 
 func newRedactor(headers http.Header, options Options, target string) redactor {
@@ -121,7 +122,6 @@ func newRedactor(headers http.Header, options Options, target string) redactor {
 				}
 			}
 		}
-		sort.Slice(r.knownQueries, func(i, j int) bool { return len(r.knownQueries[i]) > len(r.knownQueries[j]) })
 	}
 	if !options.FullHeaders {
 		for _, values := range headers {
@@ -131,8 +131,21 @@ func newRedactor(headers http.Header, options Options, target string) redactor {
 				}
 			}
 		}
-		sort.Slice(r.headers, func(i, j int) bool { return len(r.headers[i]) > len(r.headers[j]) })
 	}
+	type replacement struct{ text, mask string }
+	var replacements []replacement
+	for _, value := range r.headers {
+		replacements = append(replacements, replacement{value, "[header value masked]"})
+	}
+	for _, value := range r.knownQueries {
+		replacements = append(replacements, replacement{value, "[query masked]"})
+	}
+	sort.SliceStable(replacements, func(i, j int) bool { return len(replacements[i].text) > len(replacements[j].text) })
+	var pairs []string
+	for _, replacement := range replacements {
+		pairs = append(pairs, replacement.text, replacement.mask)
+	}
+	r.replacer = strings.NewReplacer(pairs...)
 	return r
 }
 
@@ -152,18 +165,12 @@ func (r *redactor) addQuery(s string) {
 }
 
 func (r redactor) text(s string) string {
-	for _, value := range r.headers {
-		s = strings.ReplaceAll(s, value, "[header value masked]")
-	}
 	if r.queries {
-		for _, query := range r.knownQueries {
-			s = strings.ReplaceAll(s, query, "[query masked]")
-		}
 		if i := strings.IndexByte(s, '?'); i >= 0 {
-			s = s[:i] + "?[query masked]"
+			return r.replacer.Replace(s[:i]) + "?[query masked]"
 		}
 	}
-	return s
+	return r.replacer.Replace(s)
 }
 
 func (r redactor) value(v any) (any, error) {
