@@ -19,6 +19,9 @@ type Service interface {
 type Model struct {
 	service  Service
 	input    textinput.Model
+	caInput  textinput.Model
+	trust    trustMode
+	caFocus  bool
 	result   *httpscheck.Result
 	running  bool
 	focusCmd tea.Cmd
@@ -32,7 +35,11 @@ func NewModel(service Service) Model {
 	input.Placeholder = "https://example.test/"
 	input.SetWidth(72)
 	focusCmd := input.Focus()
-	return Model{service: service, input: input, focusCmd: focusCmd}
+	caInput := textinput.New()
+	caInput.Prompt = "CA PEM file: "
+	caInput.Placeholder = "path/to/ca.pem"
+	caInput.SetWidth(72)
+	return Model{service: service, input: input, caInput: caInput, focusCmd: focusCmd}
 }
 
 func (m Model) Init() tea.Cmd {
@@ -47,24 +54,46 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.running = false
 		return m, nil
 	case tea.KeyPressMsg:
+		if message.Code == 'c' && message.Mod&tea.ModCtrl != 0 {
+			return m, tea.Quit
+		}
+		if m.running {
+			return m, nil
+		}
+		if message.Code == 't' && message.Mod&tea.ModCtrl != 0 {
+			m.trust = (m.trust + 1) % trustModeCount
+			if !m.trust.usesCA() && m.caFocus {
+				m.caInput.Blur()
+				m.caFocus = false
+				return m, m.input.Focus()
+			}
+			return m, nil
+		}
+		if message.Code == tea.KeyTab && m.trust.usesCA() {
+			m.caFocus = !m.caFocus
+			if m.caFocus {
+				m.input.Blur()
+				return m, m.caInput.Focus()
+			}
+			m.caInput.Blur()
+			return m, m.input.Focus()
+		}
 		switch message.Code {
 		case tea.KeyEnter:
-			if m.running {
-				return m, nil
-			}
 			m.running = true
 			m.result = nil
-			return m, runTest(m.service, m.input.Value())
-		case 'c':
-			if message.Mod&tea.ModCtrl != 0 {
-				return m, tea.Quit
+			mode := m.trust
+			if mode == trustUnverified {
+				m.trust = trustSystem
 			}
-			var command tea.Cmd
-			m.input, command = m.input.Update(message)
-			return m, command
+			return m, runTest(m.service, m.input.Value(), mode, m.caInput.Value())
 		default:
 			var command tea.Cmd
-			m.input, command = m.input.Update(message)
+			if m.caFocus {
+				m.caInput, command = m.caInput.Update(message)
+			} else {
+				m.input, command = m.input.Update(message)
+			}
 			return m, command
 		}
 	}
@@ -77,6 +106,14 @@ func (m Model) View() tea.View {
 	var content strings.Builder
 	content.WriteString("Safe HTTPS test\n\n")
 	content.WriteString(m.input.View())
+	fmt.Fprintf(&content, "\nTrust: %s (Ctrl+T to change)\n", m.trust)
+	if m.trust.usesCA() {
+		content.WriteString(m.caInput.View())
+		content.WriteString("\nTab switches between URL and CA file.\n")
+	}
+	if m.trust == trustUnverified {
+		content.WriteString("WARNING: certificate and hostname verification are disabled for the next test; the connection will be unverified.\n")
+	}
 	content.WriteString("\n\nPress Enter to run one HTTPS GET. Redirects are not followed. Press Ctrl+C to quit.\n")
 	if m.running {
 		content.WriteString("\nRunning one HTTPS test…\n")
@@ -86,12 +123,6 @@ func (m Model) View() tea.View {
 		writeResult(&content, *m.result)
 	}
 	return tea.NewView(content.String())
-}
-
-func runTest(service Service, rawURL string) tea.Cmd {
-	return func() tea.Msg {
-		return resultMsg(service.Run(context.Background(), httpscheck.Config{URL: rawURL}))
-	}
 }
 
 func writeResult(content *strings.Builder, result httpscheck.Result) {
@@ -106,7 +137,11 @@ func writeResult(content *strings.Builder, result httpscheck.Result) {
 	}
 	fmt.Fprintf(content, "ALPN: %s\n", availableOrNone(result.TLS.ALPN))
 	fmt.Fprintf(content, "Certificate verification: %s\n", result.Verification.Status)
+	if result.Verification.Status == httpscheck.StatusUnverified {
+		content.WriteString("WARNING: certificate and hostname verification were disabled; this connection is unverified.\n")
+	}
 	content.WriteString("Certificate revocation: not checked\n")
+	content.WriteString("TLS handshake signature scheme: unavailable\n")
 	fmt.Fprintf(content, "HTTP: %s", result.HTTP.Status)
 	if result.HTTP.StatusCode != 0 {
 		fmt.Fprintf(content, " (%d)", result.HTTP.StatusCode)
