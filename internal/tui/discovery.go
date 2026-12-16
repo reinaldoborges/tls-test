@@ -19,7 +19,9 @@ type discoveryMsg httpscheck.DiscoveryResult
 func (m Model) startDiscovery() (tea.Model, tea.Cmd) {
 	service, ok := m.service.(discoveryService)
 	if !ok {
+		m.discoveryConfig = httpscheck.DiscoveryConfig{Config: m.reportInputs(httpscheck.TLSOptions{})}
 		m.discovery = &httpscheck.DiscoveryResult{Stopped: "discovery is unavailable"}
+		m.result = nil
 		return m, nil
 	}
 	options, err := parseTLSInputs(m.tlsInputs)
@@ -27,6 +29,7 @@ func (m Model) startDiscovery() (tea.Model, tea.Cmd) {
 	if err == nil {
 		versions, err = parseDiscoveryVersions(m.tlsInputs[7].Value())
 	}
+	m.discoveryConfig = httpscheck.DiscoveryConfig{Config: m.reportInputs(options), Versions: versions}
 	if err != nil {
 		m.discovery = &httpscheck.DiscoveryResult{Stopped: err.Error()}
 		m.result = nil

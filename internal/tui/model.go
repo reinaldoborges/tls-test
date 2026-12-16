@@ -33,6 +33,14 @@ type Model struct {
 	cancelDiscovery context.CancelFunc
 	running         bool
 	focusCmd        tea.Cmd
+	reportConfig    httpscheck.Config
+	discoveryConfig httpscheck.DiscoveryConfig
+	exportInput     textinput.Model
+	exporting       bool
+	exportConfirm   bool
+	exportHeaders   bool
+	exportQueries   bool
+	exportMessage   string
 }
 
 type resultMsg httpscheck.Result
@@ -78,11 +86,17 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.scrollByPage(message.Code == 'd')
 			return m, nil
 		}
+		if m.exporting {
+			return m.updateExport(message)
+		}
 		if m.running {
 			if message.Code == 'x' && message.Mod&tea.ModCtrl != 0 && m.cancelDiscovery != nil {
 				m.cancelDiscovery()
 			}
 			return m, nil
+		}
+		if message.Code == 'e' && message.Mod&tea.ModCtrl != 0 {
+			return m.startExport()
 		}
 		if message.Code == 's' && message.Mod&tea.ModCtrl != 0 {
 			return m.startDiscovery()
@@ -115,8 +129,10 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				return m, nil
 			}
 			options, err := parseTLSInputs(m.tlsInputs)
+			m.reportConfig = m.reportInputs(options)
 			if err != nil {
 				m.result = &httpscheck.Result{Failure: &httpscheck.Failure{Stage: httpscheck.StageInput, Message: err.Error()}}
+				m.discovery = nil
 				return m, nil
 			}
 			m.running = true
@@ -173,8 +189,14 @@ func (m Model) View() tea.View {
 }
 
 func (m Model) content() string {
+	if m.exporting {
+		return m.exportContent()
+	}
 	var content strings.Builder
 	content.WriteString("Safe HTTPS test\n\n")
+	if m.exportMessage != "" {
+		fmt.Fprintf(&content, "%s\n\n", m.exportMessage)
+	}
 	content.WriteString(m.input.View())
 	fmt.Fprintf(&content, "\nTrust: %s (Ctrl+T to change)\n", m.trust)
 	if m.trust.usesCA() {
@@ -188,6 +210,7 @@ func (m Model) content() string {
 	writeTLSControls(&content, m.tlsInputs, m.catalog, m.catalogPage)
 	content.WriteString("\nPress Tab to change fields; Enter to run one HTTPS GET. Redirects are not followed. Press Ctrl+C to quit.\n")
 	content.WriteString("Ctrl+S starts separate discovery using the selected versions, suites and groups; Ctrl+X cancels it.\n")
+	content.WriteString("Ctrl+E exports the most recent result as a Markdown report.\n")
 	fmt.Fprintf(&content, "Discovery limits: %d attempts, %s total, %s per attempt. TLS 1.3 suite enumeration is unsupported.\n",
 		httpscheck.DiscoveryMaxAttempts, httpscheck.DiscoveryMaxDuration, httpscheck.DiscoveryAttemptTimeout)
 	if m.running {
