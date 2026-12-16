@@ -64,6 +64,7 @@ const (
 type Config struct {
 	URL                  string
 	AdditionalCAPEM      []byte
+	CustomCARequested    bool
 	TrustOnlyCustomRoots bool
 	SkipVerification     bool
 	MaxResponseBytes     int64

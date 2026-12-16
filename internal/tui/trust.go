@@ -42,17 +42,18 @@ func (m trustMode) usesCA() bool {
 }
 
 func runTest(service Service, rawURL string, mode trustMode, caPath string, options httpscheck.TLSOptions) tea.Cmd {
-	return runTestWithCAPEM(service, rawURL, mode, caPath, nil, false, options)
+	snapshot := inputSnapshot{url: rawURL, tls: options, trust: mode, caPath: caPath}
+	return runTestWithCAPEM(service, snapshot, nil)
 }
 
-func runTestWithCAPEM(service Service, rawURL string, mode trustMode, caPath string, caPEM []byte, hasCAPEM bool, options httpscheck.TLSOptions) tea.Cmd {
+func runTestWithCAPEM(service Service, snapshot inputSnapshot, caPEM []byte) tea.Cmd {
 	return func() tea.Msg {
-		config := httpscheck.Config{URL: rawURL, TLS: options, TrustOnlyCustomRoots: mode == trustCustomOnly, SkipVerification: mode == trustUnverified}
-		if mode.usesCA() {
-			if hasCAPEM {
+		config := snapshot.httpsConfig()
+		if config.CustomCARequested {
+			if snapshot.hasEmbeddedCA {
 				config.AdditionalCAPEM = append([]byte(nil), caPEM...)
 			} else {
-				certificates, err := readCAFile(caPath)
+				certificates, err := readCAFile(snapshot.caPath)
 				if err != nil {
 					return resultMsg(httpscheck.Result{
 						TLS:          httpscheck.TLSResult{Status: httpscheck.StatusNotAttempted},

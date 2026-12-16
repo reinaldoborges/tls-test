@@ -159,7 +159,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				return m, nil
 			}
 			options, err := parseTLSInputs(m.tlsInputs)
-			m.reportConfig = m.reportInputs(options)
+			snapshot := m.inputSnapshot(options)
+			config := snapshot.httpsConfig()
+			m.reportConfig = config
 			if err != nil {
 				m.result = &httpscheck.Result{Failure: &httpscheck.Failure{Stage: httpscheck.StageInput, Message: err.Error()}}
 				m.discovery = nil
@@ -169,11 +171,10 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.result = nil
 			m.discovery = nil
 			m.scroll = 0
-			mode := m.trust
-			if mode == trustUnverified {
+			if m.trust == trustUnverified {
 				m.trust = trustSystem
 			}
-			return m, runTestWithCAPEM(m.service, m.input.Value(), mode, m.caInput.Value(), m.embeddedCAPEM, m.hasEmbeddedCA, options)
+			return m, runTestWithCAPEM(m.service, snapshot, m.embeddedCAPEM)
 		case tea.KeyTab:
 			if m.focused == 0 {
 				m.input.Blur()

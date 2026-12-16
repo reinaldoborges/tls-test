@@ -19,17 +19,18 @@ type discoveryMsg httpscheck.DiscoveryResult
 func (m Model) startDiscovery() (tea.Model, tea.Cmd) {
 	service, ok := m.service.(discoveryService)
 	if !ok {
-		m.discoveryConfig = httpscheck.DiscoveryConfig{Config: m.reportInputs(httpscheck.TLSOptions{})}
+		m.discoveryConfig = httpscheck.DiscoveryConfig{Config: m.inputSnapshot(httpscheck.TLSOptions{}).httpsConfig()}
 		m.discovery = &httpscheck.DiscoveryResult{Stopped: "discovery is unavailable"}
 		m.result = nil
 		return m, nil
 	}
 	options, err := parseTLSInputs(m.tlsInputs)
+	snapshot := m.inputSnapshot(options)
 	var versions []uint16
 	if err == nil {
 		versions, err = parseDiscoveryVersions(m.tlsInputs[7].Value())
 	}
-	m.discoveryConfig = httpscheck.DiscoveryConfig{Config: m.reportInputs(options), Versions: versions}
+	m.discoveryConfig = httpscheck.DiscoveryConfig{Config: snapshot.httpsConfig(), Versions: versions}
 	if err != nil {
 		m.discovery = &httpscheck.DiscoveryResult{Stopped: err.Error()}
 		m.result = nil
@@ -40,24 +41,21 @@ func (m Model) startDiscovery() (tea.Model, tea.Cmd) {
 	m.running = true
 	m.result, m.discovery = nil, nil
 	m.scroll = 0
-	mode := m.trust
-	if mode == trustUnverified {
+	if m.trust == trustUnverified {
 		m.trust = trustSystem
 	}
 	config := httpscheck.DiscoveryConfig{
-		Config:   httpscheck.Config{URL: m.input.Value(), TLS: options, TrustOnlyCustomRoots: mode == trustCustomOnly, SkipVerification: mode == trustUnverified},
+		Config:   snapshot.httpsConfig(),
 		Versions: versions,
 	}
-	path := m.caInput.Value()
 	caPEM := append([]byte(nil), m.embeddedCAPEM...)
-	hasCAPEM := m.hasEmbeddedCA
 	return m, func() tea.Msg {
 		defer cancel()
-		if mode.usesCA() {
-			if hasCAPEM {
+		if config.Config.CustomCARequested {
+			if snapshot.hasEmbeddedCA {
 				config.Config.AdditionalCAPEM = caPEM
 			} else {
-				certificates, err := readCAFile(path)
+				certificates, err := readCAFile(snapshot.caPath)
 				if err != nil {
 					return discoveryMsg(httpscheck.DiscoveryResult{Stopped: "local trust error: " + err.Error()})
 				}

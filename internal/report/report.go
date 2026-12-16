@@ -28,7 +28,7 @@ type inputs struct {
 }
 
 func testInputs(c httpscheck.Config) inputs {
-	return inputs{c.URL, len(c.AdditionalCAPEM) > 0, c.TrustOnlyCustomRoots, c.SkipVerification, c.MaxResponseBytes, c.TLS}
+	return inputs{c.URL, c.CustomCARequested || len(c.AdditionalCAPEM) > 0, c.TrustOnlyCustomRoots, c.SkipVerification, c.MaxResponseBytes, c.TLS}
 }
 
 // HTTPS omits response body contents, which may contain arbitrary secrets.

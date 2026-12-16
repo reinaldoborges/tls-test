@@ -13,17 +13,29 @@ import (
 	"github.com/reinaldoborges/tls-test/internal/report"
 )
 
-func (m Model) reportInputs(options httpscheck.TLSOptions) httpscheck.Config {
-	config := httpscheck.Config{
-		URL: m.input.Value(), TLS: options,
-		SkipVerification:     m.trust == trustUnverified,
-		TrustOnlyCustomRoots: m.trust == trustCustomOnly,
+type inputSnapshot struct {
+	url           string
+	tls           httpscheck.TLSOptions
+	trust         trustMode
+	caPath        string
+	hasEmbeddedCA bool
+}
+
+func (m Model) inputSnapshot(options httpscheck.TLSOptions) inputSnapshot {
+	return inputSnapshot{
+		url: m.input.Value(), tls: options, trust: m.trust,
+		caPath: m.caInput.Value(), hasEmbeddedCA: m.hasEmbeddedCA,
 	}
-	if m.trust.usesCA() {
-		// Reports record only whether custom CA material was requested, not its contents.
-		config.AdditionalCAPEM = []byte{1}
+}
+
+func (s inputSnapshot) httpsConfig() httpscheck.Config {
+	return httpscheck.Config{
+		URL:                  s.url,
+		TLS:                  s.tls,
+		SkipVerification:     s.trust == trustUnverified,
+		TrustOnlyCustomRoots: s.trust == trustCustomOnly,
+		CustomCARequested:    s.trust.usesCA(),
 	}
-	return config
 }
 
 func (m Model) startExport() (tea.Model, tea.Cmd) {
