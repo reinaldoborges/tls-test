@@ -40,52 +40,11 @@ func parseTLSInputs(inputs []textinput.Model) (httpscheck.TLSOptions, error) {
 	if options.DisableHybrid, err = testconfig.ParseOptIn(inputs[6].Value()); err != nil {
 		return options, err
 	}
-	groupValue := strings.TrimSpace(inputs[5].Value())
-	if groupValue != "" && !strings.EqualFold(groupValue, "default") {
-		options.Groups = []tls.CurveID{}
-		if !strings.EqualFold(groupValue, "none") {
-			available := []tls.CurveID{tls.X25519, tls.CurveP256, tls.CurveP384, tls.CurveP521,
-				tls.X25519MLKEM768, tls.SecP256r1MLKEM768, tls.SecP384r1MLKEM1024, tls.MLKEM1024}
-			for _, name := range strings.Split(groupValue, ",") {
-				name = strings.TrimSpace(name)
-				found := false
-				for _, id := range available {
-					if id.String() == name {
-						options.Groups = append(options.Groups, id)
-						found = true
-						break
-					}
-				}
-				if !found {
-					return options, fmt.Errorf("group %q is unsupported or locally unavailable", name)
-				}
-			}
-		}
+	if options.Groups, _, err = testconfig.ParseGroups(inputs[5].Value()); err != nil {
+		return options, err
 	}
-	value := strings.TrimSpace(inputs[2].Value())
-	if value == "" || strings.EqualFold(value, "default") {
-		return options, nil
-	}
-	options.CipherSuites = []uint16{}
-	if strings.EqualFold(value, "none") {
-		return options, nil
-	}
-	suites := append(tls.CipherSuites(), tls.InsecureCipherSuites()...)
-	for _, name := range strings.Split(value, ",") {
-		name = strings.TrimSpace(name)
-		found := false
-		for _, suite := range suites {
-			if suite.Name == name {
-				options.CipherSuites = append(options.CipherSuites, suite.ID)
-				found = true
-				break
-			}
-		}
-		if !found {
-			return options, fmt.Errorf("cipher suite %q is unsupported or locally unavailable", name)
-		}
-	}
-	return options, nil
+	options.CipherSuites, _, err = testconfig.ParseCipherSuites(inputs[2].Value())
+	return options, err
 }
 
 func writeTLSControls(content *strings.Builder, inputs []textinput.Model, catalog bool, page int) {

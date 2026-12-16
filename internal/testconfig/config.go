@@ -362,7 +362,7 @@ func (settings TLSSettings) validate() error {
 	if min < tls.VersionTLS12 && !allowLegacy {
 		return fmt.Errorf("TLS 1.0 and 1.1 require explicit legacy opt-in")
 	}
-	suites, explicitSuites, err := parseSuites(settings.CipherSuites)
+	suites, explicitSuites, err := ParseCipherSuites(settings.CipherSuites)
 	if err != nil {
 		return err
 	}
@@ -399,7 +399,7 @@ func (settings TLSSettings) validate() error {
 			return fmt.Errorf("insecure cipher suite %s requires explicit opt-in", selected.Name)
 		}
 	}
-	groups, explicitGroups, err := parseGroups(settings.Groups)
+	groups, explicitGroups, err := ParseGroups(settings.Groups)
 	if err != nil {
 		return err
 	}
@@ -462,7 +462,10 @@ func ParseOptIn(value string) (bool, error) {
 	}
 }
 
-func parseSuites(value string) ([]uint16, bool, error) {
+// ParseCipherSuites parses a default, empty, or comma-separated suite selection.
+// The boolean reports whether the selection was explicit. On error, the slice
+// contains the selections parsed before the invalid entry.
+func ParseCipherSuites(value string) ([]uint16, bool, error) {
 	value = strings.TrimSpace(value)
 	if value == "" || strings.EqualFold(value, "default") {
 		return nil, false, nil
@@ -470,7 +473,7 @@ func parseSuites(value string) ([]uint16, bool, error) {
 	if strings.EqualFold(value, "none") {
 		return []uint16{}, true, nil
 	}
-	var selected []uint16
+	selected := []uint16{}
 	for _, name := range strings.Split(value, ",") {
 		name = strings.TrimSpace(name)
 		found := false
@@ -482,13 +485,16 @@ func parseSuites(value string) ([]uint16, bool, error) {
 			}
 		}
 		if !found {
-			return nil, true, fmt.Errorf("cipher suite %q is unsupported or locally unavailable", name)
+			return selected, true, fmt.Errorf("cipher suite %q is unsupported or locally unavailable", name)
 		}
 	}
 	return selected, true, nil
 }
 
-func parseGroups(value string) ([]tls.CurveID, bool, error) {
+// ParseGroups parses a default, empty, or comma-separated group selection.
+// The boolean reports whether the selection was explicit. On error, the slice
+// contains the selections parsed before the invalid entry.
+func ParseGroups(value string) ([]tls.CurveID, bool, error) {
 	value = strings.TrimSpace(value)
 	if value == "" || strings.EqualFold(value, "default") {
 		return nil, false, nil
@@ -500,7 +506,7 @@ func parseGroups(value string) ([]tls.CurveID, bool, error) {
 		tls.X25519, tls.CurveP256, tls.CurveP384, tls.CurveP521,
 		tls.X25519MLKEM768, tls.SecP256r1MLKEM768, tls.SecP384r1MLKEM1024, tls.MLKEM1024,
 	}
-	var selected []tls.CurveID
+	selected := []tls.CurveID{}
 	for _, name := range strings.Split(value, ",") {
 		name = strings.TrimSpace(name)
 		found := false
@@ -512,7 +518,7 @@ func parseGroups(value string) ([]tls.CurveID, bool, error) {
 			}
 		}
 		if !found {
-			return nil, true, fmt.Errorf("group %q is unsupported or locally unavailable", name)
+			return selected, true, fmt.Errorf("group %q is unsupported or locally unavailable", name)
 		}
 	}
 	return selected, true, nil
