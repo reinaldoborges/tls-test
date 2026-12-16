@@ -27,11 +27,11 @@ func (m Model) startDiscovery() (tea.Model, tea.Cmd) {
 	}
 	options, err := parseTLSInputs(m.tlsInputs)
 	snapshot := m.inputSnapshot(options)
-	var versions []uint16
+	config := httpscheck.DiscoveryConfig{Config: snapshot.httpsConfig()}
 	if err == nil {
-		versions, err = parseDiscoveryVersions(m.tlsInputs[7].Value())
+		config, err = snapshot.discoveryConfig()
 	}
-	m.discoveryConfig = httpscheck.DiscoveryConfig{Config: snapshot.httpsConfig(), Versions: versions}
+	m.discoveryConfig = config
 	if err != nil {
 		m.discovery = &httpscheck.DiscoveryResult{Stopped: err.Error()}
 		m.result = nil
@@ -44,10 +44,6 @@ func (m Model) startDiscovery() (tea.Model, tea.Cmd) {
 	m.scroll = 0
 	if m.trust == trustUnverified {
 		m.trust = trustSystem
-	}
-	config := httpscheck.DiscoveryConfig{
-		Config:   snapshot.httpsConfig(),
-		Versions: versions,
 	}
 	caPEM := append([]byte(nil), m.embeddedCAPEM...)
 	return m, func() tea.Msg {
@@ -65,6 +61,11 @@ func (m Model) startDiscovery() (tea.Model, tea.Cmd) {
 		}
 		return discoveryMsg(service.Discover(ctx, config))
 	}
+}
+
+func (s inputSnapshot) discoveryConfig() (httpscheck.DiscoveryConfig, error) {
+	versions, err := parseDiscoveryVersions(s.discoveryVersions)
+	return httpscheck.DiscoveryConfig{Config: s.httpsConfig(), Versions: versions}, err
 }
 
 func parseDiscoveryVersions(value string) ([]uint16, error) {

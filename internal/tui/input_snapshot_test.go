@@ -93,6 +93,44 @@ func TestInputSnapshotProjectsHTTPSConfiguration(t *testing.T) {
 	}
 }
 
+func TestInputSnapshotProjectsDiscoveryConfiguration(t *testing.T) {
+	model := NewModel(&testService{})
+	model.input.SetValue("https://example.test/")
+	model.trust = trustCustomOnly
+	model.tlsInputs[7].SetValue("1.2, 1.3")
+	options := httpscheck.TLSOptions{
+		MinVersion: tls.VersionTLS12, MaxVersion: tls.VersionTLS13,
+		DisableHybrid: true,
+	}
+
+	config, err := model.inputSnapshot(options).discoveryConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if config.Config.URL != "https://example.test/" ||
+		config.Config.TLS.MinVersion != tls.VersionTLS12 ||
+		config.Config.TLS.MaxVersion != tls.VersionTLS13 ||
+		!config.Config.TLS.DisableHybrid ||
+		!config.Config.TrustOnlyCustomRoots ||
+		config.Config.SkipVerification ||
+		!config.Config.CustomCARequested {
+		t.Fatalf("snapshot did not preserve discovery HTTPS inputs: %+v", config.Config)
+	}
+	if len(config.Versions) != 2 || config.Versions[0] != tls.VersionTLS12 || config.Versions[1] != tls.VersionTLS13 {
+		t.Fatalf("discovery versions = %v, want TLS 1.2 and TLS 1.3", config.Versions)
+	}
+}
+
+func TestInputSnapshotPreservesDiscoveryVersionErrors(t *testing.T) {
+	model := NewModel(&testService{})
+	model.tlsInputs[7].SetValue("1.2, 1.2 ")
+
+	_, err := model.inputSnapshot(httpscheck.TLSOptions{}).discoveryConfig()
+	if err == nil || err.Error() != `duplicate discovery version " 1.2 "` {
+		t.Fatalf("snapshot discovery error = %v, want duplicate-version diagnostic", err)
+	}
+}
+
 func TestInputSnapshotProjectsReportWithoutCustomCABytes(t *testing.T) {
 	model := NewModel(&testService{})
 	model.input.SetValue("https://example.test/")
