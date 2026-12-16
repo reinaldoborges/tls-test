@@ -12,6 +12,7 @@ import (
 	"github.com/reinaldoborges/tls-test/internal/httpscheck"
 )
 
+// Options controls whether reports include full response headers and URL queries.
 type Options struct {
 	FullHeaders bool
 	FullQueries bool

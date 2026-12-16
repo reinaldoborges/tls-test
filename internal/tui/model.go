@@ -13,10 +13,12 @@ import (
 	"github.com/reinaldoborges/tls-test/internal/testconfig"
 )
 
+// Service runs an HTTPS test for the TUI.
 type Service interface {
 	Run(context.Context, httpscheck.Config) httpscheck.Result
 }
 
+// Model is the state of the TLS test terminal interface.
 type Model struct {
 	service         Service
 	input           textinput.Model
@@ -50,6 +52,7 @@ type Model struct {
 
 type resultMsg httpscheck.Result
 
+// NewModel creates a TUI model backed by service.
 func NewModel(service Service) Model {
 	input := textinput.New()
 	input.Prompt = "HTTPS URL: "
@@ -66,10 +69,12 @@ func NewModel(service Service) Model {
 	}
 }
 
+// Init returns the command that focuses the initial input.
 func (m Model) Init() tea.Cmd {
 	return m.focusCmd
 }
 
+// Update handles messages and updates the TUI state.
 func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch message := msg.(type) {
 	case tea.WindowSizeMsg:
@@ -214,6 +219,7 @@ func (m Model) updateInput(msg tea.Msg) (tea.Model, tea.Cmd) {
 	return m, command
 }
 
+// View renders the current TUI state.
 func (m Model) View() tea.View {
 	return tea.NewView(m.visibleContent())
 }

@@ -7,6 +7,7 @@ import (
 
 	"charm.land/bubbles/v2/textinput"
 	"github.com/reinaldoborges/tls-test/internal/httpscheck"
+	"github.com/reinaldoborges/tls-test/internal/testconfig"
 )
 
 func newTLSInputs() []textinput.Model {
@@ -23,46 +24,20 @@ func newTLSInputs() []textinput.Model {
 
 func parseTLSInputs(inputs []textinput.Model) (httpscheck.TLSOptions, error) {
 	var options httpscheck.TLSOptions
-	parseVersion := func(value string) (uint16, error) {
-		switch strings.TrimSpace(value) {
-		case "":
-			return 0, nil
-		case "1.0":
-			return tls.VersionTLS10, nil
-		case "1.1":
-			return tls.VersionTLS11, nil
-		case "1.2":
-			return tls.VersionTLS12, nil
-		case "1.3":
-			return tls.VersionTLS13, nil
-		default:
-			return 0, fmt.Errorf("unknown TLS version %q; SSL is unsupported", value)
-		}
-	}
 	var err error
-	if options.MinVersion, err = parseVersion(inputs[0].Value()); err != nil {
+	if options.MinVersion, err = testconfig.ParseTLSVersion(inputs[0].Value()); err != nil {
 		return options, err
 	}
-	if options.MaxVersion, err = parseVersion(inputs[1].Value()); err != nil {
+	if options.MaxVersion, err = testconfig.ParseTLSVersion(inputs[1].Value()); err != nil {
 		return options, err
 	}
-	parseOptIn := func(value string) (bool, error) {
-		switch strings.ToLower(strings.TrimSpace(value)) {
-		case "", "no":
-			return false, nil
-		case "yes":
-			return true, nil
-		default:
-			return false, fmt.Errorf("opt-in must be yes or no")
-		}
-	}
-	if options.AllowLegacy, err = parseOptIn(inputs[3].Value()); err != nil {
+	if options.AllowLegacy, err = testconfig.ParseOptIn(inputs[3].Value()); err != nil {
 		return options, err
 	}
-	if options.AllowInsecureCiphers, err = parseOptIn(inputs[4].Value()); err != nil {
+	if options.AllowInsecureCiphers, err = testconfig.ParseOptIn(inputs[4].Value()); err != nil {
 		return options, err
 	}
-	if options.DisableHybrid, err = parseOptIn(inputs[6].Value()); err != nil {
+	if options.DisableHybrid, err = testconfig.ParseOptIn(inputs[6].Value()); err != nil {
 		return options, err
 	}
 	groupValue := strings.TrimSpace(inputs[5].Value())

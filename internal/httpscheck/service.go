@@ -16,33 +16,51 @@ import (
 )
 
 const (
+	// DefaultMaxResponseBytes is the default limit for retained response bodies.
 	DefaultMaxResponseBytes int64 = 64 * 1024
+	// MaxAllowedResponseBytes is the largest response-body limit a caller can request.
 	MaxAllowedResponseBytes int64 = 1024 * 1024
-	DefaultRequestTimeout         = 15 * time.Second
+	// DefaultRequestTimeout is the maximum duration of an HTTPS request.
+	DefaultRequestTimeout = 15 * time.Second
 )
 
+// Status describes the outcome of an individual test stage.
 type Status string
 
 const (
+	// StatusNotAttempted indicates that a stage was not attempted.
 	StatusNotAttempted Status = "not attempted"
-	StatusSucceeded    Status = "succeeded"
-	StatusFailed       Status = "failed"
-	StatusUnverified   Status = "unverified"
-	StatusRedirect     Status = "redirect"
-	StatusHTTPError    Status = "HTTP error"
+	// StatusSucceeded indicates that a stage completed successfully.
+	StatusSucceeded Status = "succeeded"
+	// StatusFailed indicates that a stage failed.
+	StatusFailed Status = "failed"
+	// StatusUnverified indicates that the connection was not verified.
+	StatusUnverified Status = "unverified"
+	// StatusRedirect indicates that the response was a redirect.
+	StatusRedirect Status = "redirect"
+	// StatusHTTPError indicates that the server returned an HTTP error status.
+	StatusHTTPError Status = "HTTP error"
 )
 
+// Stage identifies the part of an HTTPS test where a failure occurred.
 type Stage string
 
 const (
-	StageInput        Stage = "input"
-	StageConnection   Stage = "connection"
-	StageTLS          Stage = "TLS"
+	// StageInput identifies invalid test input.
+	StageInput Stage = "input"
+	// StageConnection identifies a failure establishing a network connection.
+	StageConnection Stage = "connection"
+	// StageTLS identifies a TLS handshake failure.
+	StageTLS Stage = "TLS"
+	// StageVerification identifies a certificate verification failure.
 	StageVerification Stage = "verification"
-	StageHTTP         Stage = "HTTP"
-	StageResponse     Stage = "response"
+	// StageHTTP identifies a failure making or receiving the HTTP request.
+	StageHTTP Stage = "HTTP"
+	// StageResponse identifies a failure reading the HTTP response.
+	StageResponse Stage = "response"
 )
 
+// Config contains the inputs for an HTTPS test.
 type Config struct {
 	URL                  string
 	AdditionalCAPEM      []byte
@@ -52,10 +70,12 @@ type Config struct {
 	TLS                  TLSOptions
 }
 
+// Service runs bounded HTTPS tests.
 type Service struct {
 	timeout time.Duration
 }
 
+// Result contains the observations and outcome of an HTTPS test.
 type Result struct {
 	TLS          TLSResult
 	Verification VerificationResult
@@ -64,6 +84,7 @@ type Result struct {
 	Warnings     []string
 }
 
+// TLSResult contains the TLS handshake observations.
 type TLSResult struct {
 	Status             Status
 	Version            string
@@ -78,10 +99,12 @@ type TLSResult struct {
 	RevocationChecked  bool
 }
 
+// VerificationResult contains the certificate verification outcome.
 type VerificationResult struct {
 	Status Status
 }
 
+// HTTPResult contains the HTTP response status, headers, and retained body.
 type HTTPResult struct {
 	Status        Status
 	StatusCode    int
@@ -90,17 +113,20 @@ type HTTPResult struct {
 	BodyTruncated bool
 }
 
+// Failure identifies the failed test stage and its error message.
 type Failure struct {
 	Stage   Stage
 	Message string
 }
 
+// ObservedValue represents a value that may not be available from a handshake.
 type ObservedValue struct {
 	Value     string
 	Available bool
 	Reason    string
 }
 
+// CertificateInfo contains the reported details of a peer certificate.
 type CertificateInfo struct {
 	Subject   string
 	Issuer    string
@@ -111,10 +137,12 @@ type CertificateInfo struct {
 	PublicKey string
 }
 
+// NewService creates a service with the default request timeout.
 func NewService() *Service {
 	return &Service{timeout: DefaultRequestTimeout}
 }
 
+// Run performs one HTTPS request and reports its TLS, verification, and HTTP results.
 func (s *Service) Run(ctx context.Context, config Config) Result {
 	result := Result{
 		TLS: TLSResult{

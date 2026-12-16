@@ -21,27 +21,37 @@ import (
 )
 
 const (
+	// CurrentFormatVersion is the version used when encoding configurations.
 	CurrentFormatVersion = 1
 	maxConfigBytes       = 2 * 1024 * 1024
 	maxCAPEMBytes        = 1024 * 1024
 )
 
+// Operation identifies the kind of test configured.
 type Operation string
 
 const (
-	HTTPSOperation     Operation = "https"
+	// HTTPSOperation configures an HTTPS test.
+	HTTPSOperation Operation = "https"
+	// DiscoveryOperation configures a TLS capability discovery run.
 	DiscoveryOperation Operation = "discovery"
 )
 
+// TrustPolicy selects the certificate roots used by a test.
 type TrustPolicy string
 
 const (
-	TrustSystem          TrustPolicy = "system"
+	// TrustSystem uses the system certificate roots.
+	TrustSystem TrustPolicy = "system"
+	// TrustSystemAndCustom uses both system and supplied certificate roots.
 	TrustSystemAndCustom TrustPolicy = "system-and-custom"
-	TrustCustomOnly      TrustPolicy = "custom-only"
-	TrustUnverified      TrustPolicy = "unverified"
+	// TrustCustomOnly uses only the supplied certificate roots.
+	TrustCustomOnly TrustPolicy = "custom-only"
+	// TrustUnverified disables certificate verification.
+	TrustUnverified TrustPolicy = "unverified"
 )
 
+// ErrAlreadyExists is returned when saving without overwrite approval to an existing path.
 var ErrAlreadyExists = errors.New("configuration file already exists")
 
 // Config contains editable input values, not the result of a network
@@ -69,6 +79,7 @@ type TLSSettings struct {
 	DisableHybrid string `json:"disable_hybrid"`
 }
 
+// Marshal validates and encodes a configuration as indented JSON.
 func Marshal(config Config) ([]byte, error) {
 	if err := config.Validate(); err != nil {
 		return nil, err
@@ -83,6 +94,7 @@ func Marshal(config Config) ([]byte, error) {
 	return append(data, '\n'), nil
 }
 
+// Unmarshal decodes and validates a configuration from JSON.
 func Unmarshal(data []byte) (Config, error) {
 	if len(data) == 0 || len(data) > maxConfigBytes {
 		return Config{}, fmt.Errorf("configuration must contain between 1 and %d bytes", maxConfigBytes)
@@ -129,6 +141,7 @@ func requireConfigurationFields(data []byte) error {
 	return nil
 }
 
+// Load reads and validates a configuration file.
 func Load(path string) (Config, error) {
 	if strings.TrimSpace(path) == "" {
 		return Config{}, fmt.Errorf("configuration path is required")
@@ -145,6 +158,7 @@ func Load(path string) (Config, error) {
 	return Unmarshal(data)
 }
 
+// Save validates and writes a configuration file, replacing it only when overwrite is true.
 func Save(path string, config Config, overwrite bool) error {
 	if strings.TrimSpace(path) == "" {
 		return fmt.Errorf("configuration path is required")
@@ -204,6 +218,7 @@ func Save(path string, config Config, overwrite bool) error {
 	return nil
 }
 
+// Validate checks that the configuration contains supported input values.
 func (config Config) Validate() error {
 	if config.FormatVersion != CurrentFormatVersion {
 		return fmt.Errorf("unsupported configuration format version %d", config.FormatVersion)
@@ -314,11 +329,11 @@ func validateCAPEM(data []byte) error {
 }
 
 func (settings TLSSettings) validate() error {
-	minimum, err := parseVersion(settings.Minimum)
+	minimum, err := ParseTLSVersion(settings.Minimum)
 	if err != nil {
 		return err
 	}
-	maximum, err := parseVersion(settings.Maximum)
+	maximum, err := ParseTLSVersion(settings.Maximum)
 	if err != nil {
 		return err
 	}
@@ -332,15 +347,15 @@ func (settings TLSSettings) validate() error {
 	if min > max {
 		return fmt.Errorf("invalid TLS version range")
 	}
-	allowLegacy, err := parseOptIn(settings.AllowLegacy)
+	allowLegacy, err := ParseOptIn(settings.AllowLegacy)
 	if err != nil {
 		return err
 	}
-	allowInsecure, err := parseOptIn(settings.AllowInsecure)
+	allowInsecure, err := ParseOptIn(settings.AllowInsecure)
 	if err != nil {
 		return err
 	}
-	disableHybrid, err := parseOptIn(settings.DisableHybrid)
+	disableHybrid, err := ParseOptIn(settings.DisableHybrid)
 	if err != nil {
 		return err
 	}
@@ -417,7 +432,8 @@ func (settings TLSSettings) validate() error {
 	return nil
 }
 
-func parseVersion(value string) (uint16, error) {
+// ParseTLSVersion parses an optional TLS version selection such as "1.2".
+func ParseTLSVersion(value string) (uint16, error) {
 	switch strings.TrimSpace(value) {
 	case "":
 		return 0, nil
@@ -434,7 +450,8 @@ func parseVersion(value string) (uint16, error) {
 	}
 }
 
-func parseOptIn(value string) (bool, error) {
+// ParseOptIn parses a yes/no choice, treating an empty value as no.
+func ParseOptIn(value string) (bool, error) {
 	switch strings.ToLower(strings.TrimSpace(value)) {
 	case "", "no":
 		return false, nil
@@ -508,7 +525,7 @@ func parseDiscoveryVersions(value string) ([]uint16, error) {
 	var versions []uint16
 	seen := map[uint16]bool{}
 	for _, name := range strings.Split(value, ",") {
-		version, err := parseVersion(strings.TrimSpace(name))
+		version, err := ParseTLSVersion(strings.TrimSpace(name))
 		if err != nil || version == 0 {
 			return nil, fmt.Errorf("invalid discovery version %q", strings.TrimSpace(name))
 		}
@@ -522,8 +539,8 @@ func parseDiscoveryVersions(value string) ([]uint16, error) {
 }
 
 func selectedRange(settings TLSSettings) (uint16, uint16) {
-	minimum, _ := parseVersion(settings.Minimum)
-	maximum, _ := parseVersion(settings.Maximum)
+	minimum, _ := ParseTLSVersion(settings.Minimum)
+	maximum, _ := ParseTLSVersion(settings.Maximum)
 	if minimum == 0 {
 		minimum = tls.VersionTLS12
 	}

@@ -11,18 +11,26 @@ import (
 )
 
 const (
-	DiscoveryMaxAttempts    = 32
-	DiscoveryMaxDuration    = 30 * time.Second
+	// DiscoveryMaxAttempts is the largest number of handshake combinations to test.
+	DiscoveryMaxAttempts = 32
+	// DiscoveryMaxDuration is the longest duration allowed for a discovery run.
+	DiscoveryMaxDuration = 30 * time.Second
+	// DiscoveryAttemptTimeout is the timeout for an individual handshake.
 	DiscoveryAttemptTimeout = 5 * time.Second
 )
 
+// DiscoveryOutcome classifies the result of a discovery handshake.
 type DiscoveryOutcome string
 
 const (
-	DiscoveryAccepted     DiscoveryOutcome = "accepted"
-	DiscoveryRejected     DiscoveryOutcome = "rejected"
+	// DiscoveryAccepted indicates that the requested parameters were negotiated.
+	DiscoveryAccepted DiscoveryOutcome = "accepted"
+	// DiscoveryRejected indicates that the peer explicitly rejected the request.
+	DiscoveryRejected DiscoveryOutcome = "rejected"
+	// DiscoveryInconclusive indicates that the result did not establish support or rejection.
 	DiscoveryInconclusive DiscoveryOutcome = "inconclusive"
-	DiscoveryLocalLimit   DiscoveryOutcome = "local limitation"
+	// DiscoveryLocalLimit indicates that local policy or capability prevented the attempt.
+	DiscoveryLocalLimit DiscoveryOutcome = "local limitation"
 )
 
 // DiscoveryConfig tests each selected version against the selected older
@@ -34,6 +42,7 @@ type DiscoveryConfig struct {
 	MaxDuration time.Duration
 }
 
+// DiscoveryObservation records one attempted TLS parameter combination.
 type DiscoveryObservation struct {
 	Version     uint16
 	CipherSuite uint16
@@ -43,6 +52,7 @@ type DiscoveryObservation struct {
 	Detail      string
 }
 
+// DiscoveryResult contains the observations and limits for a discovery run.
 type DiscoveryResult struct {
 	Observations  []DiscoveryObservation
 	Stopped       string
