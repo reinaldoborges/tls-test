@@ -32,7 +32,7 @@ the release gate remains blocked; it is not an all-clear.
 | Independent OpenSSL peer, pure ML-KEM | **Passed** | TLS 1.3; actual group `MLKEM1024` (OpenSSL group name `mlkem1024`); Go classified `pure-PQC`; peer certificate `ECDSA (P-256)`; Go certificate verification `succeeded`. |
 | Pure ML-DSA-65 chain, Go X.509 validation | **Passed separately** | Go generated an ML-DSA-65 root and server leaf; leaf public key and root public key are ML-DSA, leaf signature is ML-DSA-65, SAN `localhost`, server-auth EKU; `x509.Certificate.Verify` returned a two-certificate chain. |
 | Same ML-DSA chain, OpenSSL OQS-provider validation | **Passed separately** | OpenSSL output: `leaf.pem: OK`. |
-| OpenSSL TLS server presenting that ML-DSA chain to the app | **Blocked** | `openssl s_server` could not load the Go-generated PKCS#8 ML-DSA private key: `Could not find server certificate private key ... unsupported`. No end-to-end TLS authentication success was demonstrated. |
+| Initial OpenSSL 3.4/OQS 0.8 TLS server attempt | **Blocked** | `openssl s_server` could not load the Go-generated PKCS#8 ML-DSA private key: `Could not find server certificate private key ... unsupported`. No end-to-end TLS authentication success was demonstrated. |
 
 The successful exchange tests use an ECDSA server certificate intentionally,
 so they isolate key exchange from certificate authentication. The two
@@ -54,21 +54,51 @@ RELEASE GATE BLOCKED: end-to-end TLS authentication using the ML-DSA certificate
 interop_exit_status=2
 ```
 
-The task request also reported an earlier direct Go-to-peer ML-DSA certificate
-handshake failure (`tls_choose_sigalg:no suitable signature algorithm`). This
-runner did not reproduce that specific error: its separate ML-DSA TLS-server
-attempt stopped at OpenSSL's private-key loader before a handshake.
+## Native OpenSSL ML-DSA TLS-authentication follow-up
+
+**Run:** 2026-12-16 05:32 UTC
+
+**OpenSSL peer:** multi-arch image
+`openquantumsafe/oqs-ossl3:latest@sha256:fbb6e06842a2ba2bce0721ebb5ffe62c909ce8443382fd9a102c8381b2d1b3f7`,
+amd64 child
+`sha256:b003be4d81f141c26c2e6e2ad93072435ce58e760b38754b1aa008f98c92645d`.
+OpenSSL 3.6.0; OQS Provider 0.11.0 / liboqs 0.15.0 were present in the image.
+For key generation and the TLS server, `OPENSSL_CONF=/dev/null` disabled the
+OQS-provider config so native OpenSSL's default provider handled ML-DSA.
+
+The pinned runner generated a native ML-DSA-65 root and server leaf, confirmed
+the leaf chain with `openssl verify`, and started `s_server` with TLS 1.3,
+classical group `X25519`, and `-sigalgs mldsa65`. The Go 1.27.5 client was
+configured to trust the generated root. The handshake **failed before the
+client verified the presented chain**:
+
+```text
+independent OpenSSL ML-DSA TLS authentication failed: stage=TLS error=remote error: tls: handshake failure
+...
+error:0A000076:SSL routines:tls_choose_sigalg:no suitable signature algorithm:ssl/t1_lib.c:4656:
+```
+
+OpenSSL `-trace` showed the Go ClientHello advertised `mldsa44`, `mldsa65`, and
+`mldsa87` in `signature_algorithms`; its separate
+`signature_algorithms_cert` extension did not list those ML-DSA schemes. The
+server nevertheless failed while selecting a signature algorithm, before
+completing the handshake. This is the precise observed failure; the trace alone
+does not establish which extension or implementation limitation is causal.
+
+The task request also reported an earlier direct Go-to-peer failure with
+`tls_choose_sigalg:no suitable signature algorithm`. The native OpenSSL
+follow-up now reaches the handshake, but likewise does not pass authentication.
 
 ## Release decision
 
 The independently implemented peer and repeatable setup are identified, and
 both required key-exchange checks passed with the negotiated groups observed.
-Pure ML-DSA X.509 chain validation passed in Go and in the peer's OpenSSL OQS
-provider. However, the supported client/server ML-DSA TLS-authentication check
-did not complete. **Issue #14 remains a release blocker and is not closure
-ready.** Do not mark the gate satisfied until an end-to-end TLS handshake
-authenticated by a pure ML-DSA chain succeeds and its peer versions,
-parameters, and result are recorded.
+Pure ML-DSA X.509 chain validation passed in Go and in OpenSSL. However, the
+supported Go client and native OpenSSL server failed TLS ML-DSA authentication
+with `tls_choose_sigalg:no suitable signature algorithm`. **Issue #14 remains
+a release blocker and is not closure ready.** Do not mark the gate satisfied
+until an end-to-end TLS handshake authenticated by a pure ML-DSA chain
+succeeds and its peer versions, parameters, and result are recorded.
 
 No third-party endpoint was contacted.
 

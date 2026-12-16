@@ -171,7 +171,7 @@ func TestOpenSSLMLDSATLSAuthentication(t *testing.T) {
 		TLS: TLSOptions{
 			MinVersion: tls.VersionTLS13,
 			MaxVersion: tls.VersionTLS13,
-			Groups:     []tls.CurveID{tls.X25519MLKEM768},
+			Groups:     []tls.CurveID{tls.X25519},
 		},
 	})
 	if result.Failure != nil {
@@ -183,7 +183,7 @@ func TestOpenSSLMLDSATLSAuthentication(t *testing.T) {
 			result.TLS, result.Verification)
 	}
 	if result.TLS.Version != "TLS 1.3" ||
-		result.TLS.NegotiatedGroup.Value != tls.X25519MLKEM768.String() {
+		result.TLS.NegotiatedGroup.Value != tls.X25519.String() {
 		t.Fatalf("unexpected TLS parameters: %+v", result.TLS)
 	}
 	if len(result.TLS.PeerCertificates) == 0 || !isMLDSA(result.TLS.PeerCertificates[0].PublicKey) {
@@ -192,9 +192,14 @@ func TestOpenSSLMLDSATLSAuthentication(t *testing.T) {
 	if len(result.TLS.VerifiedChains) == 0 {
 		t.Fatalf("expected verified ML-DSA trust chain: %+v", result.TLS)
 	}
-	t.Logf("TLS_MLDSA_authentication=succeeded TLS=%s group=%s peer_certificate_key=%s verified_chain_length=%d",
-		result.TLS.Version, result.TLS.NegotiatedGroup.Value, result.TLS.PeerCertificates[0].PublicKey,
-		len(result.TLS.VerifiedChains[0]))
+	peerCert := result.TLS.PeerCertificates[0]
+	chain := result.TLS.VerifiedChains[0]
+	if !isMLDSA(peerCert.Signature) || len(chain) < 2 || !isMLDSA(chain[len(chain)-1].PublicKey) {
+		t.Fatalf("expected pure ML-DSA leaf-to-root chain, peer=%+v verified_chain=%+v", peerCert, chain)
+	}
+	t.Logf("TLS_MLDSA_authentication=succeeded TLS=%s group=%s peer_key=%s peer_signature=%s root_key=%s verified_chain_length=%d",
+		result.TLS.Version, result.TLS.NegotiatedGroup.Value, peerCert.PublicKey, peerCert.Signature,
+		chain[len(chain)-1].PublicKey, len(chain))
 }
 
 func isMLDSA(value string) bool {
