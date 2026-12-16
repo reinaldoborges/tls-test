@@ -1,7 +1,6 @@
 package main
 
 import (
-	"flag"
 	"fmt"
 	"os"
 
@@ -11,16 +10,13 @@ import (
 	"github.com/reinaldoborges/tls-test/internal/tui"
 )
 
-func main() {
-	controlPane := flag.Bool("control-pane", false, "start the opt-in HTTPS control pane")
-	flag.Parse()
+func newModel(service tui.Service) tea.Model {
+	return tui.NewControlPaneModel(service)
+}
 
+func main() {
 	service := httpscheck.NewService()
-	var model tea.Model = tui.NewModel(service)
-	if *controlPane {
-		model = tui.NewControlPaneModel(service)
-	}
-	program := tea.NewProgram(model)
+	program := tea.NewProgram(newModel(service))
 	if _, err := program.Run(); err != nil {
 		fmt.Fprintln(os.Stderr, "terminal application failed:", err)
 		os.Exit(1)
