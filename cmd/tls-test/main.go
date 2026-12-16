@@ -12,7 +12,7 @@ import (
 )
 
 func main() {
-	controlPane := flag.Bool("control-pane", false, "start the temporary, limited HTTPS control pane")
+	controlPane := flag.Bool("control-pane", false, "start the opt-in HTTPS control pane")
 	flag.Parse()
 
 	service := httpscheck.NewService()

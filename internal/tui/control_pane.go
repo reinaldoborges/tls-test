@@ -1,12 +1,11 @@
 package tui
 
 import (
-	"context"
+	"crypto/tls"
 	"fmt"
 	"strings"
 
 	"charm.land/bubbles/v2/spinner"
-	"charm.land/bubbles/v2/textinput"
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 
@@ -27,8 +26,24 @@ const (
 
 const (
 	controlPaneURLFocus = iota
+	controlPaneMinimumFocus
+	controlPaneMaximumFocus
+	controlPaneCipherFocus
+	controlPaneLegacyFocus
+	controlPaneInsecureFocus
+	controlPaneGroupsFocus
+	controlPaneHybridFocus
+	controlPaneCAFocus
+	controlPaneTrustFocus
 	controlPaneStartFocus
+	controlPaneSaveFocus
+	controlPaneLoadFocus
 )
+
+var controlPaneGroupNames = []string{
+	"X25519", "CurveP256", "CurveP384", "CurveP521", "X25519MLKEM768",
+	"SecP256r1MLKEM768", "SecP384r1MLKEM1024", "MLKEM1024",
+}
 
 var controlPaneStyles = struct {
 	panel   lipgloss.Style
@@ -48,56 +63,64 @@ var controlPaneStyles = struct {
 	warning: lipgloss.NewStyle().Bold(true),
 }
 
-// ControlPaneModel is the explicitly opted-in, limited HTTPS test pane.
+// ControlPaneModel is the explicitly opted-in, full HTTPS test control pane.
 type ControlPaneModel struct {
-	service    Service
-	urlInput   textinput.Model
-	spinner    spinner.Model
-	focusCmd   tea.Cmd
-	focus      int
-	area       int
-	width      int
-	height     int
-	running    bool
-	status     string
-	validation string
-	reportURL  string
-	result     *httpscheck.Result
+	Model
+	spinner              spinner.Model
+	focus                int
+	area                 int
+	status               string
+	validation           string
+	runUnverified        bool
+	reportURL            string
+	requestedConfig      httpscheck.Config
+	groupCursor          int
+	selectedGroups       []bool
+	defaultGroupSelected bool
+	reportScroll         int
 }
 
-type controlPaneResultMsg httpscheck.Result
-
-// NewControlPaneModel creates the temporary, limited control-pane interface.
+// NewControlPaneModel creates the opt-in HTTPS control-pane interface.
 func NewControlPaneModel(service Service) ControlPaneModel {
-	input := textinput.New()
-	input.Prompt = "HTTPS URL: "
-	input.Placeholder = "https://example.test/"
-	input.SetWidth(48)
-	focusCmd := input.Focus()
-	return ControlPaneModel{
-		service:  service,
-		urlInput: input,
-		spinner:  spinner.New(spinner.WithSpinner(spinner.MiniDot)),
-		focusCmd: focusCmd,
-		width:    controlPaneMinimumWidth,
-		height:   controlPaneMinimumHeight,
-		status:   "Ready — no request has been made.",
+	model := NewModel(service)
+	model.controlPaneOnly = true
+	model.width = controlPaneMinimumWidth
+	model.height = controlPaneMinimumHeight
+	model.input.SetWidth(48)
+	model.caInput.SetWidth(48)
+	model.persistence.path.SetWidth(48)
+	for i := range model.tlsInputs {
+		model.tlsInputs[i].SetWidth(48)
 	}
+	controlPane := ControlPaneModel{
+		Model:                model,
+		spinner:              spinner.New(spinner.WithSpinner(spinner.MiniDot)),
+		status:               "Ready — no request has been made.",
+		selectedGroups:       make([]bool, len(controlPaneGroupNames)),
+		defaultGroupSelected: true,
+	}
+	return controlPane
 }
 
 // Init focuses the URL field without starting a request.
 func (m ControlPaneModel) Init() tea.Cmd {
-	return m.focusCmd
+	return m.Model.Init()
 }
 
-// Update handles navigation, URL editing, and explicit HTTPS test starts.
+// Update handles navigation, configuration, persistence, and explicit starts.
 func (m ControlPaneModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch message := msg.(type) {
 	case tea.WindowSizeMsg:
 		m.width, m.height = message.Width, message.Height
-		m.urlInput.SetWidth(max(10, m.width-34))
+		inputWidth := max(10, m.width-36)
+		m.input.SetWidth(inputWidth)
+		m.caInput.SetWidth(inputWidth)
+		m.persistence.path.SetWidth(inputWidth)
+		for i := range m.tlsInputs {
+			m.tlsInputs[i].SetWidth(inputWidth)
+		}
 		return m, nil
-	case controlPaneResultMsg:
+	case resultMsg:
 		result := httpscheck.Result(message)
 		m.result = &result
 		m.running = false
@@ -111,83 +134,331 @@ func (m ControlPaneModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.spinner, command = m.spinner.Update(message)
 		return m, command
 	case tea.KeyPressMsg:
-		if (message.Code == 'c' && message.Mod&tea.ModCtrl != 0) || message.Code == tea.KeyEscape {
-			return m, tea.Quit
-		}
-		if message.Mod&tea.ModAlt != 0 && message.Code >= '1' && message.Code <= '3' {
-			m.area = int(message.Code - '1')
-			return m, nil
-		}
-		if message.Code == tea.KeyTab || message.Code == tea.KeyUp || message.Code == tea.KeyDown {
-			backward := message.Mod&tea.ModShift != 0 || message.Code == tea.KeyUp
-			return m.moveControlPaneFocus(backward)
-		}
-		if message.Code == tea.KeyEnter {
-			if m.running || m.area != controlPaneConfig || m.focus != controlPaneStartFocus {
-				return m, nil
-			}
-			return m.start()
-		}
-		if m.running || m.area != controlPaneConfig || m.focus != controlPaneURLFocus {
-			return m, nil
-		}
-		return m.updateURLInput(message)
+		return m.updateKey(message)
 	default:
+		if m.persistence.mode != persistenceInactive {
+			var command tea.Cmd
+			m.persistence.path, command = m.persistence.path.Update(msg)
+			return m, command
+		}
 		if m.running || m.area != controlPaneConfig || m.focus != controlPaneURLFocus {
 			return m, nil
 		}
-		return m.updateURLInput(msg)
+		return m.updateFocusedInput(msg)
 	}
 }
 
-func (m ControlPaneModel) updateURLInput(msg tea.Msg) (tea.Model, tea.Cmd) {
-	previous := m.urlInput.Value()
-	var command tea.Cmd
-	m.urlInput, command = m.urlInput.Update(msg)
-	if m.urlInput.Value() != previous {
-		m.validation = ""
+func (m ControlPaneModel) updateKey(message tea.KeyPressMsg) (tea.Model, tea.Cmd) {
+	if m.persistence.mode != persistenceInactive {
+		next, command := m.Model.updatePersistence(message)
+		m.Model = next.(Model)
+		m.loadGroupSelection()
+		return m, command
 	}
-	return m, command
-}
-
-func (m ControlPaneModel) moveControlPaneFocus(backward bool) (tea.Model, tea.Cmd) {
-	if m.area != controlPaneConfig {
+	if (message.Code == 'c' && message.Mod&tea.ModCtrl != 0) || message.Code == tea.KeyEscape {
+		return m, tea.Quit
+	}
+	if message.Mod&tea.ModAlt != 0 && message.Code >= '1' && message.Code <= '3' {
+		m.area = int(message.Code - '1')
 		return m, nil
 	}
+	if m.running {
+		return m, nil
+	}
+	if message.Mod&tea.ModCtrl != 0 {
+		switch message.Code {
+		case 'u':
+			m.reportScroll = max(0, m.reportScroll-8)
+			return m, nil
+		case 'd':
+			m.reportScroll = min(m.reportScroll+8, m.maximumReportScroll())
+			return m, nil
+		case 't':
+			m.cycleTrust(1)
+			return m, nil
+		case 'l':
+			m.catalog = !m.catalog
+			return m, nil
+		case 'n':
+			if m.catalog {
+				m.catalogPage++
+			}
+			return m, nil
+		}
+	}
+	if message.Code == tea.KeyTab {
+		return m.moveFocus(message.Mod&tea.ModShift != 0)
+	}
+	if m.area != controlPaneConfig {
+		if m.area == controlPaneReport && message.Code == tea.KeyUp {
+			m.reportScroll = max(0, m.reportScroll-1)
+		} else if m.area == controlPaneReport && message.Code == tea.KeyDown {
+			m.reportScroll = min(m.reportScroll+1, m.maximumReportScroll())
+		}
+		return m, nil
+	}
+	switch {
+	case message.Code == tea.KeyEnter:
+		switch m.focus {
+		case controlPaneStartFocus:
+			return m.start()
+		case controlPaneSaveFocus:
+			return m, m.Model.beginPersistence(persistenceSavePath)
+		case controlPaneLoadFocus:
+			return m, m.Model.beginPersistence(persistenceLoadPath)
+		case controlPaneTrustFocus:
+			m.cycleTrust(1)
+			return m, nil
+		}
+	case m.focus == controlPaneGroupsFocus && (message.Code == tea.KeyUp || message.Code == tea.KeyDown):
+		m.moveGroupCursor(message.Code == tea.KeyUp)
+		return m, nil
+	case m.focus == controlPaneGroupsFocus && (message.Code == ' ' || message.Text == " "):
+		m.toggleGroupSelection()
+		return m, nil
+	case m.focus == controlPaneTrustFocus && (message.Code == tea.KeyLeft || message.Code == tea.KeyRight):
+		direction := 1
+		if message.Code == tea.KeyLeft {
+			direction = -1
+		}
+		m.cycleTrust(direction)
+		return m, nil
+	case message.Code == tea.KeyUp || message.Code == tea.KeyDown:
+		backward := message.Code == tea.KeyUp
+		return m.moveFocus(backward)
+	}
+	if m.focus >= controlPaneStartFocus {
+		return m, nil
+	}
+	return m.updateFocusedInput(message)
+}
+
+func (m ControlPaneModel) updateFocusedInput(message tea.Msg) (tea.Model, tea.Cmd) {
+	switch m.focus {
+	case controlPaneURLFocus:
+		previous := m.input.Value()
+		var command tea.Cmd
+		m.input, command = m.input.Update(message)
+		if m.input.Value() != previous {
+			m.validation = ""
+		}
+		return m, command
+	case controlPaneMinimumFocus, controlPaneMaximumFocus, controlPaneCipherFocus,
+		controlPaneLegacyFocus, controlPaneInsecureFocus, controlPaneHybridFocus:
+		index := m.focus - controlPaneMinimumFocus
+		previous := m.tlsInputs[index].Value()
+		var command tea.Cmd
+		m.tlsInputs[index], command = m.tlsInputs[index].Update(message)
+		if m.tlsInputs[index].Value() != previous {
+			m.validation = ""
+		}
+		return m, command
+	case controlPaneCAFocus:
+		previous := m.caInput.Value()
+		var command tea.Cmd
+		m.caInput, command = m.caInput.Update(message)
+		if m.caInput.Value() != previous {
+			m.embeddedCAPEM = nil
+			m.hasEmbeddedCA = false
+			m.validation = ""
+		}
+		return m, command
+	default:
+		return m, nil
+	}
+}
+
+func (m ControlPaneModel) moveFocus(backward bool) (tea.Model, tea.Cmd) {
+	fields := m.focusOrder()
+	position := 0
+	for index, field := range fields {
+		if field == m.focus {
+			position = index
+			break
+		}
+	}
 	if backward {
-		m.focus = controlPaneURLFocus
+		position = (position - 1 + len(fields)) % len(fields)
 	} else {
-		m.focus = controlPaneStartFocus
+		position = (position + 1) % len(fields)
 	}
-	var command tea.Cmd
-	if m.focus == controlPaneURLFocus {
-		command = m.urlInput.Focus()
+	m.setFocus(fields[position])
+	return m, m.focusCommand()
+}
+
+func (m ControlPaneModel) focusOrder() []int {
+	fields := []int{
+		controlPaneURLFocus, controlPaneMinimumFocus, controlPaneMaximumFocus,
+		controlPaneCipherFocus, controlPaneLegacyFocus, controlPaneInsecureFocus,
+		controlPaneGroupsFocus, controlPaneHybridFocus, controlPaneTrustFocus,
+	}
+	if m.trust.usesCA() {
+		fields = append(fields, controlPaneCAFocus)
+	}
+	return append(fields, controlPaneStartFocus, controlPaneSaveFocus, controlPaneLoadFocus)
+}
+
+func (m *ControlPaneModel) setFocus(focus int) {
+	m.input.Blur()
+	m.caInput.Blur()
+	for i := range m.tlsInputs {
+		m.tlsInputs[i].Blur()
+	}
+	m.focus = focus
+	switch focus {
+	case controlPaneURLFocus:
+		m.input.Focus()
+	case controlPaneMinimumFocus, controlPaneMaximumFocus, controlPaneCipherFocus,
+		controlPaneLegacyFocus, controlPaneInsecureFocus, controlPaneHybridFocus:
+		m.tlsInputs[focus-controlPaneMinimumFocus].Focus()
+	case controlPaneCAFocus:
+		m.caInput.Focus()
+	}
+}
+
+func (m ControlPaneModel) focusCommand() tea.Cmd {
+	switch m.focus {
+	case controlPaneURLFocus:
+		return m.input.Focus()
+	case controlPaneMinimumFocus, controlPaneMaximumFocus, controlPaneCipherFocus,
+		controlPaneLegacyFocus, controlPaneInsecureFocus, controlPaneHybridFocus:
+		return m.tlsInputs[m.focus-controlPaneMinimumFocus].Focus()
+	case controlPaneCAFocus:
+		return m.caInput.Focus()
+	default:
+		return nil
+	}
+}
+
+func (m *ControlPaneModel) cycleTrust(direction int) {
+	m.trust = trustMode((int(m.trust) + direction + int(trustModeCount)) % int(trustModeCount))
+	if !m.trust.usesCA() && m.focus == controlPaneCAFocus {
+		m.setFocus(controlPaneTrustFocus)
+	}
+	m.validation = ""
+}
+
+func (m *ControlPaneModel) loadGroupSelection() {
+	value := strings.TrimSpace(m.tlsInputs[5].Value())
+	m.defaultGroupSelected = value == "" || strings.EqualFold(value, "default")
+	m.selectedGroups = make([]bool, len(controlPaneGroupNames))
+	if m.defaultGroupSelected {
+		return
+	}
+	for _, name := range strings.Split(value, ",") {
+		for index, group := range controlPaneGroupNames {
+			if strings.TrimSpace(name) == group {
+				m.selectedGroups[index] = true
+			}
+		}
+	}
+}
+
+func (m *ControlPaneModel) syncGroupInput() {
+	if m.defaultGroupSelected {
+		m.tlsInputs[5].SetValue("default")
+		return
+	}
+	var selected []string
+	for index, group := range controlPaneGroupNames {
+		if m.selectedGroups[index] {
+			selected = append(selected, group)
+		}
+	}
+	if len(selected) == 0 {
+		m.tlsInputs[5].SetValue("none")
+		return
+	}
+	m.tlsInputs[5].SetValue(strings.Join(selected, ","))
+}
+
+func (m *ControlPaneModel) moveGroupCursor(backward bool) {
+	choices := len(controlPaneGroupNames) + 1
+	if backward {
+		m.groupCursor = (m.groupCursor - 1 + choices) % choices
 	} else {
-		m.urlInput.Blur()
+		m.groupCursor = (m.groupCursor + 1) % choices
 	}
-	return m, command
+}
+
+func (m *ControlPaneModel) toggleGroupSelection() {
+	if m.groupCursor == len(controlPaneGroupNames) {
+		m.defaultGroupSelected = true
+		clear(m.selectedGroups)
+	} else {
+		m.defaultGroupSelected = false
+		m.selectedGroups[m.groupCursor] = !m.selectedGroups[m.groupCursor]
+		if !anySelected(m.selectedGroups) {
+			m.selectedGroups[m.groupCursor] = true
+			m.validation = "select at least one key exchange group, or choose Default"
+			return
+		}
+	}
+	m.syncGroupInput()
+	m.validation = ""
+}
+
+func anySelected(values []bool) bool {
+	for _, selected := range values {
+		if selected {
+			return true
+		}
+	}
+	return false
 }
 
 func (m ControlPaneModel) start() (tea.Model, tea.Cmd) {
-	target, reason := urlpolicy.Parse(m.urlInput.Value())
+	m.syncGroupInput()
+	target, reason := urlpolicy.Parse(m.input.Value())
 	if reason != urlpolicy.ReasonNone {
 		m.validation = controlPaneValidationMessage(reason)
 		return m, nil
 	}
-
-	m.validation = ""
+	options, err := parseTLSInputs(m.tlsInputs)
+	if err != nil {
+		m.validation = err.Error()
+		return m, nil
+	}
+	snapshot := m.Model.inputSnapshot(options)
+	snapshot.url = target.String()
+	if err := validateControlPaneRunConfig(snapshot); err != nil {
+		m.validation = err.Error()
+		return m, nil
+	}
+	m.requestedConfig = snapshot.httpsConfig()
+	m.reportURL = target.String()
+	m.runUnverified = snapshot.trust == trustUnverified
 	m.result = nil
+	m.discovery = nil
+	m.reportScroll = 0
 	m.running = true
 	m.status = "Running one HTTPS GET…"
+	if m.runUnverified {
+		m.status = "WARNING: Running unverified"
+	}
 	m.area = controlPaneExecution
-	m.reportURL = target.String()
-	config := httpscheck.Config{URL: target.String()}
-	return m, tea.Batch(
-		m.spinner.Tick,
-		func() tea.Msg {
-			return controlPaneResultMsg(m.service.Run(context.Background(), config))
-		},
-	)
+	m.validation = ""
+	command := runTestWithCAPEM(m.service, snapshot, m.embeddedCAPEM)
+	if m.runUnverified {
+		m.trust = trustSystem
+	}
+	return m, tea.Batch(m.spinner.Tick, command)
+}
+
+func validateControlPaneRunConfig(snapshot inputSnapshot) error {
+	var ca []byte
+	if snapshot.trust.usesCA() {
+		var err error
+		if snapshot.hasEmbeddedCA {
+			ca = snapshot.embeddedCAPEM
+		} else {
+			ca, err = readCAFile(snapshot.caPath)
+			if err != nil {
+				return err
+			}
+		}
+	}
+	return snapshot.testConfig(ca).Validate()
 }
 
 // View renders the boxed navigation rail and the selected control-pane area.
@@ -199,21 +470,79 @@ func (m ControlPaneModel) View() tea.View {
 		)
 		return tea.NewView(controlPaneStyles.warning.Render(message))
 	}
-
 	railWidth := 18
 	contentWidth := max(24, m.width-railWidth-9)
+	visibleRows := max(8, m.height-10)
 	rail := controlPaneStyles.panel.Width(railWidth).Render(m.navigationRail())
-	content := controlPaneStyles.panel.Width(contentWidth).Render(m.areaContent())
+	content := controlPaneStyles.panel.Width(contentWidth).Render(m.visibleAreaContent(visibleRows))
 	body := lipgloss.JoinHorizontal(lipgloss.Top, rail, content)
 	status := m.status
 	if m.running {
+		if m.runUnverified {
+			status = "WARNING: Running unverified"
+		}
 		status = fmt.Sprintf("%s %s", m.spinner.View(), status)
 	}
 	footer := fmt.Sprintf(
-		"Status: %s\nAlt+1/2/3: areas • Tab/Shift+Tab or Up/Down: controls\nEnter: focused Start only • Left/Right: URL editing • Ctrl+C: quit",
+		"Status: %s\nAlt+1/2/3: areas • Tab/Shift+Tab or Up/Down: controls\nEnter: focused action • Left/Right: text editing • Ctrl+C: quit\nSpace: groups • Ctrl+T: trust • Ctrl+U/D: report scroll",
 		status,
 	)
 	return tea.NewView(body + "\n" + footer)
+}
+
+func (m ControlPaneModel) visibleAreaContent(rows int) string {
+	var content string
+	switch m.area {
+	case controlPaneExecution:
+		content = m.executionContent()
+	case controlPaneReport:
+		content = m.reportContent()
+	default:
+		if m.persistence.mode != persistenceInactive {
+			content = m.persistenceContent()
+		} else {
+			content = m.configurationContent()
+		}
+	}
+	lines := strings.Split(content, "\n")
+	if len(lines) <= rows {
+		return content
+	}
+	start := 0
+	switch m.area {
+	case controlPaneConfig:
+		if m.catalog {
+			start = max(0, len(lines)-rows)
+		} else if marker := focusMarkerLine(lines); marker >= 0 {
+			if marker < start {
+				start = marker
+			} else if marker >= start+rows {
+				start = marker - rows + 1
+			}
+		}
+	case controlPaneReport:
+		start = m.reportScroll
+		if start+rows > len(lines) {
+			start = len(lines) - rows
+		}
+	}
+	start = max(0, min(start, len(lines)-rows))
+	return strings.Join(lines[start:start+rows], "\n")
+}
+
+func (m ControlPaneModel) maximumReportScroll() int {
+	rows := max(8, m.height-10)
+	lineCount := len(strings.Split(m.reportContent(), "\n"))
+	return max(0, lineCount-rows)
+}
+
+func focusMarkerLine(lines []string) int {
+	for index, line := range lines {
+		if strings.Contains(line, "› ") {
+			return index
+		}
+	}
+	return -1
 }
 
 func (m ControlPaneModel) navigationRail() string {
@@ -231,61 +560,122 @@ func (m ControlPaneModel) navigationRail() string {
 	return out.String()
 }
 
-func (m ControlPaneModel) areaContent() string {
-	switch m.area {
-	case controlPaneExecution:
-		return m.executionContent()
-	case controlPaneReport:
-		return m.reportContent()
-	default:
-		return m.configurationContent()
+func (m ControlPaneModel) configurationContent() string {
+	var out strings.Builder
+	out.WriteString(controlPaneStyles.title.Render("Configuration — HTTPS test"))
+	out.WriteString("\n\n")
+	if m.persistence.status != "" && m.persistence.mode == persistenceInactive {
+		fmt.Fprintf(&out, "%s\n\n", m.persistence.status)
 	}
+	writeControlField(&out, m.focus == controlPaneURLFocus, m.input.View())
+	if m.focus == controlPaneTrustFocus {
+		fmt.Fprintf(&out, "\n› Trust: %s", m.trust)
+	} else {
+		fmt.Fprintf(&out, "\n  Trust: %s", m.trust)
+	}
+	if m.focus == controlPaneTrustFocus {
+		out.WriteString("  (←/→ or Enter to change)")
+	}
+	if m.trust == trustUnverified {
+		out.WriteString("\nWARNING: The next HTTPS test will be UNVERIFIED; certificate and hostname checks are disabled.")
+	}
+	if m.validation != "" {
+		out.WriteString("\n")
+		out.WriteString(controlPaneStyles.warning.Render("Input error: " + m.validation))
+	}
+	if m.focus == controlPaneGroupsFocus {
+		out.WriteByte('\n')
+		out.WriteString("Groups: multi-select (↑/↓ move, Space select). Default is exclusive of explicit selections.\n")
+		for index, group := range controlPaneGroupNames {
+			marker := " "
+			if m.selectedGroups[index] {
+				marker = "✓"
+			}
+			cursor := "  "
+			if m.groupCursor == index {
+				cursor = "› "
+			}
+			fmt.Fprintf(&out, "%s[%s] %s\n", cursor, marker, group)
+		}
+		cursor, marker := "  ", " "
+		if m.groupCursor == len(controlPaneGroupNames) {
+			cursor = "› "
+		}
+		if m.defaultGroupSelected {
+			marker = "✓"
+		}
+		fmt.Fprintf(&out, "%s[%s] Default (Go-managed group preference)\n", cursor, marker)
+		out.WriteString("Selection list order does not determine Go's negotiation preference.")
+		return out.String()
+	}
+	out.WriteString("\n\n")
+	for index := 0; index < 5; index++ {
+		writeControlField(&out, m.focus == controlPaneMinimumFocus+index, m.tlsInputs[index].View())
+	}
+	groups := m.tlsInputs[5].Value()
+	if groups == "" {
+		groups = "default"
+	}
+	fmt.Fprintf(&out, "\nGroups: %s", groups)
+	writeControlField(&out, m.focus == controlPaneHybridFocus, m.tlsInputs[6].View())
+	if m.trust.usesCA() {
+		writeControlField(&out, m.focus == controlPaneCAFocus, m.caInput.View())
+	}
+	out.WriteString("\nTLS versions form a contiguous range; SSL and individual TLS 1.3 cipher selection are unsupported.")
+	out.WriteString("\nLegacy TLS/insecure suites require explicit opt-in; local policy and compatibility checks still apply.")
+	out.WriteString("\nCtrl+L toggles the older-suite catalog; Ctrl+N advances its page.")
+	out.WriteString("\nLeft/Right edits text fields; Tab/Shift+Tab and Up/Down move focus.")
+	if m.catalog {
+		writeTLSControls(&out, m.tlsInputs, true, m.catalogPage)
+	}
+	if m.focus == controlPaneStartFocus {
+		out.WriteString("\n› [ Start HTTPS test ]")
+	} else {
+		out.WriteString("\n  [ Start HTTPS test ]")
+	}
+	if m.focus == controlPaneSaveFocus {
+		out.WriteString("   › [ Save configuration ]")
+	} else {
+		out.WriteString("     [ Save configuration ]")
+	}
+	if m.focus == controlPaneLoadFocus {
+		out.WriteString("   › [ Load configuration ]")
+	} else {
+		out.WriteString("     [ Load configuration ]")
+	}
+	return out.String()
 }
 
-func (m ControlPaneModel) configurationContent() string {
+func (m ControlPaneModel) persistenceContent() string {
 	var out strings.Builder
 	out.WriteString(controlPaneStyles.title.Render("Configuration"))
 	out.WriteString("\n\n")
-	if m.focus == controlPaneURLFocus {
-		out.WriteString("› ")
-	} else {
-		out.WriteString("  ")
-	}
-	out.WriteString(m.urlInput.View())
-	out.WriteString("\n\n")
-	if m.focus == controlPaneStartFocus {
-		out.WriteString("› ")
-	} else {
-		out.WriteString("  ")
-	}
-	button := "[ Start HTTPS test ]"
-	if m.focus == controlPaneStartFocus {
-		button = controlPaneStyles.button.Render(button)
-	}
-	out.WriteString(button)
-	out.WriteString("\n\n")
-	out.WriteString(controlPaneStyles.warning.Render(
-		"WARNING: This temporary pane supports only one HTTPS GET with system trust.",
-	))
-	out.WriteString("\n\nTLS version, cipher, group and custom-CA controls, verification opt-out, discovery, configuration save/load, and report export are unavailable here.")
-	if m.validation != "" {
-		out.WriteString("\n\n")
-		out.WriteString(controlPaneStyles.warning.Render("Input error: " + m.validation))
-	}
+	out.WriteString(m.persistenceView())
 	return out.String()
+}
+
+func writeControlField(out *strings.Builder, focused bool, value string) {
+	marker := "  "
+	if focused {
+		marker = "› "
+	}
+	fmt.Fprintf(out, "%s%s\n", marker, value)
 }
 
 func (m ControlPaneModel) executionContent() string {
 	var out strings.Builder
 	out.WriteString(controlPaneStyles.title.Render("Execution"))
 	out.WriteString("\n\n")
+	if m.runUnverified {
+		out.WriteString(controlPaneStyles.warning.Render("!!! UNVERIFIED HTTPS TEST — certificate and hostname verification are disabled !!!\n\n"))
+	}
 	if m.running {
 		out.WriteString("Running one bounded HTTPS GET…\n")
 	} else {
 		fmt.Fprintf(&out, "%s\n", m.status)
 	}
 	if m.reportURL != "" {
-		fmt.Fprintf(&out, "Target: %s\n", m.resultTarget())
+		fmt.Fprintf(&out, "Target: %s\n", m.reportURL)
 	}
 	if m.running {
 		out.WriteString("\nConfiguration is read-only while the request runs. Area navigation remains available.")
@@ -301,34 +691,95 @@ func (m ControlPaneModel) reportContent() string {
 		out.WriteString("No HTTPS test report yet. Configure a URL and activate Start.")
 		return out.String()
 	}
+	if m.runUnverified || m.result.Verification.Status == httpscheck.StatusUnverified {
+		out.WriteString(controlPaneStyles.warning.Render("!!! UNVERIFIED: certificate and hostname verification were disabled !!!\n\n"))
+	}
 	fmt.Fprintf(&out, "Target: %s\n", m.reportURL)
 	if m.result.Failure != nil {
-		fmt.Fprintf(&out, "Outcome: HTTPS test failed at %s stage\n", m.result.Failure.Stage)
-		fmt.Fprintf(&out, "Failure: %s\n", m.result.Failure.Message)
+		fmt.Fprintf(&out, "Outcome: HTTPS test failed at %s stage\nFailure: %s\n", m.result.Failure.Stage, m.result.Failure.Message)
 	} else {
-		out.WriteString("Outcome: HTTPS test completed\n")
+		out.WriteString("Outcome: HTTPS test completed\nHTTP: ")
+		out.WriteString(reportValue(string(m.result.HTTP.Status)))
+		if m.result.HTTP.StatusCode != 0 {
+			fmt.Fprintf(&out, " (%d)", m.result.HTTP.StatusCode)
+		}
+		out.WriteByte('\n')
 	}
-	fmt.Fprintf(&out, "TLS: %s\n", reportValue(string(m.result.TLS.Status)))
-	if m.result.TLS.Version != "" {
-		fmt.Fprintf(&out, "TLS version: %s\n", m.result.TLS.Version)
-	}
-	fmt.Fprintf(&out, "Certificate verification: %s\n", reportValue(string(m.result.Verification.Status)))
-	fmt.Fprintf(&out, "HTTP: %s", reportValue(string(m.result.HTTP.Status)))
-	if m.result.HTTP.StatusCode != 0 {
-		fmt.Fprintf(&out, " (%d)", m.result.HTTP.StatusCode)
-	}
-	out.WriteByte('\n')
-	if m.result.HTTP.BodyTruncated {
-		fmt.Fprintf(&out, "Response body: %d bytes retained (truncated)\n", len(m.result.HTTP.Body))
-	} else if len(m.result.HTTP.Body) > 0 {
-		fmt.Fprintf(&out, "Response body: %d bytes retained; contents omitted\n", len(m.result.HTTP.Body))
-	}
+	fmt.Fprintf(&out, "Requested TLS: %s–%s; ciphers: %s\n",
+		defaultValue(m.requestedConfig.TLS.MinVersion), defaultValue(m.requestedConfig.TLS.MaxVersion),
+		requestedCipherSuites(m.requestedConfig.TLS.CipherSuites))
+	fmt.Fprintf(&out, "Requested groups: %s; hybrid disabled: %t\n",
+		requestedGroups(m.requestedConfig.TLS.Groups), m.requestedConfig.TLS.DisableHybrid)
+	fmt.Fprintf(&out, "Legacy TLS opted in: %t; insecure cipher suites opted in: %t\n",
+		m.requestedConfig.TLS.AllowLegacy, m.requestedConfig.TLS.AllowInsecureCiphers)
+	fmt.Fprintf(&out, "Trust policy: %s; verification: %s\n\n",
+		trustForConfig(m.requestedConfig), reportValue(string(m.result.Verification.Status)))
+	writeResult(&out, *m.result)
 	out.WriteString("Redirects are reported without following them; response content is bounded to 64 KiB.")
 	return out.String()
 }
 
+func defaultValue(value uint16) string {
+	if value == 0 {
+		return "Go default"
+	}
+	return tls.VersionName(value)
+}
+
+func requestedCipherSuites(suites []uint16) string {
+	if suites == nil {
+		return "Go default"
+	}
+	if len(suites) == 0 {
+		return "none (invalid for TLS 1.0–1.2)"
+	}
+	names := make([]string, 0, len(suites))
+	for _, id := range suites {
+		names = append(names, tls.CipherSuiteName(id))
+	}
+	return strings.Join(names, ", ")
+}
+
+func requestedGroups(groups []tls.CurveID) string {
+	if groups == nil {
+		return "Go default"
+	}
+	if len(groups) == 0 {
+		return "none (invalid)"
+	}
+	names := make([]string, 0, len(groups))
+	for _, id := range groups {
+		names = append(names, id.String())
+	}
+	return strings.Join(names, ", ")
+}
+
+func trustForConfig(config httpscheck.Config) string {
+	switch {
+	case config.SkipVerification:
+		return "unverified"
+	case config.TrustOnlyCustomRoots:
+		return "custom CA only"
+	case config.CustomCARequested:
+		return "system + custom CA"
+	default:
+		return "system roots (verified)"
+	}
+}
+
+func reportValue(value string) string {
+	if value == "" {
+		return "not attempted"
+	}
+	return value
+}
+
 func (m ControlPaneModel) resultTarget() string {
 	return m.reportURL
+}
+
+func (m ControlPaneModel) ViewContent() string {
+	return m.View().Content
 }
 
 func controlPaneStatus(result httpscheck.Result) string {
@@ -357,11 +808,4 @@ func controlPaneValidationMessage(reason urlpolicy.RejectionReason) string {
 	default:
 		return "invalid HTTPS URL"
 	}
-}
-
-func reportValue(value string) string {
-	if value == "" {
-		return "not attempted"
-	}
-	return value
 }
