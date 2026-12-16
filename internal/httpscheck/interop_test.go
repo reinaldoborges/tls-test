@@ -171,7 +171,7 @@ func TestOpenSSLMLDSATLSAuthentication(t *testing.T) {
 		TLS: TLSOptions{
 			MinVersion: tls.VersionTLS13,
 			MaxVersion: tls.VersionTLS13,
-			Groups:     []tls.CurveID{tls.X25519MLKEM768},
+			Groups:     []tls.CurveID{tls.X25519},
 		},
 	})
 	if result.Failure != nil {
@@ -183,7 +183,7 @@ func TestOpenSSLMLDSATLSAuthentication(t *testing.T) {
 			result.TLS, result.Verification)
 	}
 	if result.TLS.Version != "TLS 1.3" ||
-		result.TLS.NegotiatedGroup.Value != tls.X25519MLKEM768.String() {
+		result.TLS.NegotiatedGroup.Value != tls.X25519.String() {
 		t.Fatalf("unexpected TLS parameters: %+v", result.TLS)
 	}
 	if len(result.TLS.PeerCertificates) == 0 || !isMLDSA(result.TLS.PeerCertificates[0].PublicKey) {

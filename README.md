@@ -102,9 +102,9 @@ permit it; hybrid exchange does not imply hybrid authentication.
 
 ## Controlled PQC interoperability evidence
 
-Run `./scripts/interop-test.sh` on Linux with Docker to exercise the pinned,
-local OpenSSL/OQS peer for hybrid and pure ML-KEM exchange and separately check
-an ML-DSA certificate chain. The runner reports negotiated groups and does not
-contact third-party endpoints. Exit status `2` means an end-to-end ML-DSA TLS
-authentication check remains blocked; it is not a successful release gate.
+Run `./scripts/interop-test.sh` on Linux with Docker to exercise pinned local
+OpenSSL peers for hybrid and pure ML-KEM exchange, then test ML-DSA TLS
+authentication using native OpenSSL. The runner reports negotiated groups and
+does not contact third-party endpoints. Exit status `2` means the end-to-end
+ML-DSA TLS authentication check remains blocked; it is not a successful release gate.
 See [the recorded issue #14 evidence](docs/evidence/issue-14-pqc-interoperability.md).
