@@ -171,11 +171,13 @@ func TestControlPaneRunsDiscoveryOnlyAfterFocusedStartAndRetainsPartialReport(t 
 		t.Fatalf("cancellation was not labeled in persistent status: %s", view)
 	}
 	view = model.View().Content
-	model, _ = pressControlPaneKey(t, model, tea.KeyPressMsg{Code: 'd', Mod: tea.ModCtrl})
-	view += model.View().Content
+	for range 50 {
+		model, _ = pressControlPaneKey(t, model, tea.KeyPressMsg{Code: 'd', Mod: tea.ModCtrl})
+		view += model.View().Content
+	}
 	for _, expected := range []string{
 		"Discovery cancelled", "accepted", "rejected",
-		"inconclusive", "local limitation", "not server-wide non-support",
+		"inconclusive", "local limitation", "rejection", "non-support",
 	} {
 		if !strings.Contains(view, expected) {
 			t.Errorf("discovery report omitted %q: %s", expected, view)
@@ -277,7 +279,12 @@ func TestControlPaneInvalidDiscoveryPreservesPriorReport(t *testing.T) {
 		t.Fatal("invalid discovery configuration reached a service")
 	}
 	model, _ = pressControlPaneKey(t, model, tea.KeyPressMsg{Code: '3', Mod: tea.ModAlt})
-	if !strings.Contains(model.View().Content, "accepted") {
+	view := ""
+	for range 10 {
+		view += model.View().Content
+		model, _ = pressControlPaneKey(t, model, tea.KeyPressMsg{Code: 'd', Mod: tea.ModCtrl})
+	}
+	if !strings.Contains(view, "accepted") {
 		t.Fatal("prior discovery observations were lost after invalid input")
 	}
 }
@@ -400,7 +407,12 @@ func TestControlPaneRequiresFocusedStartAndReportsResult(t *testing.T) {
 		t.Fatalf("the basic HTTPS pane changed safe defaults: %+v", service.config)
 	}
 	model, _ = pressControlPaneKey(t, model, tea.KeyPressMsg{Code: '3', Mod: tea.ModAlt})
-	if view := model.View().Content; !strings.Contains(view, "Target: https://example.test/") ||
+	view = ""
+	for range 10 {
+		view += model.View().Content
+		model, _ = pressControlPaneKey(t, model, tea.KeyPressMsg{Code: 'd', Mod: tea.ModCtrl})
+	}
+	if !strings.Contains(view, "Target: https://example.test/") ||
 		!strings.Contains(view, "HTTP: succeeded (200)") ||
 		!strings.Contains(view, "TLS 1.3") {
 		t.Fatalf("the completed report omitted its outcome: %s", view)

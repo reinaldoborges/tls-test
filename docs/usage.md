@@ -63,7 +63,10 @@ and confirms overwrites; loading restores the saved operation and inputs but
 never starts a connection. Embedded CA certificates remain reusable and
 private keys are rejected. Discovery can be cancelled with Ctrl+X, including
 below the minimum terminal size; HTTPS cancellation is not available in the
-pane. The existing default TUI remains available and supports report export.
+pane. The Report area begins with an outcome summary and provides scrollable
+HTTPS details or discovery observations. Use Tab to focus Export report and
+Enter to open the guarded export workflow. The existing default TUI remains
+available.
 
 Certificate and hostname verification use system roots by default. Press
 Ctrl+T to cycle through system roots, system plus custom CAs, custom CAs only,
@@ -137,9 +140,11 @@ is prominently marked unverified.
 ## Exporting reports
 
 After an HTTPS test or discovery finishes (including a failure or cancellation),
-press Ctrl+E, enter a destination, and press Enter. Existing files require
-confirmation before overwrite; filesystem errors are shown in the export
-screen. Ctrl+G cancels. No report is written automatically.
+the default TUI uses Ctrl+E; in the control pane, open Report with Alt+3, focus
+Export report with Tab, and press Enter. Enter a destination and press Enter
+to export. Existing files require confirmation before overwrite; filesystem
+errors are shown in the export screen. Ctrl+G cancels. No report is written
+automatically.
 
 Reports mask response-header values and URL queries by default, including in
 errors. Masked text is labelled; conservative query masking may omit additional

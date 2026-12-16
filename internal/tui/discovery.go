@@ -5,6 +5,7 @@ import (
 	"crypto/tls"
 	"fmt"
 	"strings"
+	"time"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/reinaldoborges/tls-test/internal/discoveryversions"
@@ -110,14 +111,66 @@ func writeDiscovery(content *strings.Builder, result httpscheck.DiscoveryResult)
 		actualGroup := "unavailable"
 		if observation.Actual.NegotiatedGroup.Available {
 			actualGroup = observation.Actual.NegotiatedGroup.Value
+		} else if observation.Actual.NegotiatedGroup.Reason != "" {
+			actualGroup += " (" + observation.Actual.NegotiatedGroup.Reason + ")"
 		}
-		fmt.Fprintf(content, "Requested %s / %s / %s: %s\n", tls.VersionName(observation.Version), suite, group, observation.Outcome)
-		fmt.Fprintf(content, "  Actual %s / %s / %s\n", availableOrUnavailable(observation.Actual.Version), availableOrUnavailable(observation.Actual.CipherSuite), actualGroup)
+		fmt.Fprintf(content, "Outcome: %s\n", observation.Outcome)
+		fmt.Fprintf(content, "Requested TLS version: %s\n", tls.VersionName(observation.Version))
+		fmt.Fprintf(content, "Requested cipher suite: %s\n", suite)
+		fmt.Fprintf(content, "Requested key exchange group: %s\n", group)
+		fmt.Fprintf(content, "Actual TLS version: %s\n", availableOrUnavailable(observation.Actual.Version))
+		fmt.Fprintf(content, "Actual cipher suite: %s\n", availableOrUnavailable(observation.Actual.CipherSuite))
+		fmt.Fprintf(content, "Actual negotiated group: %s\n", actualGroup)
 		if observation.Detail != "" {
 			fmt.Fprintf(content, "  %s\n", observation.Detail)
 		}
+		writeDiscoveryTLSDetails(content, observation.Actual)
 	}
 	if result.Stopped != "" {
 		fmt.Fprintf(content, "Stopped: %s\n", result.Stopped)
+	}
+}
+
+func writeDiscoveryTLSDetails(content *strings.Builder, result httpscheck.TLSResult) {
+	fmt.Fprintf(content, "  Actual TLS status: %s\n", reportValue(string(result.Status)))
+	fmt.Fprintf(content, "  Key exchange classification: %s\n", availableOrUnavailable(result.ExchangeClass))
+	fmt.Fprintf(content, "  Key exchange components: %s\n", availableOrUnavailable(strings.Join(result.ExchangeComponents, ", ")))
+	if result.HandshakeSignature.Available {
+		fmt.Fprintf(content, "  Signature scheme: %s\n", result.HandshakeSignature.Value)
+	} else if result.HandshakeSignature.Reason != "" {
+		fmt.Fprintf(content, "  Signature scheme: unavailable (%s)\n", result.HandshakeSignature.Reason)
+	} else {
+		content.WriteString("  Signature scheme: unavailable\n")
+	}
+	fmt.Fprintf(content, "  ALPN: %s\n", availableOrNone(result.ALPN))
+	if result.RevocationChecked {
+		content.WriteString("  Certificate revocation: checked\n")
+	} else {
+		content.WriteString("  Certificate revocation: not checked\n")
+	}
+	if len(result.PeerCertificates) == 0 {
+		content.WriteString("  Peer certificates: unavailable\n")
+	} else {
+		fmt.Fprintf(content, "  Peer certificates: %d\n", len(result.PeerCertificates))
+		for _, cert := range result.PeerCertificates {
+			fmt.Fprintf(content, "    Subject: %s\n", cert.Subject)
+			fmt.Fprintf(content, "    Issuer: %s\n", cert.Issuer)
+			fmt.Fprintf(content, "    Certificate public key: %s; certificate signature: %s\n", cert.PublicKey, cert.Signature)
+			fmt.Fprintf(content, "    Valid: %s through %s\n", cert.NotBefore.Format(time.RFC3339), cert.NotAfter.Format(time.RFC3339))
+			if len(cert.DNSNames) > 0 {
+				fmt.Fprintf(content, "    DNS names: %s\n", strings.Join(cert.DNSNames, ", "))
+			}
+		}
+	}
+	if len(result.VerifiedChains) == 0 {
+		content.WriteString("  Verified chains: unavailable\n")
+		return
+	}
+	fmt.Fprintf(content, "  Verified chains: %d\n", len(result.VerifiedChains))
+	for chainIndex, chain := range result.VerifiedChains {
+		fmt.Fprintf(content, "    Chain %d:\n", chainIndex+1)
+		for _, cert := range chain {
+			fmt.Fprintf(content, "      %s\n", cert.Subject)
+		}
 	}
 }

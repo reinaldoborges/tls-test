@@ -9,6 +9,7 @@ import (
 	"charm.land/bubbles/v2/spinner"
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
+	"github.com/charmbracelet/x/ansi"
 
 	"github.com/reinaldoborges/tls-test/internal/httpscheck"
 	"github.com/reinaldoborges/tls-test/internal/testconfig"
@@ -115,6 +116,7 @@ type ControlPaneModel struct {
 	selectedGroups       []bool
 	defaultGroupSelected bool
 	reportScroll         int
+	reportExportFocused  bool
 }
 
 // NewControlPaneModel creates the opt-in control-pane interface.
@@ -155,6 +157,9 @@ func (m ControlPaneModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		for i := range m.tlsInputs {
 			m.tlsInputs[i].SetWidth(inputWidth)
 		}
+		if m.exporting {
+			m.exportInput.SetWidth(inputWidth)
+		}
 		return m, nil
 	case resultMsg:
 		result := httpscheck.Result(message)
@@ -179,6 +184,11 @@ func (m ControlPaneModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.KeyPressMsg:
 		return m.updateKey(message)
 	default:
+		if m.exporting {
+			var command tea.Cmd
+			m.exportInput, command = m.exportInput.Update(msg)
+			return m, command
+		}
 		if m.persistence.mode != persistenceInactive {
 			var command tea.Cmd
 			m.persistence.path, command = m.persistence.path.Update(msg)
@@ -200,6 +210,11 @@ func (m ControlPaneModel) updateKey(message tea.KeyPressMsg) (tea.Model, tea.Cmd
 	}
 	if (message.Code == 'c' && message.Mod&tea.ModCtrl != 0) || message.Code == tea.KeyEscape {
 		return m, tea.Quit
+	}
+	if m.exporting {
+		next, command := m.Model.updateExport(message)
+		m.Model = next.(Model)
+		return m, command
 	}
 	if message.Mod&tea.ModAlt != 0 && message.Code >= '1' && message.Code <= '3' {
 		m.area = int(message.Code - '1')
@@ -233,10 +248,20 @@ func (m ControlPaneModel) updateKey(message tea.KeyPressMsg) (tea.Model, tea.Cmd
 			return m, nil
 		}
 	}
+	if m.area == controlPaneReport && message.Code == tea.KeyTab {
+		if m.result == nil && m.discovery == nil && !m.reportExportFocused {
+			return m, nil
+		}
+		m.reportExportFocused = !m.reportExportFocused
+		return m, nil
+	}
 	if message.Code == tea.KeyTab {
 		return m.moveFocus(message.Mod&tea.ModShift != 0)
 	}
 	if m.area != controlPaneConfig {
+		if m.area == controlPaneReport && m.reportExportFocused && message.Code == tea.KeyEnter {
+			return m.startControlPaneExport()
+		}
 		if m.area == controlPaneReport && message.Code == tea.KeyUp {
 			m.reportScroll = max(0, m.reportScroll-1)
 		} else if m.area == controlPaneReport && message.Code == tea.KeyDown {
@@ -499,8 +524,10 @@ func (m ControlPaneModel) start() (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 	m.requestedConfig = snapshot.httpsConfig()
+	m.reportConfig = m.requestedConfig
 	m.reportURL = target.String()
 	m.runUnverified = snapshot.trust == trustUnverified
+	m.reportExportFocused = false
 	m.result = nil
 	m.discovery = nil
 	m.reportScroll = 0
@@ -561,6 +588,7 @@ func (m ControlPaneModel) startDiscovery() (tea.Model, tea.Cmd) {
 	m.discoveryConfig = discovery
 	m.reportURL = target.String()
 	m.runUnverified = snapshot.trust == trustUnverified
+	m.reportExportFocused = false
 	m.result = nil
 	m.discovery = nil
 	m.reportScroll = 0
@@ -623,10 +651,33 @@ func (m ControlPaneModel) View() tea.View {
 	} else if m.trust == trustUnverified {
 		status = "WARNING: Next " + controlPaneOperationName(m.configOperation) + " will be UNVERIFIED"
 	}
+	areaHelp := "Tab/Shift+Tab or Up/Down: controls"
+	scrollHelp := "Ctrl+U/D: report scroll"
+	if m.area == controlPaneReport {
+		scrollHelp = ""
+		if m.exporting {
+			areaHelp = "Ctrl+G: cancel export"
+		} else {
+			areaHelp = "Up/Down or Ctrl+U/D: scroll"
+			if m.result != nil || m.discovery != nil {
+				areaHelp += " • Tab: focus export"
+			}
+		}
+	}
 	footer := fmt.Sprintf(
-		"Status: %s\nAlt+1/2/3: areas • Tab/Shift+Tab or Up/Down: controls\nEnter: focused action • Left/Right: text editing • Ctrl+C: quit\nCtrl+X cancels discovery only • Space: groups • Ctrl+T: trust\nCtrl+U/D: report scroll",
+		"Status: %s\nAlt+1/2/3: areas • %s\nEnter: focused action • Left/Right: text editing • Ctrl+C: quit\nCtrl+X cancels discovery only • Space: groups • Ctrl+T: trust\n%s",
 		status,
+		areaHelp,
+		scrollHelp,
 	)
+	if m.area == controlPaneReport && !m.exporting {
+		lines := m.reportLines()
+		rows := max(8, m.height-10)
+		start := min(m.reportScroll, max(0, len(lines)-rows))
+		end := min(start+rows, len(lines))
+		footer = strings.TrimSuffix(footer, "\n") +
+			fmt.Sprintf(" • Report lines %d–%d/%d", start+1, end, len(lines))
+	}
 	return tea.NewView(body + "\n" + footer)
 }
 
@@ -636,7 +687,11 @@ func (m ControlPaneModel) visibleAreaContent(rows int) string {
 	case controlPaneExecution:
 		content = m.executionContent()
 	case controlPaneReport:
-		content = m.reportContent()
+		if m.exporting {
+			content = m.exportContent()
+		} else {
+			content = m.reportContent()
+		}
 	default:
 		if m.persistence.mode != persistenceInactive {
 			content = m.persistenceContent()
@@ -645,6 +700,9 @@ func (m ControlPaneModel) visibleAreaContent(rows int) string {
 		}
 	}
 	lines := strings.Split(content, "\n")
+	if m.area == controlPaneReport && !m.exporting {
+		lines = m.reportLines()
+	}
 	if len(lines) <= rows {
 		return content
 	}
@@ -672,8 +730,15 @@ func (m ControlPaneModel) visibleAreaContent(rows int) string {
 
 func (m ControlPaneModel) maximumReportScroll() int {
 	rows := max(8, m.height-10)
-	lineCount := len(strings.Split(m.reportContent(), "\n"))
-	return max(0, lineCount-rows)
+	return max(0, len(m.reportLines())-rows)
+}
+
+func (m ControlPaneModel) reportLines() []string {
+	content := m.reportContent()
+	if m.width > 0 {
+		content = ansi.Wordwrap(content, max(1, m.width-31), " ")
+	}
+	return strings.Split(content, "\n")
 }
 
 func focusMarkerLine(lines []string) int {
@@ -852,31 +917,66 @@ func (m ControlPaneModel) reportContent() string {
 	}
 	out.WriteString("\n\n")
 	if m.discovery != nil {
+		fmt.Fprintf(&out, "Outcome: %s\nTarget: %s\n", controlPaneDiscoveryStatus(*m.discovery), m.reportURL)
 		if m.runUnverified || m.discoveryConfig.Config.SkipVerification {
-			out.WriteString(controlPaneStyles.warning.Render("!!! UNVERIFIED: certificate and hostname verification were disabled !!!\n\n"))
+			out.WriteString(controlPaneStyles.warning.Render("!!! UNVERIFIED: certificate and hostname verification were disabled !!!\n"))
 		}
-		fmt.Fprintf(&out, "Target: %s\nOutcome: %s\n", m.reportURL, controlPaneDiscoveryStatus(*m.discovery))
+		if m.exportMessage != "" {
+			fmt.Fprintf(&out, "%s\n", m.exportMessage)
+		}
+		fmt.Fprintf(&out, "Requested TLS: %s–%s; ciphers: %s\n",
+			defaultValue(m.discoveryConfig.Config.TLS.MinVersion), defaultValue(m.discoveryConfig.Config.TLS.MaxVersion),
+			requestedCipherSuites(m.discoveryConfig.Config.TLS.CipherSuites))
+		fmt.Fprintf(&out, "Requested groups: %s; hybrid disabled: %t\n",
+			requestedGroups(m.discoveryConfig.Config.TLS.Groups), m.discoveryConfig.Config.TLS.DisableHybrid)
+		fmt.Fprintf(&out, "Legacy TLS opted in: %t; insecure cipher suites opted in: %t\n",
+			m.discoveryConfig.Config.TLS.AllowLegacy, m.discoveryConfig.Config.TLS.AllowInsecureCiphers)
 		versions := make([]string, 0, len(m.discoveryConfig.Versions))
 		for _, version := range m.discoveryConfig.Versions {
 			versions = append(versions, tls.VersionName(version))
 		}
-		fmt.Fprintf(&out, "Requested TLS versions: %s\n", strings.Join(versions, ", "))
-		fmt.Fprintf(&out, "Trust policy: %s\n\n", trustForConfig(m.discoveryConfig.Config))
+		fmt.Fprintf(&out, "Requested discovery TLS versions: %s\n", strings.Join(versions, ", "))
+		fmt.Fprintf(&out, "Trust policy: %s\n", trustForConfig(m.discoveryConfig.Config))
+		writeReportExportAction(&out, m.reportExportFocused)
+		out.WriteByte('\n')
+		fmt.Fprintf(&out, "Completed observations: %d\n", len(m.discovery.Observations))
+		if m.discovery.Stopped != "" && len(m.discovery.Observations) > 0 {
+			out.WriteString("Partial results: completed observations are retained; untested combinations remain unknown.\n")
+		}
+		out.WriteByte('\n')
 		writeDiscovery(&out, *m.discovery)
 		return out.String()
 	}
 	if m.result == nil {
+		if m.exportMessage != "" {
+			fmt.Fprintf(&out, "%s\n", m.exportMessage)
+		}
 		out.WriteString("No HTTPS test report yet. Configure a URL and activate Start.")
 		return out.String()
 	}
-	if m.runUnverified || m.result.Verification.Status == httpscheck.StatusUnverified {
-		out.WriteString(controlPaneStyles.warning.Render("!!! UNVERIFIED: certificate and hostname verification were disabled !!!\n\n"))
+	if m.result.Failure != nil {
+		fmt.Fprintf(&out, "Outcome: HTTPS test failed at %s stage — %s\n", m.result.Failure.Stage, m.result.Failure.Message)
+	} else {
+		out.WriteString("Outcome: HTTPS test completed; HTTP ")
+		out.WriteString(reportValue(string(m.result.HTTP.Status)))
+		if m.result.HTTP.StatusCode != 0 {
+			fmt.Fprintf(&out, " (%d)", m.result.HTTP.StatusCode)
+		}
+		out.WriteByte('\n')
 	}
 	fmt.Fprintf(&out, "Target: %s\n", m.reportURL)
+	if m.runUnverified || m.result.Verification.Status == httpscheck.StatusUnverified {
+		out.WriteString(controlPaneStyles.warning.Render("!!! UNVERIFIED: certificate and hostname verification were disabled !!!\n"))
+	}
+	if m.exportMessage != "" {
+		fmt.Fprintf(&out, "%s\n", m.exportMessage)
+	}
+	writeReportExportAction(&out, m.reportExportFocused)
+	out.WriteByte('\n')
 	if m.result.Failure != nil {
-		fmt.Fprintf(&out, "Outcome: HTTPS test failed at %s stage\nFailure: %s\n", m.result.Failure.Stage, m.result.Failure.Message)
+		fmt.Fprintf(&out, "Failure: %s\n", m.result.Failure.Message)
 	} else {
-		out.WriteString("Outcome: HTTPS test completed\nHTTP: ")
+		out.WriteString("HTTP: ")
 		out.WriteString(reportValue(string(m.result.HTTP.Status)))
 		if m.result.HTTP.StatusCode != 0 {
 			fmt.Fprintf(&out, " (%d)", m.result.HTTP.StatusCode)
@@ -895,6 +995,25 @@ func (m ControlPaneModel) reportContent() string {
 	writeResult(&out, *m.result)
 	out.WriteString("Redirects are reported without following them; response content is bounded to 64 KiB.")
 	return out.String()
+}
+
+func writeReportExportAction(out *strings.Builder, focused bool) {
+	marker := "  "
+	if focused {
+		marker = "› "
+	}
+	fmt.Fprintf(out, "%s[ Export report ] (Tab focuses; Enter exports)\n", marker)
+}
+
+func (m ControlPaneModel) startControlPaneExport() (tea.Model, tea.Cmd) {
+	if m.result != nil {
+		m.reportConfig = m.requestedConfig
+	}
+	next, command := m.Model.startExport()
+	m.Model = next.(Model)
+	m.exportInput.SetWidth(max(10, m.width-36))
+	m.reportScroll = 0
+	return m, command
 }
 
 func defaultValue(value uint16) string {
