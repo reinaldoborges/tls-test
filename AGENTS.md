@@ -4,7 +4,7 @@ When writing or reviewing Go code, follow [Effective Go](https://go.dev/doc/effe
 
 ## Temporary artifacts
 
-Use the Git-ignored repository-root `.tmp/` for temporary prototypes, tests, and architecture-review artifacts. Keep files the user may read or use inside the repository, not `/tmp` or other external directories.
+Create all task files and artifacts inside the repository. Store temporary prototypes, tests, and architecture-review artifacts under the Git-ignored repository-root `.tmp/`; do not create files in OS temp directories or elsewhere outside the repository.
 
 ## Agent skills
 
