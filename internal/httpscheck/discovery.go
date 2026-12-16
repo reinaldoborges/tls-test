@@ -1,0 +1,230 @@
+package httpscheck
+
+import (
+	"context"
+	"crypto/tls"
+	"crypto/x509"
+	"errors"
+	"net"
+	"strings"
+	"time"
+)
+
+const (
+	DiscoveryMaxAttempts    = 32
+	DiscoveryMaxDuration    = 30 * time.Second
+	DiscoveryAttemptTimeout = 5 * time.Second
+)
+
+type DiscoveryOutcome string
+
+const (
+	DiscoveryAccepted     DiscoveryOutcome = "accepted"
+	DiscoveryRejected     DiscoveryOutcome = "rejected"
+	DiscoveryInconclusive DiscoveryOutcome = "inconclusive"
+	DiscoveryLocalLimit   DiscoveryOutcome = "local limitation"
+)
+
+// DiscoveryConfig tests each selected version against the selected older
+// suites and groups. Nil suite or group selections use Go's defaults.
+type DiscoveryConfig struct {
+	Config      Config
+	Versions    []uint16
+	MaxAttempts int
+	MaxDuration time.Duration
+}
+
+type DiscoveryObservation struct {
+	Version     uint16
+	CipherSuite uint16
+	Group       tls.CurveID
+	Actual      TLSResult
+	Outcome     DiscoveryOutcome
+	Detail      string
+}
+
+type DiscoveryResult struct {
+	Observations  []DiscoveryObservation
+	Stopped       string
+	Warnings      []string
+	MaxAttempts   int
+	MaxDuration   time.Duration
+	DisableHybrid bool
+}
+
+// Discover performs only direct, fresh TLS handshakes, never HTTP requests.
+func (s *Service) Discover(ctx context.Context, config DiscoveryConfig) DiscoveryResult {
+	result := DiscoveryResult{MaxAttempts: config.MaxAttempts, MaxDuration: config.MaxDuration, DisableHybrid: config.Config.TLS.DisableHybrid}
+	if result.MaxAttempts == 0 {
+		result.MaxAttempts = DiscoveryMaxAttempts
+	}
+	if result.MaxDuration == 0 {
+		result.MaxDuration = DiscoveryMaxDuration
+	}
+	if result.MaxAttempts < 1 || result.MaxAttempts > DiscoveryMaxAttempts || result.MaxDuration <= 0 || result.MaxDuration > DiscoveryMaxDuration {
+		result.Stopped = "invalid discovery limits"
+		return result
+	}
+	target, err := validateURL(config.Config.URL)
+	if err != nil {
+		result.Stopped = err.Error()
+		return result
+	}
+	minVersion, maxVersion, warnings, err := config.Config.TLS.versionRange()
+	if err != nil {
+		result.Stopped = err.Error()
+		return result
+	}
+	result.Warnings = warnings
+	if config.Config.SkipVerification {
+		result.Warnings = append(result.Warnings, "WARNING: certificate and hostname verification are disabled; observations are unverified.")
+	}
+	roots, err := makeRootPool(config.Config)
+	if err != nil {
+		result.Stopped = "local trust error: " + err.Error()
+		return result
+	}
+	if len(config.Versions) == 0 {
+		result.Stopped = "select at least one TLS version"
+		return result
+	}
+	for _, v := range config.Versions {
+		if v < minVersion || v > maxVersion || v < tls.VersionTLS10 || v > tls.VersionTLS13 {
+			result.Stopped = "selected version is outside the configured TLS range"
+			return result
+		}
+	}
+	if config.Config.TLS.CipherSuites != nil && len(config.Config.TLS.CipherSuites) == 0 {
+		result.Stopped = "empty cipher suite selection is invalid for discovery"
+		return result
+	}
+	if config.Config.TLS.Groups != nil && len(config.Config.TLS.Groups) == 0 {
+		result.Stopped = "empty group selection is invalid for discovery"
+		return result
+	}
+	suites := config.Config.TLS.CipherSuites
+	if suites == nil {
+		suites = []uint16{0}
+	}
+	groups := config.Config.TLS.Groups
+	if groups == nil {
+		groups = []tls.CurveID{0}
+	}
+	ctx, cancel := context.WithTimeout(ctx, result.MaxDuration)
+	defer cancel()
+	port := target.Port()
+	if port == "" {
+		port = "443"
+	}
+	address := net.JoinHostPort(target.Hostname(), port)
+	for _, version := range config.Versions {
+		for _, suite := range suites {
+			for _, group := range groups {
+				if err := ctx.Err(); err != nil {
+					result.Stopped = err.Error()
+					return result
+				}
+				if len(result.Observations) >= result.MaxAttempts {
+					result.Stopped = "attempt limit reached; remaining combinations were not tested"
+					return result
+				}
+				observation := DiscoveryObservation{Version: version, CipherSuite: suite, Group: group}
+				options := config.Config.TLS
+				options.MinVersion, options.MaxVersion = version, version
+				if suite != 0 {
+					options.CipherSuites = []uint16{suite}
+				}
+				if group != 0 {
+					options.Groups = []tls.CurveID{group}
+				}
+				_, _, _, err := options.versionRange()
+				if err == nil {
+					var cipherWarnings []string
+					cipherWarnings, err = options.validateCiphers(version, version)
+					for _, warning := range cipherWarnings {
+						if !containsWarning(result.Warnings, warning) {
+							result.Warnings = append(result.Warnings, warning)
+						}
+					}
+				}
+				var curves []tls.CurveID
+				var ciphers []uint16
+				if err == nil {
+					curves, ciphers, err = options.keyExchangeSettings(version)
+				}
+				if err != nil {
+					observation.Outcome, observation.Detail = DiscoveryLocalLimit, err.Error()
+				} else {
+					attemptCtx, attemptCancel := context.WithTimeout(ctx, DiscoveryAttemptTimeout)
+					observation = discoverHandshake(attemptCtx, address, target.Hostname(), roots, config.Config.SkipVerification, curves, ciphers, observation)
+					attemptCancel()
+				}
+				result.Observations = append(result.Observations, observation)
+				if err := ctx.Err(); err != nil {
+					result.Stopped = err.Error()
+					return result
+				}
+			}
+		}
+	}
+	return result
+}
+
+func containsWarning(warnings []string, warning string) bool {
+	for _, existing := range warnings {
+		if existing == warning {
+			return true
+		}
+	}
+	return false
+}
+
+func discoverHandshake(ctx context.Context, address, hostname string, roots *x509.CertPool, skip bool, curves []tls.CurveID, ciphers []uint16, observation DiscoveryObservation) DiscoveryObservation {
+	raw, err := (&net.Dialer{}).DialContext(ctx, "tcp", address)
+	if err != nil {
+		observation.Outcome, observation.Detail = discoveryError(err), err.Error()
+		return observation
+	}
+	conn := tls.Client(raw, &tls.Config{
+		ServerName: hostname, RootCAs: roots, InsecureSkipVerify: skip,
+		MinVersion: observation.Version, MaxVersion: observation.Version,
+		CipherSuites: ciphers, CurvePreferences: curves,
+	})
+	defer conn.Close()
+	err = conn.HandshakeContext(ctx)
+	state := conn.ConnectionState()
+	populateTLSResult(&observation.Actual, state)
+	if state.CipherSuite == 0 {
+		observation.Actual.CipherSuite = ""
+	}
+	if err != nil {
+		observation.Outcome, observation.Detail = discoveryError(err), err.Error()
+		return observation
+	}
+	if state.Version != observation.Version ||
+		(observation.CipherSuite != 0 && state.CipherSuite != observation.CipherSuite) ||
+		(observation.Group != 0 && state.CurveID != observation.Group) {
+		observation.Outcome = DiscoveryInconclusive
+		observation.Detail = "negotiated parameters did not exactly match the request"
+		return observation
+	}
+	observation.Outcome = DiscoveryAccepted
+	return observation
+}
+
+func discoveryError(err error) DiscoveryOutcome {
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || isVerificationError(err) {
+		return DiscoveryInconclusive
+	}
+	var netErr net.Error
+	if errors.As(err, &netErr) && netErr.Timeout() {
+		return DiscoveryInconclusive
+	}
+	message := err.Error()
+	for _, alert := range []string{"handshake failure", "protocol version", "insufficient security"} {
+		if strings.Contains(message, "remote error: tls: "+alert) {
+			return DiscoveryRejected
+		}
+	}
+	return DiscoveryInconclusive
+}
