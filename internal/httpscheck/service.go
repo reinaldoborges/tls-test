@@ -64,14 +64,17 @@ type Result struct {
 }
 
 type TLSResult struct {
-	Status            Status
-	Version           string
-	CipherSuite       string
-	NegotiatedGroup   ObservedValue
-	ALPN              string
-	PeerCertificates  []CertificateInfo
-	VerifiedChains    [][]CertificateInfo
-	RevocationChecked bool
+	Status             Status
+	Version            string
+	CipherSuite        string
+	NegotiatedGroup    ObservedValue
+	ExchangeClass      string
+	ExchangeComponents []string
+	HandshakeSignature ObservedValue
+	ALPN               string
+	PeerCertificates   []CertificateInfo
+	VerifiedChains     [][]CertificateInfo
+	RevocationChecked  bool
 }
 
 type VerificationResult struct {
@@ -117,8 +120,9 @@ func (s *Service) Run(ctx context.Context, config Config) Result {
 			Status: StatusNotAttempted,
 			NegotiatedGroup: ObservedValue{
 				Available: false,
-				Reason:    "the Go crypto/tls API does not expose the negotiated group",
+				Reason:    "no exchange observed",
 			},
+			HandshakeSignature: ObservedValue{Reason: "Go crypto/tls does not expose the handshake signature scheme"},
 		},
 		Verification: VerificationResult{Status: StatusNotAttempted},
 		HTTP:         HTTPResult{Status: StatusNotAttempted},
@@ -136,6 +140,11 @@ func (s *Service) Run(ctx context.Context, config Config) Result {
 		return result
 	}
 	result.Warnings = warnings
+	groups, suites, err := config.TLS.keyExchangeSettings(maxVersion)
+	if err != nil {
+		result.Failure = &Failure{Stage: StageInput, Message: err.Error()}
+		return result
+	}
 	cipherWarnings, err := config.TLS.validateCiphers(minVersion, maxVersion)
 	if err != nil {
 		result.Failure = &Failure{Stage: StageInput, Message: err.Error()}
@@ -175,7 +184,8 @@ func (s *Service) Run(ctx context.Context, config Config) Result {
 	tlsConfig := &tls.Config{
 		MinVersion:         minVersion,
 		MaxVersion:         maxVersion,
-		CipherSuites:       config.TLS.CipherSuites,
+		CipherSuites:       suites,
+		CurvePreferences:   groups,
 		RootCAs:            roots,
 		NextProtos:         []string{"h2", "http/1.1"},
 		InsecureSkipVerify: true,
@@ -360,6 +370,16 @@ func makeRootPool(config Config) (*x509.CertPool, error) {
 func populateTLSResult(result *TLSResult, state tls.ConnectionState) {
 	result.Version = tlsVersionName(state.Version)
 	result.CipherSuite = tls.CipherSuiteName(state.CipherSuite)
+	if state.CurveID != 0 {
+		result.NegotiatedGroup = ObservedValue{Value: state.CurveID.String(), Available: true}
+		if group, ok := groupInfo(state.CurveID); ok {
+			result.ExchangeClass = group.class
+			result.ExchangeComponents = append([]string(nil), group.components...)
+		}
+	} else if state.HandshakeComplete && isRSASuite(state.CipherSuite) {
+		result.NegotiatedGroup = ObservedValue{Reason: "RSA key exchange has no negotiated group"}
+		result.ExchangeClass = "RSA key exchange"
+	}
 	result.ALPN = state.NegotiatedProtocol
 	for _, cert := range state.PeerCertificates {
 		result.PeerCertificates = append(result.PeerCertificates, certificateInfo(cert))

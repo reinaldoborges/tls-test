@@ -70,3 +70,20 @@ func TestInvalidTLSInputDoesNotStartTestAndWarningsAreShown(t *testing.T) {
 		t.Fatal("service warnings are not visible")
 	}
 }
+
+func TestGroupControlsReachService(t *testing.T) {
+	service := &captureTLSService{calls: make(chan httpscheck.Config, 1)}
+	model := NewModel(service)
+	model.input.SetValue("https://example.test")
+	model.tlsInputs[5].SetValue("X25519,MLKEM1024")
+	model.tlsInputs[6].SetValue("yes")
+	_, cmd := model.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	if cmd == nil {
+		t.Fatal("group controls did not start test")
+	}
+	cmd()
+	config := <-service.calls
+	if !config.TLS.DisableHybrid || len(config.TLS.Groups) != 2 || config.TLS.Groups[0] != tls.X25519 || config.TLS.Groups[1] != tls.MLKEM1024 {
+		t.Fatalf("group controls lost: %+v", config.TLS)
+	}
+}

@@ -145,6 +145,14 @@ func writeResult(content *strings.Builder, result httpscheck.Result) {
 	} else if result.TLS.NegotiatedGroup.Reason != "" {
 		fmt.Fprintf(content, "Negotiated group: unavailable (%s)\n", result.TLS.NegotiatedGroup.Reason)
 	}
+	fmt.Fprintf(content, "Key exchange classification: %s\n", availableOrUnavailable(result.TLS.ExchangeClass))
+	fmt.Fprintf(content, "Key exchange components: %s\n", availableOrUnavailable(strings.Join(result.TLS.ExchangeComponents, ", ")))
+	content.WriteString("ML-KEM numbers denote parameter sets, not security bits; exchange is separate from authentication.\n")
+	if result.TLS.HandshakeSignature.Available {
+		fmt.Fprintf(content, "TLS handshake signature scheme: %s\n", result.TLS.HandshakeSignature.Value)
+	} else {
+		fmt.Fprintf(content, "TLS handshake signature scheme: unavailable (%s)\n", result.TLS.HandshakeSignature.Reason)
+	}
 	fmt.Fprintf(content, "ALPN: %s\n", availableOrNone(result.TLS.ALPN))
 	fmt.Fprintf(content, "Certificate verification: %s\n", result.Verification.Status)
 	content.WriteString("Certificate revocation: not checked\n")
@@ -179,7 +187,7 @@ func writeResult(content *strings.Builder, result httpscheck.Result) {
 		for _, cert := range result.TLS.PeerCertificates {
 			fmt.Fprintf(content, "  Subject: %s\n", cert.Subject)
 			fmt.Fprintf(content, "  Issuer: %s\n", cert.Issuer)
-			fmt.Fprintf(content, "  Public key: %s; signature: %s\n", cert.PublicKey, cert.Signature)
+			fmt.Fprintf(content, "  Certificate public key: %s; certificate signature: %s\n", cert.PublicKey, cert.Signature)
 			fmt.Fprintf(content, "  Valid: %s through %s\n", cert.NotBefore.Format(time.RFC3339), cert.NotAfter.Format(time.RFC3339))
 			if len(cert.DNSNames) > 0 {
 				fmt.Fprintf(content, "  DNS names: %s\n", strings.Join(cert.DNSNames, ", "))

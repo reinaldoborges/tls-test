@@ -24,9 +24,10 @@ The build produces host-runnable Linux x86-64 and ARM64 executables under
 
 Enter an HTTPS URL and press Enter to run a single GET. The initial screen makes
 no network request. Redirects are displayed without following them; HTTP
-headers and a bounded response body are shown. The Go TLS API currently does
-not expose the negotiated key-exchange group, so the application identifies
-that field as unavailable rather than inferring it.
+headers and a bounded response body are shown. The negotiated group is read
+from Go's TLS connection state; RSA key exchange has no group. Classification
+and components are shown only for recognized groups. The TLS handshake
+signature scheme is unavailable through Go's API.
 
 Use Tab to access TLS controls. The default range is TLS 1.2–1.3. Enter
 minimum and maximum versions (1.0, 1.1, 1.2 or 1.3); the range includes every
@@ -41,3 +42,22 @@ cipher selection is unsupported; older-suite restrictions do not constrain
 TLS 1.3. Unavailable, incompatible, and unsupported options fail rather than
 reverting to defaults. Explicit older-suite selections and legacy versions
 are rejected under local FIPS mode, where availability cannot be guaranteed.
+
+The group field accepts comma-separated Go group names: `X25519`, `CurveP256`,
+`CurveP384`, `CurveP521`, `X25519MLKEM768`, `SecP256r1MLKEM768`,
+`SecP384r1MLKEM1024`, and `MLKEM1024`. Use `default` for Go's defaults or
+`none` to explicitly select no groups (an error). Pure ML-KEM-1024 requires
+explicit selection. The hybrid-disable control uses classical groups unless
+an explicit selection is supplied; hybrid entries then conflict. Go chooses
+its own preference order and PQ groups require TLS 1.3. Group restrictions
+exclude RSA key-exchange suites; explicit conflicting suites are rejected.
+To avoid silently filtered selections, explicit group controls are rejected
+under FIPS mode or a restrictive `GODEBUG=tlskex` policy. Other local policies
+and peer capabilities may still prevent a handshake; failure is not proof of
+server non-support.
+
+The exchange classification and components describe key agreement, not the
+certificate key or its signature, the symmetric cipher, or TLS authentication.
+ML-KEM numbers identify parameter sets, not security-bit counts. Go supports
+pure ML-DSA certificate authentication when the peer, chain, and local policy
+permit it; hybrid exchange does not imply hybrid authentication.

@@ -10,7 +10,7 @@ import (
 )
 
 func newTLSInputs() []textinput.Model {
-	labels := []string{"Min TLS (default 1.2): ", "Max TLS (default 1.3): ", "Cipher suites (default/none/names): ", "Allow legacy TLS 1.0/1.1? (yes/no): ", "Allow insecure suites? (yes/no): "}
+	labels := []string{"Min TLS (default 1.2): ", "Max TLS (default 1.3): ", "Cipher suites (default/none/names): ", "Allow legacy TLS 1.0/1.1? (yes/no): ", "Allow insecure suites? (yes/no): ", "Groups (default/none/names): ", "Disable hybrid groups? (yes/no): "}
 	inputs := make([]textinput.Model, len(labels))
 	for i, label := range labels {
 		inputs[i] = textinput.New()
@@ -62,6 +62,31 @@ func parseTLSInputs(inputs []textinput.Model) (httpscheck.TLSOptions, error) {
 	if options.AllowInsecureCiphers, err = parseOptIn(inputs[4].Value()); err != nil {
 		return options, err
 	}
+	if options.DisableHybrid, err = parseOptIn(inputs[6].Value()); err != nil {
+		return options, err
+	}
+	groupValue := strings.TrimSpace(inputs[5].Value())
+	if groupValue != "" && !strings.EqualFold(groupValue, "default") {
+		options.Groups = []tls.CurveID{}
+		if !strings.EqualFold(groupValue, "none") {
+			available := []tls.CurveID{tls.X25519, tls.CurveP256, tls.CurveP384, tls.CurveP521,
+				tls.X25519MLKEM768, tls.SecP256r1MLKEM768, tls.SecP384r1MLKEM1024, tls.MLKEM1024}
+			for _, name := range strings.Split(groupValue, ",") {
+				name = strings.TrimSpace(name)
+				found := false
+				for _, id := range available {
+					if id.String() == name {
+						options.Groups = append(options.Groups, id)
+						found = true
+						break
+					}
+				}
+				if !found {
+					return options, fmt.Errorf("group %q is unsupported or locally unavailable", name)
+				}
+			}
+		}
+	}
 	value := strings.TrimSpace(inputs[2].Value())
 	if value == "" || strings.EqualFold(value, "default") {
 		return options, nil
@@ -96,6 +121,8 @@ func writeTLSControls(content *strings.Builder, inputs []textinput.Model, catalo
 	content.WriteString("Warning: TLS 1.0/1.1 and insecure suites are unsafe; opt in only for authorized diagnostics.\n")
 	content.WriteString("Older-suite restrictions do not constrain TLS 1.3; individual TLS 1.3 suite selection is unsupported.\n")
 	content.WriteString("Enter comma-separated suite names; Ctrl+L toggles the suite catalog.\n")
+	content.WriteString("Groups: X25519, CurveP256, CurveP384, CurveP521, X25519MLKEM768, SecP256r1MLKEM768, SecP384r1MLKEM1024, MLKEM1024 (pure PQC, explicit only).\n")
+	content.WriteString("Use comma-separated names, default, or none; hybrid exchange is not hybrid authentication.\n")
 	if !catalog {
 		return
 	}
