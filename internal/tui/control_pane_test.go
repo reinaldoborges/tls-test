@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
@@ -25,10 +26,311 @@ type controlPaneTestService struct {
 	result httpscheck.Result
 }
 
+type controlPaneDiscoveryService struct {
+	controlPaneTestService
+	discoveryCalls  int
+	discoveryConfig httpscheck.DiscoveryConfig
+	discoveryResult httpscheck.DiscoveryResult
+	cancelled       bool
+	started         chan struct{}
+	waitForCancel   bool
+	discover        func(context.Context, httpscheck.DiscoveryConfig) httpscheck.DiscoveryResult
+}
+
 func (s *controlPaneTestService) Run(_ context.Context, config httpscheck.Config) httpscheck.Result {
 	s.calls++
 	s.config = config
 	return s.result
+}
+
+func (s *controlPaneDiscoveryService) Discover(ctx context.Context, config httpscheck.DiscoveryConfig) httpscheck.DiscoveryResult {
+	s.discoveryCalls++
+	s.discoveryConfig = config
+	if s.discover != nil {
+		return s.discover(ctx, config)
+	}
+	if s.waitForCancel {
+		close(s.started)
+		<-ctx.Done()
+	}
+	s.cancelled = ctx.Err() != nil
+	return s.discoveryResult
+}
+
+func TestControlPaneRunsDiscoveryOnlyAfterFocusedStartAndRetainsPartialReport(t *testing.T) {
+	service := &controlPaneDiscoveryService{
+		started:       make(chan struct{}),
+		waitForCancel: true,
+		discoveryResult: httpscheck.DiscoveryResult{
+			Stopped:     "context canceled",
+			MaxAttempts: httpscheck.DiscoveryMaxAttempts,
+			MaxDuration: httpscheck.DiscoveryMaxDuration,
+			Observations: []httpscheck.DiscoveryObservation{
+				{Version: tls.VersionTLS12, Outcome: httpscheck.DiscoveryAccepted},
+				{Version: tls.VersionTLS13, Outcome: httpscheck.DiscoveryRejected, Detail: "fixture rejected"},
+				{Version: tls.VersionTLS13, CipherSuite: tls.TLS_AES_128_GCM_SHA256, Outcome: httpscheck.DiscoveryInconclusive},
+				{Version: tls.VersionTLS13, Group: tls.X25519, Outcome: httpscheck.DiscoveryLocalLimit},
+			},
+		},
+	}
+	model := NewControlPaneModel(service)
+	model.input.SetValue("https://discovery.example/")
+	model.tlsInputs[7].SetValue("1.2,1.3")
+
+	next, command := model.Update(tea.KeyPressMsg{Code: 's', Mod: tea.ModCtrl})
+	model = next.(ControlPaneModel)
+	if command != nil || service.discoveryCalls != 0 || service.calls != 0 {
+		t.Fatal("Ctrl+S initiated discovery in the opt-in control pane")
+	}
+
+	model = switchControlPaneOperation(t, model)
+	if model.configOperation != testconfig.DiscoveryOperation ||
+		model.input.Value() != "https://discovery.example/" ||
+		model.tlsInputs[7].Value() != "1.2,1.3" {
+		t.Fatal("selecting discovery did not retain the shared URL and discovery versions")
+	}
+	model = focusControlPaneDiscoveryVersions(t, model)
+	model.tlsInputs[7].SetValue("")
+	next, _ = model.Update(tea.PasteMsg{Content: "1.2,1.3"})
+	model = next.(ControlPaneModel)
+	view := model.View().Content
+	if !strings.Contains(view, "Server capability discovery") ||
+		!strings.Contains(view, "Discovery versions") {
+		t.Fatalf("discovery operation inputs were not shown: %s", view)
+	}
+	model = focusControlPaneOperation(t, model)
+	model, _ = pressControlPaneKey(t, model, tea.KeyEnter)
+	if model.configOperation != testconfig.HTTPSOperation ||
+		model.input.Value() != "https://discovery.example/" ||
+		model.tlsInputs[7].Value() != "1.2,1.3" {
+		t.Fatal("switching back to HTTPS discarded shared or discovery-specific inputs")
+	}
+	model, _ = pressControlPaneKey(t, model, tea.KeyEnter)
+	if model.configOperation != testconfig.DiscoveryOperation ||
+		model.tlsInputs[7].Value() != "1.2,1.3" {
+		t.Fatal("switching back to discovery discarded its selected versions")
+	}
+
+	for model.focus != controlPaneStartFocus {
+		model, _ = pressControlPaneKey(t, model, tea.KeyTab)
+	}
+	model, command = pressControlPaneKey(t, model, tea.KeyEnter)
+	if command == nil || !model.running || model.area != controlPaneExecution {
+		t.Fatal("focused Start did not schedule discovery")
+	}
+	if _, duplicate := model.Update(tea.KeyPressMsg{Code: tea.KeyEnter}); duplicate != nil {
+		t.Fatal("a second operation was accepted while discovery was running")
+	}
+	if service.discoveryCalls != 0 || service.calls != 0 {
+		t.Fatal("discovery ran before its Bubble Tea command")
+	}
+
+	batch, ok := command().(tea.BatchMsg)
+	if !ok || len(batch) < 2 {
+		t.Fatal("discovery start did not schedule spinner and service commands")
+	}
+	done := make(chan tea.Msg, 1)
+	go func() { done <- batch[len(batch)-1]() }()
+	select {
+	case <-service.started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("discovery service did not begin")
+	}
+	model, _ = pressControlPaneKey(t, model, tea.KeyPressMsg{Code: '3', Mod: tea.ModAlt})
+	next, _ = model.Update(tea.PasteMsg{Content: "https://edited.example/"})
+	model = next.(ControlPaneModel)
+	if model.area != controlPaneReport || model.input.Value() != "https://discovery.example/" {
+		t.Fatal("active discovery did not allow area navigation with read-only configuration")
+	}
+	next, _ = model.Update(tea.WindowSizeMsg{Width: 79, Height: 24})
+	model = next.(ControlPaneModel)
+	if !strings.Contains(model.View().Content, "80 columns by 25 rows") {
+		t.Fatal("small terminal did not show resize guidance during discovery")
+	}
+	model, _ = pressControlPaneKey(t, model, tea.KeyPressMsg{Code: 'x', Mod: tea.ModCtrl})
+	if !model.running || model.cancelDiscovery == nil {
+		t.Fatal("Ctrl+X did not leave the active discovery in its cancellable state after resize")
+	}
+	select {
+	case message := <-done:
+		next, _ = model.Update(message)
+		model = next.(ControlPaneModel)
+	case <-time.After(5 * time.Second):
+		t.Fatal("cancelled discovery did not return its retained observations")
+	}
+	if service.discoveryCalls != 1 || service.calls != 0 || !service.cancelled {
+		t.Fatalf("discovery did not use the cancelled context without making an HTTPS request: discovery=%d HTTPS=%d cancelled=%t",
+			service.discoveryCalls, service.calls, service.cancelled)
+	}
+	if model.running || model.area != controlPaneReport || model.discovery == nil {
+		t.Fatal("discovery completion did not retain its result in the selected area")
+	}
+	next, _ = model.Update(tea.WindowSizeMsg{Width: 80, Height: 25})
+	model = next.(ControlPaneModel)
+	if view := model.View().Content; !strings.Contains(view, "Discovery cancelled") {
+		t.Fatalf("cancellation was not labeled in persistent status: %s", view)
+	}
+	view = model.View().Content
+	model, _ = pressControlPaneKey(t, model, tea.KeyPressMsg{Code: 'd', Mod: tea.ModCtrl})
+	view += model.View().Content
+	for _, expected := range []string{
+		"Discovery cancelled", "accepted", "rejected",
+		"inconclusive", "local limitation", "not server-wide non-support",
+	} {
+		if !strings.Contains(view, expected) {
+			t.Errorf("discovery report omitted %q: %s", expected, view)
+		}
+	}
+}
+
+func TestControlPaneDiscoveryConfigurationPersistenceAndTrust(t *testing.T) {
+	service := &controlPaneDiscoveryService{discoveryResult: httpscheck.DiscoveryResult{}}
+	model := NewControlPaneModel(service)
+	model.input.SetValue("https://saved-discovery.example/")
+	model.tlsInputs[0].SetValue("1.2")
+	model.tlsInputs[1].SetValue("1.3")
+	model.tlsInputs[7].SetValue("1.2,1.3")
+	model.trust = trustUnverified
+	path := filepath.Join(controlPaneTestDirectory(t), "discovery-config.json")
+
+	model = switchControlPaneOperation(t, model)
+	for model.focus != controlPaneSaveFocus {
+		model, _ = pressControlPaneKey(t, model, tea.KeyTab)
+	}
+	model, _ = pressControlPaneKey(t, model, tea.KeyEnter)
+	model, _ = pasteControlPaneText(t, model, path)
+	model, _ = pressControlPaneKey(t, model, tea.KeyEnter)
+	saved, err := testconfig.Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if saved.Operation != testconfig.DiscoveryOperation ||
+		saved.URL != "https://saved-discovery.example/" ||
+		saved.TrustPolicy != testconfig.TrustUnverified ||
+		saved.DiscoveryVersions != "1.2,1.3" ||
+		saved.TLS.Minimum != "1.2" || saved.TLS.Maximum != "1.3" {
+		t.Fatalf("discovery operation and inputs were not persisted: %+v", saved)
+	}
+
+	model.input.SetValue("https://edited.example/")
+	model.tlsInputs[7].SetValue("1.3")
+	model.trust = trustSystem
+	for model.focus != controlPaneLoadFocus {
+		model, _ = pressControlPaneKey(t, model, tea.KeyTab)
+	}
+	model, _ = pressControlPaneKey(t, model, tea.KeyEnter)
+	model, _ = pasteControlPaneText(t, model, path)
+	model, _ = pressControlPaneKey(t, model, tea.KeyEnter)
+	if model.configOperation != testconfig.DiscoveryOperation ||
+		model.input.Value() != "https://saved-discovery.example/" ||
+		model.tlsInputs[7].Value() != "1.2,1.3" ||
+		model.trust != trustUnverified ||
+		!strings.Contains(model.View().Content, "UNVERIFIED") {
+		t.Fatalf("loaded discovery configuration did not restore inputs and trust warning: %s", model.View().Content)
+	}
+	if service.calls != 0 || service.discoveryCalls != 0 || model.running {
+		t.Fatal("loading a discovery configuration initiated network activity")
+	}
+
+	model = focusControlPaneStart(t, model)
+	model, command := pressControlPaneKey(t, model, tea.KeyEnter)
+	if command == nil || !model.runUnverified || model.trust != trustSystem {
+		t.Fatal("unverified discovery did not warn and reset editable trust to system")
+	}
+	if !strings.Contains(model.View().Content, "UNVERIFIED") {
+		t.Fatal("active unverified discovery was not prominently identified")
+	}
+	if service.calls != 0 {
+		t.Fatal("discovery used the HTTPS operation")
+	}
+	model, _ = applyControlPaneCommand(t, model, command)
+	if service.discoveryCalls != 1 || !service.discoveryConfig.Config.SkipVerification ||
+		service.discoveryConfig.Config.TrustOnlyCustomRoots ||
+		len(service.discoveryConfig.Versions) != 2 ||
+		service.discoveryConfig.Versions[0] != tls.VersionTLS12 ||
+		service.discoveryConfig.Versions[1] != tls.VersionTLS13 {
+		t.Fatalf("discovery ignored selected TLS versions or trust policy: %+v", service.discoveryConfig)
+	}
+}
+
+func TestControlPaneInvalidDiscoveryPreservesPriorReport(t *testing.T) {
+	service := &controlPaneDiscoveryService{}
+	model := NewControlPaneModel(service)
+	model.configOperation = testconfig.DiscoveryOperation
+	model.input.SetValue("https://discovery.example/")
+	model.tlsInputs[7].SetValue("1.2")
+	previous := &httpscheck.DiscoveryResult{
+		Observations: []httpscheck.DiscoveryObservation{
+			{Version: tls.VersionTLS12, Outcome: httpscheck.DiscoveryAccepted},
+		},
+	}
+	model.discovery = previous
+	model.tlsInputs[7].SetValue("invalid")
+	model = focusControlPaneStart(t, model)
+	model, command := pressControlPaneKey(t, model, tea.KeyEnter)
+	if command != nil || model.running || model.discovery != previous ||
+		!strings.Contains(model.validation, "invalid discovery version") {
+		t.Fatalf("invalid discovery config started or replaced the prior report: cmd=%t running=%t validation=%q",
+			command != nil, model.running, model.validation)
+	}
+	if service.discoveryCalls != 0 || service.calls != 0 {
+		t.Fatal("invalid discovery configuration reached a service")
+	}
+	model, _ = pressControlPaneKey(t, model, tea.KeyPressMsg{Code: '3', Mod: tea.ModAlt})
+	if !strings.Contains(model.View().Content, "accepted") {
+		t.Fatal("prior discovery observations were lost after invalid input")
+	}
+}
+
+func TestControlPaneDiscoveryUsesConfiguredTLSWithoutHTTP(t *testing.T) {
+	requests := 0
+	fixture := httptest.NewTLSServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		requests++
+	}))
+	defer fixture.Close()
+	fixtureCA := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: fixture.Certificate().Raw})
+	service := &controlPaneDiscoveryService{
+		discover: func(ctx context.Context, config httpscheck.DiscoveryConfig) httpscheck.DiscoveryResult {
+			return httpscheck.NewService().Discover(ctx, config)
+		},
+	}
+	model := NewControlPaneModel(service)
+	model.input.SetValue(fixture.URL)
+	model.tlsInputs[0].SetValue("1.2")
+	model.tlsInputs[1].SetValue("1.2")
+	model.tlsInputs[2].SetValue("TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256")
+	model.tlsInputs[7].SetValue("1.2")
+	model.selectedGroups[0] = true
+	model.defaultGroupSelected = false
+	model.trust = trustCustomOnly
+	model.hasEmbeddedCA = true
+	model.embeddedCAPEM = fixtureCA
+	model = switchControlPaneOperation(t, model)
+	model = focusControlPaneStart(t, model)
+	model, command := pressControlPaneKey(t, model, tea.KeyEnter)
+	if command == nil {
+		t.Fatal("configured local discovery was not started")
+	}
+	model, _ = applyControlPaneCommand(t, model, command)
+	if service.discoveryCalls != 1 || service.calls != 0 || requests != 0 {
+		t.Fatalf("discovery used the HTTPS operation: discovery=%d HTTPS=%d HTTP requests=%d",
+			service.discoveryCalls, service.calls, requests)
+	}
+	config := service.discoveryConfig
+	if len(config.Versions) != 1 || config.Versions[0] != tls.VersionTLS12 ||
+		config.Config.TLS.MinVersion != tls.VersionTLS12 ||
+		config.Config.TLS.MaxVersion != tls.VersionTLS12 ||
+		len(config.Config.TLS.CipherSuites) != 1 ||
+		config.Config.TLS.CipherSuites[0] != tls.TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256 ||
+		len(config.Config.TLS.Groups) != 1 || config.Config.TLS.Groups[0] != tls.X25519 ||
+		!config.Config.TrustOnlyCustomRoots ||
+		string(config.Config.AdditionalCAPEM) != string(fixtureCA) {
+		t.Fatalf("configured TLS and trust choices did not reach discovery: %+v", config)
+	}
+	if model.discovery == nil || len(model.discovery.Observations) != 1 ||
+		model.discovery.Observations[0].Outcome != httpscheck.DiscoveryAccepted {
+		t.Fatalf("the local TLS fixture did not produce an accepted handshake: %+v", model.discovery)
+	}
 }
 
 func TestControlPaneRequiresFocusedStartAndReportsResult(t *testing.T) {
@@ -347,7 +649,7 @@ func TestControlPaneSavesAndLoadsHTTPSConfigurationWithoutRunning(t *testing.T) 
 	}
 }
 
-func TestControlPaneRejectsDiscoveryConfigurationWithoutChangingState(t *testing.T) {
+func TestControlPaneLoadsDiscoveryConfigurationWithoutRunning(t *testing.T) {
 	directory := controlPaneTestDirectory(t)
 	path := filepath.Join(directory, "discovery-config.json")
 	discovery := testconfig.Config{
@@ -373,17 +675,21 @@ func TestControlPaneRejectsDiscoveryConfigurationWithoutChangingState(t *testing
 	model, _ = pressControlPaneKey(t, model, tea.KeyEnter)
 	model, _ = pasteControlPaneText(t, model, path)
 	model, _ = pressControlPaneKey(t, model, tea.KeyEnter)
-	if model.input.Value() != "https://keep.example/" || model.reportURL != "https://previous.example/" ||
-		model.result == nil || !strings.Contains(model.persistence.status, "Discovery configuration is unavailable") {
-		t.Fatalf("discovery config changed HTTPS inputs/report or was not explained: status=%q view=%s",
+	if model.configOperation != testconfig.DiscoveryOperation ||
+		model.input.Value() != "https://discovery.example/" ||
+		model.tlsInputs[7].Value() != "1.3" ||
+		model.reportURL != "https://previous.example/" ||
+		model.result == nil || !strings.Contains(model.persistence.status, "Loaded discovery configuration") {
+		t.Fatalf("discovery config did not restore its inputs while retaining the prior report: status=%q view=%s",
 			model.persistence.status, model.View().Content)
 	}
 	model, _ = pressControlPaneKey(t, model, tea.KeyPressMsg{Code: '3', Mod: tea.ModAlt})
 	if !strings.Contains(model.View().Content, "HTTP: succeeded (200)") {
-		t.Fatalf("rejecting discovery configuration lost the prior report: %s", model.View().Content)
+		t.Fatalf("loading discovery configuration lost the prior report: %s", model.View().Content)
 	}
-	if service.calls != 0 {
-		t.Fatalf("loading discovery configuration ran an HTTPS request: %d calls", service.calls)
+	if service.calls != 0 || model.running {
+		t.Fatalf("loading discovery configuration started a network operation: calls=%d running=%t",
+			service.calls, model.running)
 	}
 }
 
@@ -757,6 +1063,30 @@ func focusControlPaneStart(t *testing.T, model ControlPaneModel) ControlPaneMode
 	for model.focus != controlPaneStartFocus {
 		model, _ = pressControlPaneKey(t, model, tea.KeyTab)
 	}
+	return model
+}
+
+func focusControlPaneDiscoveryVersions(t *testing.T, model ControlPaneModel) ControlPaneModel {
+	t.Helper()
+	for model.focus != controlPaneDiscoveryVersionsFocus {
+		model, _ = pressControlPaneKey(t, model, tea.KeyTab)
+	}
+	return model
+}
+
+func focusControlPaneOperation(t *testing.T, model ControlPaneModel) ControlPaneModel {
+	t.Helper()
+	for model.focus != controlPaneOperationFocus {
+		model, _ = pressControlPaneKey(t, model, tea.KeyTab)
+	}
+	return model
+}
+
+func switchControlPaneOperation(t *testing.T, model ControlPaneModel) ControlPaneModel {
+	t.Helper()
+	model = focusControlPaneStart(t, model)
+	model, _ = pressControlPaneKey(t, model, tea.KeyPressMsg{Code: tea.KeyTab, Mod: tea.ModShift})
+	model, _ = pressControlPaneKey(t, model, tea.KeyEnter)
 	return model
 }
 
