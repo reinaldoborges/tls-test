@@ -43,6 +43,16 @@ from Go's TLS connection state; RSA key exchange has no group. Classification
 and components are shown only for recognized groups. The TLS handshake
 signature scheme is unavailable through Go's API.
 
+The existing full TUI remains the default. To try the temporary, limited
+control pane, run `./bin/tls-test-linux-amd64 --control-pane` (or the ARM64
+binary on ARM64). It requires an 80-by-25 terminal, shows Configuration,
+Execution, and Report areas, and starts a request only when the focused Start
+button is activated. Use Tab/Shift+Tab or Up/Down to move between the URL and
+Start controls, Alt+1/2/3 to switch areas, and Ctrl+C to quit. The pane supports
+only one HTTPS GET with system trust; TLS overrides, custom CAs, disabling
+verification, discovery, configuration save/load, and report export are
+unavailable there. Use the default TUI for those capabilities.
+
 Certificate and hostname verification use system roots by default. Press
 Ctrl+T to cycle through system roots, system plus custom CAs, custom CAs only,
 and verification disabled. For either custom mode, press Tab and enter a path
