@@ -3,6 +3,7 @@ package httpscheck
 import (
 	"context"
 	"crypto/ecdsa"
+	"crypto/ed25519"
 	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/tls"
@@ -124,7 +125,7 @@ func TestRunReportsPeerCertificateKeyAndChain(t *testing.T) {
 		t.Fatalf("missing certificate details: %+v", result)
 	}
 	cert := result.TLS.PeerCertificates[0]
-	if cert.PublicKey != "RSA (2048 bits)" || cert.Signature != "SHA256-RSA" || cert.Subject == "" || cert.Issuer == "" {
+	if cert.PublicKey != "RSA (2048-bit modulus)" || cert.Signature != "SHA256-RSA" || cert.Subject == "" || cert.Issuer == "" {
 		t.Fatalf("incomplete certificate key/signature details: %+v", cert)
 	}
 }
@@ -185,7 +186,109 @@ func TestSystemAndCustomTrustRemainDistinct(t *testing.T) {
 	}
 }
 
+func TestCertificateReportsPeerAndVerifiedChainSeparately(t *testing.T) {
+	server, ca := controlledCAServer(t)
+	defer server.Close()
+	result := NewService().Run(context.Background(), Config{URL: server.URL, AdditionalCAPEM: ca, TrustOnlyCustomRoots: true})
+	if result.Failure != nil || len(result.TLS.PeerCertificates) != 1 || len(result.TLS.VerifiedChains) != 1 || len(result.TLS.VerifiedChains[0]) != 2 {
+		t.Fatalf("peer and verified chains: %+v", result)
+	}
+	leaf := result.TLS.PeerCertificates[0]
+	if leaf.PublicKey != "ECDSA (P-256, 256-bit curve)" || leaf.Signature != "ECDSA-SHA256" {
+		t.Fatalf("leaf public key and issuer signature = %q, %q", leaf.PublicKey, leaf.Signature)
+	}
+	if result.TLS.RevocationChecked {
+		t.Fatal("Go verification did not check revocation")
+	}
+}
+
+func TestCertificateAvailabilityReflectsVerificationStage(t *testing.T) {
+	server, ca := controlledCAServer(t)
+	defer server.Close()
+	tests := []struct {
+		name        string
+		config      Config
+		peer, chain ObservationState
+	}{
+		{"not attempted", Config{URL: "invalid"}, ObservationUnobserved, ObservationUnobserved},
+		{"rejected", Config{URL: server.URL}, ObservationPresent, ObservationInapplicable},
+		{"unverified", Config{URL: server.URL, SkipVerification: true}, ObservationPresent, ObservationInapplicable},
+		{"verified", Config{URL: server.URL, AdditionalCAPEM: ca, TrustOnlyCustomRoots: true}, ObservationPresent, ObservationPresent},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			result := NewService().Run(context.Background(), tt.config)
+			if result.TLS.PeerCertificatesObservation.State != tt.peer || result.TLS.VerifiedChainsObservation.State != tt.chain {
+				t.Fatalf("certificate availability = %+v, %+v", result.TLS.PeerCertificatesObservation, result.TLS.VerifiedChainsObservation)
+			}
+		})
+	}
+}
+
+func TestEd25519CertificateReportsPublicKeySize(t *testing.T) {
+	public, private, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cert := &x509.Certificate{
+		SerialNumber: big.NewInt(1), NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour),
+		IPAddresses: []net.IP{net.ParseIP("127.0.0.1")}, IsCA: true, BasicConstraintsValid: true,
+		KeyUsage: x509.KeyUsageDigitalSignature | x509.KeyUsageCertSign, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+	}
+	der, err := x509.CreateCertificate(rand.Reader, cert, cert, public, private)
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := httptest.NewUnstartedServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	server.TLS = &tls.Config{Certificates: []tls.Certificate{{Certificate: [][]byte{der}, PrivateKey: private}}}
+	server.StartTLS()
+	defer server.Close()
+	result := NewService().Run(context.Background(), Config{
+		URL: server.URL, AdditionalCAPEM: pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), TrustOnlyCustomRoots: true,
+	})
+	if result.Failure != nil || len(result.TLS.PeerCertificates) != 1 {
+		t.Fatalf("Ed25519 handshake: %+v", result)
+	}
+	leaf := result.TLS.PeerCertificates[0]
+	if leaf.PublicKey != "Ed25519 (256-bit public key)" || leaf.Signature != "Ed25519" {
+		t.Fatalf("Ed25519 certificate: %+v", leaf)
+	}
+}
+
+func TestVerificationFailureReasonsPreservePeer(t *testing.T) {
+	tests := []struct {
+		name       string
+		expired    bool
+		wrongName  bool
+		reasonPart string
+	}{
+		{name: "wrong hostname", wrongName: true, reasonPart: "wanted to match localhost"},
+		{name: "expired leaf", expired: true, reasonPart: "expired"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			server, ca := controlledCAServerWithExpiredLeaf(t, tt.expired)
+			defer server.Close()
+			target := server.URL
+			if tt.wrongName {
+				target = strings.Replace(target, "127.0.0.1", "localhost", 1)
+			}
+			result := NewService().Run(context.Background(), Config{URL: target, AdditionalCAPEM: ca, TrustOnlyCustomRoots: true})
+			if result.Failure == nil || result.Failure.Stage != StageVerification ||
+				result.Verification.Status != StatusFailed || !strings.Contains(result.Verification.Reason, tt.reasonPart) ||
+				len(result.TLS.PeerCertificates) != 1 || len(result.TLS.VerifiedChains) != 0 ||
+				result.HTTP.Status != StatusNotAttempted {
+				t.Fatalf("verification failure: %+v", result)
+			}
+		})
+	}
+}
+
 func controlledCAServer(t *testing.T) (*httptest.Server, []byte) {
+	return controlledCAServerWithExpiredLeaf(t, false)
+}
+
+func controlledCAServerWithExpiredLeaf(t *testing.T, expired bool) (*httptest.Server, []byte) {
 	t.Helper()
 	caKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
@@ -206,6 +309,10 @@ func controlledCAServer(t *testing.T) (*httptest.Server, []byte) {
 		t.Fatal(err)
 	}
 	leaf := &x509.Certificate{SerialNumber: big.NewInt(2), NotBefore: now.Add(-time.Hour), NotAfter: now.Add(time.Hour), IPAddresses: []net.IP{net.ParseIP("127.0.0.1")}, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}, KeyUsage: x509.KeyUsageDigitalSignature}
+	if expired {
+		leaf.NotBefore = now.Add(-2 * time.Hour)
+		leaf.NotAfter = now.Add(-time.Hour)
+	}
 	leafDER, err := x509.CreateCertificate(rand.Reader, leaf, ca, &leafKey.PublicKey, caKey)
 	if err != nil {
 		t.Fatal(err)

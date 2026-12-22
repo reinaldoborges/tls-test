@@ -307,10 +307,17 @@ func writeResult(content *strings.Builder, result httpscheck.Result) {
 	fmt.Fprintf(content, "ALPN: %s\n", observedReportValueOrLegacy(result.TLS.ALPNObservation, result.TLS.ALPN))
 	fmt.Fprintf(content, "Session resumption: %s\n", observedReportValue(result.TLS.Resumption))
 	fmt.Fprintf(content, "Certificate verification: %s\n", result.Verification.Status)
+	if result.Verification.Reason != "" {
+		fmt.Fprintf(content, "Verification reason: %s\n", result.Verification.Reason)
+	}
 	if result.Verification.Status == httpscheck.StatusUnverified {
 		content.WriteString("WARNING: certificate and hostname verification were disabled; this connection is unverified.\n")
 	}
-	content.WriteString("Certificate revocation: not checked\n")
+	if result.TLS.RevocationChecked {
+		content.WriteString("Certificate revocation: checked\n")
+	} else {
+		content.WriteString("Certificate revocation: not checked\n")
+	}
 	fmt.Fprintf(content, "HTTP: %s", result.HTTP.Status)
 	if result.HTTP.StatusCode != 0 {
 		fmt.Fprintf(content, " (%d)", result.HTTP.StatusCode)
@@ -341,29 +348,33 @@ func writeResult(content *strings.Builder, result httpscheck.Result) {
 func writeTLSCertificateDetails(content *strings.Builder, result httpscheck.TLSResult, indent string) {
 	detailIndent := indent + "  "
 	if len(result.PeerCertificates) == 0 {
-		fmt.Fprintf(content, "%sPeer certificates: unavailable\n", indent)
+		fmt.Fprintf(content, "%sPeer certificates: %s\n", indent, observedReportValue(result.PeerCertificatesObservation))
 	} else {
 		fmt.Fprintf(content, "%sPeer certificates: %d\n", indent, len(result.PeerCertificates))
 		for _, cert := range result.PeerCertificates {
-			fmt.Fprintf(content, "%sSubject: %s\n", detailIndent, cert.Subject)
-			fmt.Fprintf(content, "%sIssuer: %s\n", detailIndent, cert.Issuer)
-			fmt.Fprintf(content, "%sCertificate public key: %s; certificate signature: %s\n", detailIndent, cert.PublicKey, cert.Signature)
-			fmt.Fprintf(content, "%sValid: %s through %s\n", detailIndent, cert.NotBefore.Format(time.RFC3339), cert.NotAfter.Format(time.RFC3339))
-			if len(cert.DNSNames) > 0 {
-				fmt.Fprintf(content, "%sDNS names: %s\n", detailIndent, strings.Join(cert.DNSNames, ", "))
-			}
+			writeCertificateDetails(content, cert, detailIndent)
 		}
 	}
 	if len(result.VerifiedChains) == 0 {
-		fmt.Fprintf(content, "%sVerified chains: unavailable\n", indent)
+		fmt.Fprintf(content, "%sVerified chains: %s\n", indent, observedReportValue(result.VerifiedChainsObservation))
 		return
 	}
 	fmt.Fprintf(content, "%sVerified chains: %d\n", indent, len(result.VerifiedChains))
 	for chainIndex, chain := range result.VerifiedChains {
 		fmt.Fprintf(content, "%sChain %d:\n", detailIndent, chainIndex+1)
 		for _, cert := range chain {
-			fmt.Fprintf(content, "%s%s\n", indent+"    ", cert.Subject)
+			writeCertificateDetails(content, cert, indent+"    ")
 		}
+	}
+}
+
+func writeCertificateDetails(content *strings.Builder, cert httpscheck.CertificateInfo, indent string) {
+	fmt.Fprintf(content, "%sSubject: %s\n", indent, cert.Subject)
+	fmt.Fprintf(content, "%sIssuer: %s\n", indent, cert.Issuer)
+	fmt.Fprintf(content, "%sCertificate public key: %s; certificate issuer signature: %s\n", indent, availableOrUnavailable(cert.PublicKey), availableOrUnavailable(cert.Signature))
+	fmt.Fprintf(content, "%sValid: %s through %s\n", indent, cert.NotBefore.Format(time.RFC3339), cert.NotAfter.Format(time.RFC3339))
+	if len(cert.DNSNames) > 0 {
+		fmt.Fprintf(content, "%sDNS names: %s\n", indent, strings.Join(cert.DNSNames, ", "))
 	}
 }
 

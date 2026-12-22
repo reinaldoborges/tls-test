@@ -69,6 +69,39 @@ func TestHTTPSExportIncludesRequestedTLS13CipherSuites(t *testing.T) {
 	}
 }
 
+func TestHTTPSExportExplainsCertificateRolesAndVerification(t *testing.T) {
+	result := httpscheck.Result{
+		Verification: httpscheck.VerificationResult{Status: httpscheck.StatusFailed, Reason: "unknown authority"},
+		TLS: httpscheck.TLSResult{
+			PeerCertificates:          []httpscheck.CertificateInfo{{Subject: "CN=peer", PublicKey: "RSA (2048-bit modulus)", Signature: "ECDSA-SHA256"}},
+			VerifiedChainsObservation: httpscheck.ObservedValue{State: httpscheck.ObservationInapplicable, Reason: "certificate verification failed"},
+		},
+	}
+	output, err := report.HTTPS(httpscheck.Config{URL: "https://example.test"}, result, report.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, expected := range []string{"unknown authority", "issuer signature", "handshake signature", "revocation: not checked", "RSA (2048-bit modulus)", "ECDSA-SHA256"} {
+		if !strings.Contains(strings.ToLower(output), strings.ToLower(expected)) {
+			t.Errorf("export omitted %q: %s", expected, output)
+		}
+	}
+}
+
+func TestHTTPSExportRedactsVerificationReason(t *testing.T) {
+	result := httpscheck.Result{
+		Verification: httpscheck.VerificationResult{Status: httpscheck.StatusFailed, Reason: "rejected https://example.test/?token=secret and session=private"},
+		HTTP:         httpscheck.HTTPResult{Headers: http.Header{"Set-Cookie": {"session=private"}}},
+	}
+	output, err := report.HTTPS(httpscheck.Config{URL: "https://example.test/?token=secret"}, result, report.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(output, "token=secret") || strings.Contains(output, "session=private") {
+		t.Fatalf("verification reason leaked sensitive values: %s", output)
+	}
+}
+
 func TestHTTPSExportQualifiesTLSObservationsAndRetainsFailureStage(t *testing.T) {
 	result := httpscheck.Result{
 		Backend: httpscheck.BackendGo,

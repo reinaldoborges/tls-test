@@ -568,11 +568,14 @@ func discoverHandshake(ctx context.Context, address, hostname string, roots *x50
 			verifiedState = state
 			if skip {
 				observation.Verification.Status = StatusUnverified
+				observation.Verification.Reason = "certificate and hostname verification disabled"
 				return nil
 			}
 			if len(state.PeerCertificates) == 0 {
 				observation.Verification.Status = StatusFailed
-				return errors.New("server did not present a certificate")
+				err := errors.New("server did not present a certificate")
+				observation.Verification.Reason = err.Error()
+				return err
 			}
 			intermediates := x509.NewCertPool()
 			for _, cert := range state.PeerCertificates[1:] {
@@ -583,6 +586,7 @@ func discoverHandshake(ctx context.Context, address, hostname string, roots *x50
 			})
 			if err != nil {
 				observation.Verification.Status = StatusFailed
+				observation.Verification.Reason = err.Error()
 				return err
 			}
 			verifiedState.VerifiedChains = chains
@@ -603,6 +607,7 @@ func discoverHandshake(ctx context.Context, address, hostname string, roots *x50
 	}
 	if err != nil {
 		observation.Actual.Status = StatusFailed
+		populateCertificateObservations(&observation.Actual, observation.Verification)
 		observation.FailureStage = StageTLS
 		if observation.Verification.Status == StatusFailed {
 			observation.FailureStage = StageVerification
@@ -611,6 +616,7 @@ func discoverHandshake(ctx context.Context, address, hostname string, roots *x50
 		return observation, true
 	}
 	observation.Actual.Status = StatusSucceeded
+	populateCertificateObservations(&observation.Actual, observation.Verification)
 	if observation.CipherSuite != 0 && state.Version == tls.VersionTLS13 {
 		observation.Outcome = DiscoveryInconclusive
 		observation.Detail = "TLS 1.3 negotiated; the requested older cipher suite was not tested"

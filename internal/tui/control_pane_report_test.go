@@ -34,7 +34,8 @@ func TestControlPaneDiscoveryReportIncludesCompleteObservations(t *testing.T) {
 			Stopped:  "attempt limit reached; remaining combinations were not tested",
 			Observations: []httpscheck.DiscoveryObservation{{
 				Version: tls.VersionTLS13, CipherSuite: tls.TLS_AES_128_GCM_SHA256, Group: tls.X25519,
-				Outcome: httpscheck.DiscoveryAccepted,
+				Outcome:      httpscheck.DiscoveryAccepted,
+				Verification: httpscheck.VerificationResult{Status: httpscheck.StatusSucceeded, Reason: "fixture verification detail"},
 				Actual: httpscheck.TLSResult{
 					Status: httpscheck.StatusSucceeded, Version: "TLS 1.3",
 					VersionObservation: httpscheck.ObservedValue{State: httpscheck.ObservationNegotiated, Value: "TLS 1.3", Available: true},
@@ -57,7 +58,7 @@ func TestControlPaneDiscoveryReportIncludesCompleteObservations(t *testing.T) {
 					}},
 					VerifiedChains: [][]httpscheck.CertificateInfo{{
 						{Subject: "CN=discovery.example"},
-						{Subject: "CN=fixture CA"},
+						{Subject: "CN=fixture CA", PublicKey: "RSA (3072-bit modulus)", Signature: "SHA384-RSA"},
 					}},
 				},
 			}},
@@ -83,6 +84,7 @@ func TestControlPaneDiscoveryReportIncludesCompleteObservations(t *testing.T) {
 		"attempt limit reached", "accepted", "TLS_AES_128_GCM_SHA256",
 		"rsa_pss_rsae_sha256", "discovery.example", "fixture CA",
 		"X25519", "h2", "Session resumption: not resumed", "Backend: go", "rejection", "non-support",
+		"fixture verification detail", "issuer signature", "3072-bit", "SHA384-",
 	} {
 		if !strings.Contains(view, expected) {
 			t.Errorf("discovery report omitted %q: %s", expected, view)
