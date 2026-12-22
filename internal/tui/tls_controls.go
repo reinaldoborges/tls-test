@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"charm.land/bubbles/v2/textinput"
+	"github.com/reinaldoborges/tls-test/internal/discoveryversions"
 	"github.com/reinaldoborges/tls-test/internal/httpscheck"
 	"github.com/reinaldoborges/tls-test/internal/testconfig"
 )
@@ -45,6 +46,34 @@ func parseTLSInputs(inputs []textinput.Model) (httpscheck.TLSOptions, error) {
 	}
 	options.CipherSuites, _, err = testconfig.ParseCipherSuites(inputs[2].Value())
 	return options, err
+}
+
+func (m Model) tlsOptions() (httpscheck.TLSOptions, error) {
+	options, err := parseTLSInputs(m.tlsInputs)
+	if err != nil {
+		return options, err
+	}
+	if m.versionMode == "explicit" {
+		options.Versions, err = discoveryversions.Parse(m.versionSelections)
+		if err == nil && options.Versions == nil {
+			options.Versions = []uint16{}
+		}
+	}
+	return options, err
+}
+
+func requestedTLSVersions(options httpscheck.TLSOptions) string {
+	if options.Versions != nil {
+		names := make([]string, 0, len(options.Versions))
+		for _, version := range options.Versions {
+			names = append(names, tls.VersionName(version))
+		}
+		return strings.Join(names, ", ")
+	}
+	if options.MinVersion == 0 && options.MaxVersion == 0 {
+		return "default (TLS 1.2–1.3)"
+	}
+	return defaultValue(options.MinVersion) + "–" + defaultValue(options.MaxVersion)
 }
 
 func writeTLSControls(content *strings.Builder, inputs []textinput.Model, catalog bool, page int) {

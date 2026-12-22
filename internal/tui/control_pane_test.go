@@ -354,7 +354,7 @@ func TestControlPaneRequiresFocusedStartAndReportsResult(t *testing.T) {
 	}
 	view := model.View().Content
 	for _, expected := range []string{
-		"Configuration", "Execution", "Report", "Min TLS", "Trust:",
+		"Configuration", "Execution", "Report", "TLS versions", "Trust:",
 		"Tab/Shift+Tab", "Left/Right: text editing",
 	} {
 		if !strings.Contains(view, expected) {
@@ -422,7 +422,7 @@ func TestControlPaneRequiresFocusedStartAndReportsResult(t *testing.T) {
 func TestControlPaneExposesHTTPSConfigurationControls(t *testing.T) {
 	model := NewControlPaneModel(&controlPaneTestService{})
 	view := model.View().Content
-	for _, expected := range []string{"Min TLS", "Max TLS", "Cipher suites", "Allow legacy", "Allow insecure"} {
+	for _, expected := range []string{"TLS versions", "Cipher suites", "Allow legacy", "Allow insecure"} {
 		if !strings.Contains(view, expected) {
 			t.Errorf("configuration omitted %q: %s", expected, view)
 		}

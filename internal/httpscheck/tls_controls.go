@@ -24,6 +24,17 @@ type TLSOptions struct {
 	DisableHybrid bool
 }
 
+// ValidateVersions checks whether the selected versions can be offered.
+// Discovery can probe noncontiguous selections using separate handshakes.
+func (o TLSOptions) ValidateVersions(discovery bool) error {
+	if discovery {
+		_, _, _, err := o.versionBounds()
+		return err
+	}
+	_, _, _, err := o.versionRange()
+	return err
+}
+
 func (o TLSOptions) versionRange() (uint16, uint16, []string, error) {
 	min, max, warnings, err := o.versionBounds()
 	if err != nil {
@@ -71,6 +82,9 @@ func (o TLSOptions) versionBounds() (uint16, uint16, []string, error) {
 	if min < tls.VersionTLS12 {
 		if !o.AllowLegacy {
 			return 0, 0, nil, fmt.Errorf("TLS 1.0 and 1.1 require explicit legacy opt-in")
+		}
+		if fips140.Enabled() {
+			return 0, 0, nil, fmt.Errorf("TLS 1.0 and 1.1 are unavailable under local FIPS policy")
 		}
 		return min, max, []string{"Warning: TLS 1.0 and TLS 1.1 are obsolete and insecure."}, nil
 	}

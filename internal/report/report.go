@@ -53,11 +53,12 @@ func Discovery(config httpscheck.DiscoveryConfig, result httpscheck.DiscoveryRes
 	return document("Server capability discovery", discoverySummary(config, result), redact, options, []section{
 		{"Outcome and observations (not a complete inventory)", result, false},
 		{"Inputs", struct {
-			HTTPS       inputs
-			Versions    []uint16
-			MaxAttempts int
-			MaxDuration string
-		}{testInputs(config.Config), config.Versions, config.MaxAttempts, config.MaxDuration.String()}, false},
+			HTTPS           inputs
+			Versions        []uint16
+			DefaultVersions bool
+			MaxAttempts     int
+			MaxDuration     string
+		}{testInputs(config.Config), config.Versions, config.DefaultVersions, config.MaxAttempts, config.MaxDuration.String()}, false},
 	})
 }
 

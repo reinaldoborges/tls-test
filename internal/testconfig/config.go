@@ -73,13 +73,17 @@ type Config struct {
 // TLSSettings retains the exact editable values used by the TUI, including
 // blank/default selections, rather than substituting local defaults.
 type TLSSettings struct {
-	Minimum       string `json:"minimum"`
-	Maximum       string `json:"maximum"`
-	CipherSuites  string `json:"cipher_suites"`
-	AllowLegacy   string `json:"allow_legacy"`
-	AllowInsecure string `json:"allow_insecure"`
-	Groups        string `json:"groups"`
-	DisableHybrid string `json:"disable_hybrid"`
+	Minimum            string `json:"minimum"`
+	Maximum            string `json:"maximum"`
+	VersionMode        string `json:"version_mode,omitempty"`
+	Versions           string `json:"versions,omitempty"`
+	VersionInitialized bool   `json:"version_initialized,omitempty"`
+	VersionSnapshot    bool   `json:"version_snapshot,omitempty"`
+	CipherSuites       string `json:"cipher_suites"`
+	AllowLegacy        string `json:"allow_legacy"`
+	AllowInsecure      string `json:"allow_insecure"`
+	Groups             string `json:"groups"`
+	DisableHybrid      string `json:"disable_hybrid"`
 }
 
 // Marshal validates and encodes a configuration as indented JSON.
@@ -279,6 +283,9 @@ func (config Config) Validate() error {
 	if err := config.TLS.validate(); err != nil {
 		return err
 	}
+	if config.TLS.VersionMode != "" {
+		return nil
+	}
 	versions, err := parseDiscoveryVersions(config.DiscoveryVersions)
 	if err != nil {
 		return err
@@ -360,23 +367,18 @@ func validateCAPEM(data []byte) error {
 }
 
 func (settings TLSSettings) validate() error {
-	minimum, err := ParseTLSVersion(settings.Minimum)
+	versions, err := settings.ActiveVersions()
 	if err != nil {
 		return err
 	}
-	maximum, err := ParseTLSVersion(settings.Maximum)
-	if err != nil {
-		return err
-	}
-	min, max := minimum, maximum
-	if min == 0 {
-		min = tls.VersionTLS12
-	}
-	if max == 0 {
-		max = tls.VersionTLS13
-	}
-	if min > max {
-		return fmt.Errorf("invalid TLS version range")
+	min, max := versions[0], versions[0]
+	for _, version := range versions[1:] {
+		if version < min {
+			min = version
+		}
+		if version > max {
+			max = version
+		}
 	}
 	allowLegacy, err := ParseOptIn(settings.AllowLegacy)
 	if err != nil {
@@ -419,8 +421,10 @@ func (settings TLSSettings) validate() error {
 			if version == tls.VersionTLS13 {
 				return fmt.Errorf("individual TLS 1.3 cipher suite selection is unsupported: %s", selected.Name)
 			}
-			if version >= min && version <= max {
-				compatible = true
+			for _, active := range versions {
+				if version == active {
+					compatible = true
+				}
 			}
 		}
 		if !compatible {
@@ -461,6 +465,56 @@ func (settings TLSSettings) validate() error {
 		}
 	}
 	return nil
+}
+
+// ActiveVersions resolves editable settings to the application's active
+// version set. An empty VersionMode represents a legacy range configuration.
+func (settings TLSSettings) ActiveVersions() ([]uint16, error) {
+	switch settings.VersionMode {
+	case "default", "explicit":
+		if settings.Minimum != "" || settings.Maximum != "" {
+			return nil, fmt.Errorf("TLS version mode cannot be combined with a version range")
+		}
+		versions, err := discoveryversions.Parse(settings.Versions)
+		if err != nil {
+			return nil, fmt.Errorf("invalid TLS version selection: %w", err)
+		}
+		if settings.VersionMode == "default" {
+			return []uint16{tls.VersionTLS12, tls.VersionTLS13}, nil
+		}
+		if len(versions) == 0 {
+			return nil, fmt.Errorf("select at least one TLS version")
+		}
+		return versions, nil
+	case "":
+		if settings.Versions != "" || settings.VersionInitialized || settings.VersionSnapshot {
+			return nil, fmt.Errorf("TLS version selections require an explicit version mode")
+		}
+		minimum, err := ParseTLSVersion(settings.Minimum)
+		if err != nil {
+			return nil, err
+		}
+		maximum, err := ParseTLSVersion(settings.Maximum)
+		if err != nil {
+			return nil, err
+		}
+		if minimum == 0 {
+			minimum = tls.VersionTLS12
+		}
+		if maximum == 0 {
+			maximum = tls.VersionTLS13
+		}
+		if minimum > maximum {
+			return nil, fmt.Errorf("invalid TLS version range")
+		}
+		var versions []uint16
+		for version := minimum; version <= maximum; version++ {
+			versions = append(versions, version)
+		}
+		return versions, nil
+	default:
+		return nil, fmt.Errorf("unsupported TLS version mode %q", settings.VersionMode)
+	}
 }
 
 // ParseTLSVersion parses an optional TLS version selection such as "1.2".

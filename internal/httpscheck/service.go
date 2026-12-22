@@ -162,7 +162,7 @@ func (s *Service) Run(ctx context.Context, config Config) Result {
 		HTTP:         HTTPResult{Status: StatusNotAttempted},
 	}
 
-	if err := validateBackend(config.Backend); err != nil {
+	if err := ValidateBackend(config.Backend); err != nil {
 		result.TLS.HandshakeSignature.Reason = "no handshake attempted"
 		result.Failure = &Failure{Stage: StageInput, Message: err.Error()}
 		return result

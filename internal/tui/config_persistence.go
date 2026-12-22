@@ -110,7 +110,7 @@ func (m Model) updatePersistence(message tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 }
 
 func (m Model) configurationForSave() (testconfig.Config, error) {
-	options, err := parseTLSInputs(m.tlsInputs)
+	options, err := m.tlsOptions()
 	if err != nil {
 		return testconfig.Config{}, err
 	}
@@ -137,6 +137,10 @@ func (m *Model) applyInputSnapshot(snapshot inputSnapshot) {
 	m.trust = snapshot.trust
 	m.tlsInputs[0].SetValue(snapshot.settings.Minimum)
 	m.tlsInputs[1].SetValue(snapshot.settings.Maximum)
+	m.versionMode = snapshot.settings.VersionMode
+	m.versionSelections = snapshot.settings.Versions
+	m.versionInitialized = snapshot.settings.VersionInitialized
+	m.versionSnapshot = snapshot.settings.VersionSnapshot
 	m.tlsInputs[2].SetValue(snapshot.settings.CipherSuites)
 	m.tlsInputs[3].SetValue(snapshot.settings.AllowLegacy)
 	m.tlsInputs[4].SetValue(snapshot.settings.AllowInsecure)

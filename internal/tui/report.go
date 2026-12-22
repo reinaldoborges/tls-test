@@ -42,18 +42,24 @@ func snapshotFromTestConfig(config testconfig.Config) inputSnapshot {
 }
 
 func (m Model) inputSnapshot(options httpscheck.TLSOptions) inputSnapshot {
-	return inputSnapshot{
+	snapshot := inputSnapshot{
 		url: m.input.Value(), backend: httpscheck.SelectedBackend(m.backend), tls: options, trust: m.trust,
 		caPath: m.caInput.Value(), hasEmbeddedCA: m.hasEmbeddedCA,
 		embeddedCAPEM: append([]byte(nil), m.embeddedCAPEM...),
 		settings: testconfig.TLSSettings{
 			Minimum: m.tlsInputs[0].Value(), Maximum: m.tlsInputs[1].Value(),
+			VersionMode: m.versionMode, Versions: m.versionSelections, VersionInitialized: m.versionInitialized, VersionSnapshot: m.versionSnapshot,
 			CipherSuites: m.tlsInputs[2].Value(), AllowLegacy: m.tlsInputs[3].Value(),
 			AllowInsecure: m.tlsInputs[4].Value(), Groups: m.tlsInputs[5].Value(),
 			DisableHybrid: m.tlsInputs[6].Value(),
 		},
 		operation: m.configOperation, discoveryVersions: m.tlsInputs[7].Value(),
 	}
+	if snapshot.settings.VersionMode == "" && snapshot.settings.Minimum == "" &&
+		snapshot.settings.Maximum == "" && snapshot.discoveryVersions == "" {
+		snapshot.settings.VersionMode = "default"
+	}
+	return snapshot
 }
 
 func (s inputSnapshot) testConfig(caPEM []byte) testconfig.Config {
