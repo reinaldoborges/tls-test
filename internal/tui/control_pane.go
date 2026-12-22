@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync/atomic"
+	"time"
 
 	"charm.land/bubbles/v2/spinner"
 	tea "charm.land/bubbletea/v2"
@@ -134,6 +136,7 @@ type ControlPaneModel struct {
 	reportQuery          string
 	reportSearchMessage  string
 	selector             *capabilitySelector
+	discoveryProgress    *atomic.Pointer[httpscheck.DiscoveryProgress]
 }
 
 // NewControlPaneModel creates the control-pane interface used by the application.
@@ -190,6 +193,7 @@ func (m ControlPaneModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.discovery = &result
 		m.running = false
 		m.cancelDiscovery = nil
+		m.discoveryProgress = nil
 		m.status = controlPaneDiscoveryStatus(result)
 		return m, nil
 	case spinner.TickMsg:
@@ -577,9 +581,12 @@ func (m ControlPaneModel) groupChoiceUnavailable(name string) string {
 		AllowInsecure: m.tlsInputs[4].Value(),
 		CipherSuites:  m.tlsInputs[2].Value(),
 	}
+	if m.configOperation == testconfig.DiscoveryOperation {
+		settings.Minimum, settings.Maximum, settings.VersionMode = "", "", "default"
+	}
 	config := testconfig.Config{
 		FormatVersion: testconfig.CurrentFormatVersion,
-		Operation:     testconfig.HTTPSOperation,
+		Operation:     m.configOperation,
 		URL:           "https://example.test/",
 		TrustPolicy:   testconfig.TrustSystem,
 		TLS:           settings,
@@ -598,6 +605,9 @@ func (m ControlPaneModel) groupChoiceUnavailable(name string) string {
 	suites, _, err := testconfig.ParseCipherSuites(m.tlsInputs[2].Value())
 	if err != nil {
 		return err.Error()
+	}
+	if m.configOperation == testconfig.DiscoveryOperation {
+		suites = nil
 	}
 	if err := (httpscheck.TLSOptions{
 		MaxVersion: tls.VersionTLS13, Groups: groups,
@@ -639,16 +649,17 @@ func (m ControlPaneModel) groupCategoryStatus() string {
 	}
 	snapshot := m.Model.inputSnapshot(options)
 	config := testconfig.Config{
-		FormatVersion: testconfig.CurrentFormatVersion,
-		Operation:     testconfig.HTTPSOperation,
-		URL:           "https://example.test/",
-		TrustPolicy:   testconfig.TrustSystem,
-		TLS:           snapshot.settings,
+		FormatVersion:     testconfig.CurrentFormatVersion,
+		Operation:         snapshot.operation,
+		URL:               "https://example.test/",
+		TrustPolicy:       testconfig.TrustSystem,
+		TLS:               snapshot.settings,
+		DiscoveryVersions: snapshot.discoveryVersions,
 	}
 	if err := config.Validate(); err != nil {
 		return err.Error()
 	}
-	if err := snapshot.tls.ValidateKeyExchange(); err != nil {
+	if err := validateDiscoveryKeyExchange(snapshot.tls, snapshot.operation == testconfig.DiscoveryOperation); err != nil {
 		return err.Error()
 	}
 	return ""
@@ -755,6 +766,11 @@ func (m ControlPaneModel) startDiscovery() (tea.Model, tea.Cmd) {
 	m.validation = ""
 	ctx, cancel := context.WithCancel(context.Background())
 	m.cancelDiscovery = cancel
+	m.discoveryProgress = &atomic.Pointer[httpscheck.DiscoveryProgress]{}
+	progress := m.discoveryProgress
+	discovery.Progress = func(update httpscheck.DiscoveryProgress) {
+		progress.Store(&update)
+	}
 	if m.runUnverified {
 		m.trust = trustSystem
 	}
@@ -788,13 +804,22 @@ func validateControlPaneRunConfig(snapshot inputSnapshot) error {
 	if err := snapshot.tls.ValidateVersions(discovery); err != nil {
 		return err
 	}
-	if err := snapshot.tls.ValidateKeyExchange(); err != nil {
+	if err := validateDiscoveryKeyExchange(snapshot.tls, discovery); err != nil {
 		return err
 	}
 	if err := snapshot.tls.ValidateSignatureSchemes(discovery); err != nil {
 		return err
 	}
 	return nil
+}
+
+func validateDiscoveryKeyExchange(options httpscheck.TLSOptions, discovery bool) error {
+	if discovery {
+		options.Versions = nil
+		options.MinVersion, options.MaxVersion = tls.VersionTLS12, tls.VersionTLS13
+		options.CipherSuites = nil
+	}
+	return options.ValidateKeyExchange()
 }
 
 // View renders the boxed navigation rail and the selected control-pane area.
@@ -1163,6 +1188,12 @@ func (m ControlPaneModel) executionContent() string {
 	if m.running {
 		if m.cancelDiscovery != nil {
 			out.WriteString("Running bounded server capability discovery… Ctrl+X cancels.\n")
+			if m.discoveryProgress != nil {
+				if progress := m.discoveryProgress.Load(); progress != nil {
+					fmt.Fprintf(&out, "%d/%d combinations processed; %d handshakes; elapsed %s.\n",
+						progress.Completed, progress.Planned, progress.Attempted, progress.Elapsed.Round(time.Millisecond))
+				}
+			}
 		} else {
 			out.WriteString("Running one bounded HTTPS GET…\n")
 		}

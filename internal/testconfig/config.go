@@ -478,7 +478,7 @@ func (settings TLSSettings) validate(backend httpscheck.Backend, operation Opera
 				}
 			}
 		}
-		if !compatible {
+		if !compatible && operation != DiscoveryOperation {
 			return fmt.Errorf("cipher suite %s is incompatible with the selected TLS range", selected.Name)
 		}
 		if selected.Insecure && !allowLegacy {
@@ -558,11 +558,11 @@ func (settings TLSSettings) validate(backend httpscheck.Backend, operation Opera
 		if disableHybrid && isHybridGroup(group) {
 			return fmt.Errorf("hybrid group %s conflicts with disabling hybrid exchange", group)
 		}
-		if max < tls.VersionTLS13 && !isClassicalGroup(group) {
+		if operation != DiscoveryOperation && max < tls.VersionTLS13 && !isClassicalGroup(group) {
 			return fmt.Errorf("group %s requires TLS 1.3", group)
 		}
 		for _, id := range suites {
-			if legacySuitesActive && strings.HasPrefix(tls.CipherSuiteName(id), "TLS_RSA_WITH_") {
+			if operation != DiscoveryOperation && legacySuitesActive && strings.HasPrefix(tls.CipherSuiteName(id), "TLS_RSA_WITH_") {
 				return fmt.Errorf("RSA key exchange suite %s conflicts with group restrictions", tls.CipherSuiteName(id))
 			}
 		}

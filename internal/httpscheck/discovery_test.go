@@ -58,6 +58,7 @@ func TestDiscoveryReportsSelectedCombinationsAndLimits(t *testing.T) {
 		CipherSuites:     []uint16{tls.TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256},
 		CurvePreferences: []tls.CurveID{tls.CurveP256},
 	}
+
 	server.StartTLS()
 	defer server.Close()
 	config := httpscheck.DiscoveryConfig{
@@ -83,6 +84,64 @@ func TestDiscoveryReportsSelectedCombinationsAndLimits(t *testing.T) {
 	result = httpscheck.NewService().Discover(context.Background(), config)
 	if len(result.Observations) != 2 || result.Observations[1].Outcome == httpscheck.DiscoveryAccepted {
 		t.Fatalf("unmatched group was accepted: %+v", result)
+	}
+}
+
+func TestDiscoverySummaryCountsUnattemptedCombinations(t *testing.T) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	defer server.Close()
+	result := httpscheck.NewService().Discover(context.Background(), httpscheck.DiscoveryConfig{
+		Config: httpscheck.Config{URL: server.URL, SkipVerification: true, TLS: httpscheck.TLSOptions{
+			Groups: []tls.CurveID{tls.CurveP256, tls.CurveP384},
+		}},
+		Versions: []uint16{tls.VersionTLS12}, MaxAttempts: 1,
+	})
+	if result.Attempted != 1 || result.Unattempted != 1 || result.Elapsed <= 0 ||
+		len(result.UnattemptedCombinations) != 1 ||
+		result.UnattemptedCombinations[0].Group != tls.CurveP384 ||
+		result.UnattemptedCombinations[0].Outcome != httpscheck.DiscoveryUnattempted ||
+		result.Stopped == "" {
+		t.Fatalf("inaccurate discovery summary: %+v", result)
+	}
+}
+
+func TestDiscoveryEnforcesMaximumNetworkHandshakes(t *testing.T) {
+	var handshakes atomic.Int32
+	server := httptest.NewUnstartedServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		t.Error("discovery sent an HTTP request")
+	}))
+	server.TLS = &tls.Config{GetConfigForClient: func(*tls.ClientHelloInfo) (*tls.Config, error) {
+		handshakes.Add(1)
+		return nil, nil
+	}}
+	server.StartTLS()
+	defer server.Close()
+	versions := make([]uint16, 33)
+	for i := range versions {
+		versions[i] = tls.VersionTLS12
+	}
+	result := httpscheck.NewService().Discover(context.Background(), httpscheck.DiscoveryConfig{
+		Config: httpscheck.Config{URL: server.URL, SkipVerification: true}, Versions: versions,
+	})
+	if handshakes.Load() != 32 || result.Attempted != 32 || result.Unattempted != 1 || result.Stopped == "" {
+		t.Fatalf("handshake bound was not enforced: %d, %+v", handshakes.Load(), result)
+	}
+}
+
+func TestDiscoveryReportsProgress(t *testing.T) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	defer server.Close()
+	var progress []httpscheck.DiscoveryProgress
+	result := httpscheck.NewService().Discover(context.Background(), httpscheck.DiscoveryConfig{
+		Config: httpscheck.Config{URL: server.URL, SkipVerification: true, TLS: httpscheck.TLSOptions{
+			Groups: []tls.CurveID{tls.CurveP256, tls.CurveP384},
+		}},
+		Versions: []uint16{tls.VersionTLS12},
+		Progress: func(p httpscheck.DiscoveryProgress) { progress = append(progress, p) },
+	})
+	if len(progress) != 2 || progress[0].Completed != 1 || progress[0].Planned != 2 ||
+		progress[1].Attempted != 2 || progress[1].Completed != 2 || result.Attempted != 2 {
+		t.Fatalf("unexpected progress: %+v; result: %+v", progress, result)
 	}
 }
 
@@ -135,7 +194,7 @@ func TestDiscoveryTrustAndLocalLimits(t *testing.T) {
 	result = httpscheck.NewService().Discover(context.Background(), config)
 	if len(result.Observations) != 2 ||
 		result.Observations[0].Outcome != httpscheck.DiscoveryAccepted ||
-		result.Observations[1].Outcome != httpscheck.DiscoveryLocalLimit ||
+		result.Observations[1].Outcome != httpscheck.DiscoveryInapplicable ||
 		!strings.Contains(result.Observations[1].Detail, "not applicable") {
 		t.Fatalf("inapplicable older suite was not reported separately from the TLS 1.3 default offer: %+v", result)
 	}
@@ -143,6 +202,24 @@ func TestDiscoveryTrustAndLocalLimits(t *testing.T) {
 	result = httpscheck.NewService().Discover(context.Background(), config)
 	if result.Stopped == "" || len(result.Observations) != 0 {
 		t.Fatalf("invalid time limit was accepted: %+v", result)
+	}
+}
+
+func TestDiscoveryRetainsUntrustedPeerCertificate(t *testing.T) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	defer server.Close()
+	result := httpscheck.NewService().Discover(context.Background(), httpscheck.DiscoveryConfig{
+		Config: httpscheck.Config{URL: server.URL}, Versions: []uint16{tls.VersionTLS12},
+	})
+	if len(result.Observations) != 1 {
+		t.Fatalf("missing observation: %+v", result)
+	}
+	observation := result.Observations[0]
+	if observation.Outcome != httpscheck.DiscoveryInconclusive ||
+		len(observation.Actual.PeerCertificates) == 0 ||
+		observation.Verification.Status != httpscheck.StatusFailed ||
+		observation.FailureStage != httpscheck.StageVerification {
+		t.Fatalf("verification failure lost the presented certificate or status: %+v", observation)
 	}
 }
 
@@ -166,6 +243,28 @@ func TestDiscoveryReportsExplicitTLS13SuiteAsLocalLimitOnGo(t *testing.T) {
 	}
 }
 
+func TestDiscoveryLocalLimitDoesNotConsumeHandshakeBudget(t *testing.T) {
+	var handshakes atomic.Int32
+	server := httptest.NewUnstartedServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		t.Error("discovery sent an HTTP request")
+	}))
+	server.TLS = &tls.Config{GetConfigForClient: func(*tls.ClientHelloInfo) (*tls.Config, error) {
+		handshakes.Add(1)
+		return nil, nil
+	}}
+	server.StartTLS()
+	defer server.Close()
+	result := httpscheck.NewService().Discover(context.Background(), httpscheck.DiscoveryConfig{
+		Config: httpscheck.Config{URL: server.URL, SkipVerification: true, TLS: httpscheck.TLSOptions{
+			TLS13CipherSuites: []uint16{tls.TLS_AES_128_GCM_SHA256, tls.TLS_AES_256_GCM_SHA384},
+		}},
+		Versions: []uint16{tls.VersionTLS13, tls.VersionTLS12}, MaxAttempts: 1,
+	})
+	if handshakes.Load() != 1 {
+		t.Fatalf("local limits consumed the handshake budget: handshakes=%d result=%+v", handshakes.Load(), result)
+	}
+}
+
 func TestDiscoveryContinuesWithApplicableVersionsAroundTLS13LocalLimit(t *testing.T) {
 	server := httptest.NewTLSServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
 	defer server.Close()
@@ -180,7 +279,7 @@ func TestDiscoveryContinuesWithApplicableVersionsAroundTLS13LocalLimit(t *testin
 	})
 	if len(result.Observations) != 3 ||
 		result.Observations[0].Outcome != httpscheck.DiscoveryAccepted ||
-		result.Observations[1].Outcome != httpscheck.DiscoveryLocalLimit ||
+		result.Observations[1].Outcome != httpscheck.DiscoveryInapplicable ||
 		result.Observations[1].Version != tls.VersionTLS12 ||
 		result.Observations[1].TLS13CipherSuite != 0x1301 ||
 		result.Observations[2].Outcome != httpscheck.DiscoveryLocalLimit ||
@@ -197,6 +296,40 @@ func TestDiscoveryPreservesURLValidationContext(t *testing.T) {
 	})
 	if result.Stopped != "URL port must be between 1 and 65535" {
 		t.Fatalf("discovery stopped with %q, want URL validation diagnostic", result.Stopped)
+	}
+}
+
+func TestDiscoveryHandshakeTimesOutBeforeOverallLimit(t *testing.T) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		conn, err := listener.Accept()
+		if err == nil {
+			defer conn.Close()
+			var b [1024]byte
+			for {
+				if _, err := conn.Read(b[:]); err != nil {
+					return
+				}
+			}
+		}
+	}()
+	start := time.Now()
+	result := httpscheck.NewService().Discover(context.Background(), httpscheck.DiscoveryConfig{
+		Config:   httpscheck.Config{URL: "https://" + listener.Addr().String(), SkipVerification: true},
+		Versions: []uint16{tls.VersionTLS12}, MaxDuration: 10 * time.Second,
+	})
+	listener.Close()
+	<-done
+	elapsed := time.Since(start)
+	if elapsed < 4*time.Second || elapsed > 9*time.Second || result.Stopped != "" ||
+		len(result.Observations) != 1 || result.Observations[0].Outcome != httpscheck.DiscoveryInconclusive {
+		t.Fatalf("per-handshake timeout not enforced after %s: %+v", elapsed, result)
 	}
 }
 

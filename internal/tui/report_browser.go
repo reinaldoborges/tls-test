@@ -26,6 +26,7 @@ func (m ControlPaneModel) reportSections() []reportSection {
 			var body strings.Builder
 			single := result
 			single.Warnings, single.Stopped = nil, ""
+			single.UnattemptedCombinations = nil
 			single.Observations = []httpscheck.DiscoveryObservation{observation}
 			writeDiscovery(&body, single)
 			detail := body.String()

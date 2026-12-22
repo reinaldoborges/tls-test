@@ -79,25 +79,47 @@ func TestActiveSignatureSelectionRejectsEmptyUnknownAndDuplicateIDs(t *testing.T
 	}
 }
 
-func TestSignatureSchemeDiscoveryStopsAsLocalLimitation(t *testing.T) {
+func TestSignatureSchemeDiscoveryReportsEachLocalLimitation(t *testing.T) {
 	connections := 0
 	server := httptest.NewUnstartedServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
 	server.Config.ConnState = func(_ net.Conn, state http.ConnState) {
 		if state == http.StateNew {
 			connections++
 		}
+
 	}
 	server.StartTLS()
 	defer server.Close()
 
 	result := NewService().Discover(context.Background(), DiscoveryConfig{
-		Config:   Config{URL: server.URL, TLS: TLSOptions{SignatureSchemes: []uint16{0x0807}}},
+		Config:   Config{URL: server.URL, TLS: TLSOptions{SignatureSchemes: []uint16{0x0807, 0x0804}}},
 		Versions: []uint16{tls.VersionTLS13},
 	})
-	if !strings.Contains(result.Stopped, "local limitation") || !strings.Contains(result.Stopped, "Go") {
-		t.Fatalf("explicit signature discovery should stop as a local limitation: %+v", result)
-	}
-	if len(result.Observations) != 0 || connections != 0 {
+	if result.Stopped != "" || len(result.Observations) != 2 || connections != 0 {
 		t.Fatalf("unsupported selection attempted network work: %+v; connections=%d", result, connections)
+	}
+	for i, scheme := range []uint16{0x0807, 0x0804} {
+		observation := result.Observations[i]
+		if observation.SignatureScheme != scheme || observation.Outcome != DiscoveryLocalLimit ||
+			!strings.Contains(observation.Detail, "Go") {
+			t.Fatalf("signature selection was not retained: %+v", observation)
+		}
+	}
+}
+
+func TestDiscoveryReportsInactiveSignatureSelections(t *testing.T) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	defer server.Close()
+	result := NewService().Discover(context.Background(), DiscoveryConfig{
+		Config: Config{URL: server.URL, SkipVerification: true, TLS: TLSOptions{
+			MinVersion: tls.VersionTLS11, MaxVersion: tls.VersionTLS11, AllowLegacy: true,
+			SignatureSchemes: []uint16{0x0807, 0x0804},
+		}},
+		Versions: []uint16{tls.VersionTLS11},
+	})
+	if len(result.Observations) != 3 || result.Attempted != 1 ||
+		result.Observations[1].Outcome != DiscoveryInapplicable || result.Observations[1].SignatureScheme != 0x0807 ||
+		result.Observations[2].Outcome != DiscoveryInapplicable || result.Observations[2].SignatureScheme != 0x0804 {
+		t.Fatalf("inactive signature selections were not reported: %+v", result)
 	}
 }

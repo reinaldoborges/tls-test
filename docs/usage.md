@@ -161,19 +161,22 @@ restrictions, instead of enumerating it. Discovery connects directly to the URL
 host and port using fresh TLS handshakes, without session reuse or HTTP
 requests.
 
-Discovery stops after at most 32 combinations, 30 seconds total, or 5 seconds
-per handshake. Cancellation retains completed observations. Each observation
+Discovery stops after at most 32 network handshakes, 30 seconds total, or 5 seconds
+per handshake. Local limitations and inapplicable combinations do not consume
+the handshake budget. The execution screen shows progress, and cancellation
+retains completed observations and identifies unattempted combinations. Each observation
 shows requested and actual parameters; accepted means every explicitly
 requested parameter matched. A rejected combination does not establish
 server-wide non-support. Timeouts, trust failures and ambiguous errors are
 inconclusive. TLS 1.0–1.2 and TLS 1.3 suite selections are independent.
 Applicable combinations are attempted; selections paired with an inapplicable
-version are retained as local-limit observations without a network attempt.
+version are retained as inapplicable observations without a network attempt.
 Go cannot enforce explicit TLS 1.3 suite selections, so those attempts are
 recorded as local limitations while other applicable combinations continue.
-Explicit signature-scheme discovery is also blocked locally until a selected
-backend can enforce the exact offer; no combination is misreported as a server
-rejection. Results are partial observations, not a
+Explicit signature-scheme selection is blocked at Start for Go because it cannot
+enforce that offer; the discovery service records individual selections as
+local limitations instead of server rejection. OpenSSL remains unavailable and
+is never substituted with Go. Results are partial observations, not a
 complete inventory. Verification opt-out applies to one discovery run and
 is prominently marked unverified.
 

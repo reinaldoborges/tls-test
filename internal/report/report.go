@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/reinaldoborges/tls-test/internal/httpscheck"
 )
@@ -141,6 +142,20 @@ func discoverySummary(config httpscheck.DiscoveryConfig, result httpscheck.Disco
 		summary.WriteString("Server capability discovery stopped.")
 	}
 	fmt.Fprintf(&summary, "\nBackend: %s\nCompleted observations: %d", httpscheck.SelectedBackend(config.Config.Backend), len(result.Observations))
+	fmt.Fprintf(&summary, "\n%d handshakes; elapsed %s", result.Attempted, result.Elapsed.Round(time.Millisecond))
+	if result.PlannedKnown {
+		fmt.Fprintf(&summary, "; %d planned combinations; %d unattempted", result.Planned, result.Unattempted)
+	} else {
+		summary.WriteString("; planned and unattempted combinations unknown")
+	}
+	for _, outcome := range []httpscheck.DiscoveryOutcome{
+		httpscheck.DiscoveryAccepted, httpscheck.DiscoveryMismatch, httpscheck.DiscoveryRejected,
+		httpscheck.DiscoveryInconclusive, httpscheck.DiscoveryLocalLimit, httpscheck.DiscoveryInapplicable,
+	} {
+		if count := result.OutcomeCounts[outcome]; count > 0 {
+			fmt.Fprintf(&summary, "\n%s: %d", outcome, count)
+		}
+	}
 	if result.Stopped != "" {
 		fmt.Fprintf(&summary, "\nStop reason: %s", result.Stopped)
 		if len(result.Observations) > 0 {

@@ -5,6 +5,7 @@ import (
 	"crypto/tls"
 	"fmt"
 	"strings"
+	"time"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/reinaldoborges/tls-test/internal/discoveryversions"
@@ -135,12 +136,13 @@ func (m Model) discoveryCombinationCount() (int, bool) {
 	if explicitGroups {
 		groupCount = len(groups)
 	}
-	signatureCount := 1
+	signatureCount, inactiveSignatureCount := 1, 0
 	if m.signatureMode == "explicit" {
 		schemes, _, err := httpscheck.ParseSignatureSchemes(m.signatureSelections)
 		if err != nil || len(schemes) == 0 {
 			return 0, false
 		}
+		inactiveSignatureCount = len(schemes)
 		activeVersions, err := (testconfig.TLSSettings{
 			Minimum: m.tlsInputs[0].Value(), Maximum: m.tlsInputs[1].Value(),
 			VersionMode: m.versionMode, Versions: m.versionSelections,
@@ -163,18 +165,25 @@ func (m Model) discoveryCombinationCount() (int, bool) {
 	}
 	combinations := 0
 	for _, version := range versions {
+		versionSignatureCount := signatureCount
+		if version != 0 && version < tls.VersionTLS12 {
+			versionSignatureCount = 1
+		}
 		switch version {
 		case 0:
-			combinations += legacySuiteCount * tls13SuiteCount * groupCount * signatureCount
+			combinations += legacySuiteCount * tls13SuiteCount * groupCount * versionSignatureCount
 		case tls.VersionTLS13:
-			combinations += tls13SuiteCount * groupCount * signatureCount
+			combinations += tls13SuiteCount * groupCount * versionSignatureCount
 			if explicitLegacySuites {
-				combinations += legacySuiteCount * groupCount * signatureCount
+				combinations += legacySuiteCount * groupCount * versionSignatureCount
 			}
 		default:
-			combinations += legacySuiteCount * groupCount * signatureCount
+			combinations += legacySuiteCount * groupCount * versionSignatureCount
 			if m.tls13CipherSuiteMode == "explicit" {
-				combinations += tls13SuiteCount * groupCount * signatureCount
+				combinations += tls13SuiteCount * groupCount * versionSignatureCount
+			}
+			if version < tls.VersionTLS12 {
+				combinations += legacySuiteCount * groupCount * inactiveSignatureCount
 			}
 		}
 	}
@@ -183,6 +192,21 @@ func (m Model) discoveryCombinationCount() (int, bool) {
 
 func writeDiscovery(content *strings.Builder, result httpscheck.DiscoveryResult) {
 	fmt.Fprintf(content, "\nDiscovery: max %d attempts, %s total, %s per attempt.\n", result.MaxAttempts, result.MaxDuration, httpscheck.DiscoveryAttemptTimeout)
+	if result.PlannedKnown {
+		fmt.Fprintf(content, "Processed %d/%d combinations; %d handshakes; %d unattempted; elapsed %s.\n",
+			max(0, result.Planned-result.Unattempted), result.Planned, result.Attempted, result.Unattempted, result.Elapsed.Round(time.Millisecond))
+	} else {
+		fmt.Fprintf(content, "%d handshakes; planned and unattempted combinations unknown; elapsed %s.\n",
+			result.Attempted, result.Elapsed.Round(time.Millisecond))
+	}
+	for _, outcome := range []httpscheck.DiscoveryOutcome{
+		httpscheck.DiscoveryAccepted, httpscheck.DiscoveryMismatch, httpscheck.DiscoveryRejected,
+		httpscheck.DiscoveryInconclusive, httpscheck.DiscoveryLocalLimit, httpscheck.DiscoveryInapplicable,
+	} {
+		if count := result.OutcomeCounts[outcome]; count > 0 {
+			fmt.Fprintf(content, "%s: %d\n", outcome, count)
+		}
+	}
 	content.WriteString("Only selected combinations are tested. Go cannot enforce explicit TLS 1.3 cipher suites; those combinations are reported as local limitations. A rejection is not server-wide non-support.\n")
 	for _, warning := range result.Warnings {
 		fmt.Fprintln(content, warning)
@@ -219,17 +243,61 @@ func writeDiscovery(content *strings.Builder, result httpscheck.DiscoveryResult)
 		fmt.Fprintf(content, "Requested TLS 1.0–1.2 cipher suite: %s\n", legacySuite)
 		fmt.Fprintf(content, "Requested TLS 1.3 cipher suite: %s\n", tls13Suite)
 		fmt.Fprintf(content, "Requested key exchange group: %s\n", group)
+		signature := "default"
+		if observation.SignatureScheme != 0 {
+			signature = fmt.Sprintf("%#04x", observation.SignatureScheme)
+			for _, scheme := range httpscheck.SignatureSchemeCatalog() {
+				if scheme.ID == observation.SignatureScheme {
+					signature = scheme.Name
+					break
+				}
+			}
+		}
+		fmt.Fprintf(content, "Requested TLS signature scheme: %s\n", signature)
 		fmt.Fprintf(content, "Actual TLS version: %s\n", availableOrUnavailable(observation.Actual.Version))
 		fmt.Fprintf(content, "Actual cipher suite: %s\n", availableOrUnavailable(observation.Actual.CipherSuite))
 		fmt.Fprintf(content, "Actual negotiated group: %s\n", actualGroup)
+		fmt.Fprintf(content, "Verification: %s\n", reportValue(string(observation.Verification.Status)))
+		if observation.FailureStage != "" {
+			fmt.Fprintf(content, "Failure stage: %s\n", observation.FailureStage)
+		}
 		if observation.Detail != "" {
 			fmt.Fprintf(content, "  %s\n", observation.Detail)
 		}
 		writeDiscoveryTLSDetails(content, observation.Actual)
 	}
+	for _, pending := range result.UnattemptedCombinations {
+		group, signature := "default", "default"
+		if pending.Group != 0 {
+			group = pending.Group.String()
+		}
+		if pending.SignatureScheme != 0 {
+			signature = fmt.Sprintf("%#04x", pending.SignatureScheme)
+		}
+		fmt.Fprintf(content, "Unattempted: version=%s, legacy suite=%s, TLS 1.3 suite=%s, group=%s, signature=%s\n",
+			discoveryVersion(pending.Version), discoverySuite(pending.CipherSuite),
+			discoverySuite(pending.TLS13CipherSuite), group, signature)
+	}
+	if result.UnattemptedTruncated {
+		content.WriteString("Additional unattempted combinations omitted from this list.\n")
+	}
 	if result.Stopped != "" {
 		fmt.Fprintf(content, "Stopped: %s\n", result.Stopped)
 	}
+}
+
+func discoveryVersion(version uint16) string {
+	if version == 0 {
+		return "default"
+	}
+	return tls.VersionName(version)
+}
+
+func discoverySuite(suite uint16) string {
+	if suite == 0 {
+		return "default"
+	}
+	return tls.CipherSuiteName(suite)
 }
 
 func writeDiscoveryTLSDetails(content *strings.Builder, result httpscheck.TLSResult) {
