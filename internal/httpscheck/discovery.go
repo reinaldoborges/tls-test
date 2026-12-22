@@ -236,6 +236,9 @@ func (s *Service) Discover(ctx context.Context, config DiscoveryConfig) (result 
 	defer func() {
 		if len(result.Observations) < len(planned) {
 			result.UnattemptedCombinations = append([]DiscoveryObservation(nil), planned[len(result.Observations):]...)
+			for i := range result.UnattemptedCombinations {
+				result.UnattemptedCombinations[i].Actual = initialTLSResult(result.Backend)
+			}
 		}
 		result.UnattemptedTruncated = result.Planned-len(result.Observations) > len(result.UnattemptedCombinations)
 	}()
@@ -272,6 +275,7 @@ func (s *Service) Discover(ctx context.Context, config DiscoveryConfig) (result 
 						observation := DiscoveryObservation{
 							Version: version, CipherSuite: legacySuite,
 							TLS13CipherSuite: tls13Suite, Group: group, SignatureScheme: signature,
+							Actual: initialTLSResult(result.Backend),
 						}
 						if detail := inapplicableCombination(observation); detail != "" {
 							observation.Outcome, observation.Detail = DiscoveryInapplicable, detail
@@ -537,6 +541,7 @@ func recordLocalLimit(ctx context.Context, result *DiscoveryResult, observation 
 		return false
 	}
 	observation.Outcome, observation.Detail = DiscoveryInapplicable, detail
+	observation.Actual = initialTLSResult(result.Backend)
 	result.Observations = append(result.Observations, observation)
 	return true
 }

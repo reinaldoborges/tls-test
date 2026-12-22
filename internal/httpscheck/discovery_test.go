@@ -73,6 +73,10 @@ func TestDiscoveryRetainsPartialTLSObservationsOnVerificationFailure(t *testing.
 	if observation.Actual.Resumption.State != httpscheck.ObservationUnobserved {
 		t.Fatalf("failed handshake incorrectly reported resumption: %+v", observation.Actual.Resumption)
 	}
+	if observation.Actual.CipherAlgorithm.State != httpscheck.ObservationObserved ||
+		observation.Actual.SuiteHash.State != httpscheck.ObservationObserved {
+		t.Fatalf("verification failure lost unconfirmed cipher details: %+v", observation.Actual)
+	}
 	if observation.Verification.Status != httpscheck.StatusFailed || observation.Verification.Reason == "" ||
 		len(observation.Actual.PeerCertificates) == 0 || len(observation.Actual.VerifiedChains) != 0 {
 		t.Fatalf("verification failure lost reason or peer: %+v", observation)
@@ -112,6 +116,7 @@ func TestDiscoveryReportsVerifiedAndUnverifiedCertificates(t *testing.T) {
 }
 
 func TestDiscoveryReportsSelectedCombinationsAndLimits(t *testing.T) {
+	peer := make(chan tls.ConnectionState, 4)
 	server := httptest.NewUnstartedServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
 		t.Error("discovery sent an HTTP request")
 	}))
@@ -119,6 +124,10 @@ func TestDiscoveryReportsSelectedCombinationsAndLimits(t *testing.T) {
 		MinVersion: tls.VersionTLS12, MaxVersion: tls.VersionTLS12,
 		CipherSuites:     []uint16{tls.TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256},
 		CurvePreferences: []tls.CurveID{tls.CurveP256},
+		VerifyConnection: func(state tls.ConnectionState) error {
+			peer <- state
+			return nil
+		},
 	}
 
 	server.StartTLS()
@@ -142,6 +151,13 @@ func TestDiscoveryReportsSelectedCombinationsAndLimits(t *testing.T) {
 		got.Actual.NegotiatedGroup.Value != tls.CurveP256.String() {
 		t.Fatalf("unexpected negotiated result: %+v", got)
 	}
+	state := <-peer
+	if state.CipherSuite != tls.TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256 || state.CurveID != tls.CurveP256 ||
+		got.Actual.CipherAlgorithm.Value != "AES" || got.Actual.CipherKeyLength.Value != "128 bits" ||
+		got.Actual.CipherMode.Value != "GCM (AEAD)" || got.Actual.SuiteHash.Value != "SHA-256 (TLS 1.2 PRF)" ||
+		got.Actual.GroupDetails.Value != "P-256 (256-bit curve)" {
+		t.Fatalf("peer state %+v and discovery details %+v differ", state, got.Actual)
+	}
 	config.MaxAttempts = 2
 	result = httpscheck.NewService().Discover(context.Background(), config)
 	if len(result.Observations) != 2 || result.Observations[1].Outcome == httpscheck.DiscoveryAccepted {
@@ -164,6 +180,10 @@ func TestDiscoverySummaryCountsUnattemptedCombinations(t *testing.T) {
 		result.UnattemptedCombinations[0].Outcome != httpscheck.DiscoveryUnattempted ||
 		result.Stopped == "" {
 		t.Fatalf("inaccurate discovery summary: %+v", result)
+	}
+	if actual := result.UnattemptedCombinations[0].Actual; actual.CipherAlgorithm.State != httpscheck.ObservationUnobserved ||
+		actual.GroupDetails.State != httpscheck.ObservationUnobserved {
+		t.Fatalf("unattempted combination must not imply observations: %+v", actual)
 	}
 }
 
@@ -259,6 +279,10 @@ func TestDiscoveryTrustAndLocalLimits(t *testing.T) {
 		result.Observations[1].Outcome != httpscheck.DiscoveryInapplicable ||
 		!strings.Contains(result.Observations[1].Detail, "not applicable") {
 		t.Fatalf("inapplicable older suite was not reported separately from the TLS 1.3 default offer: %+v", result)
+	}
+	if result.Observations[1].Actual.CipherAlgorithm.State != httpscheck.ObservationUnobserved ||
+		result.Observations[1].Actual.GroupDetails.State != httpscheck.ObservationUnobserved {
+		t.Fatalf("inactive suite must not imply observations: %+v", result.Observations[1])
 	}
 	config.MaxDuration = 31 * time.Second
 	result = httpscheck.NewService().Discover(context.Background(), config)

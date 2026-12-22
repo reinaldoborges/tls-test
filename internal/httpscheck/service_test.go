@@ -125,6 +125,10 @@ func TestRunRetainsObservedTLSParametersWhenHTTPResponseReadFails(t *testing.T) 
 	if result.TLS.NegotiatedGroup.Value != peer.CurveID.String() {
 		t.Errorf("reported group = %q; peer observed %q", result.TLS.NegotiatedGroup.Value, peer.CurveID)
 	}
+	if result.TLS.CipherAlgorithm.State != ObservationNegotiated || result.TLS.SuiteHash.State != ObservationNegotiated ||
+		result.TLS.GroupDetails.State != ObservationNegotiated {
+		t.Errorf("HTTP failure lost negotiated cipher or group details: %+v", result.TLS)
+	}
 	if result.TLS.ALPNObservation.Value != peer.NegotiatedProtocol {
 		t.Errorf("reported ALPN = %q; peer observed %q", result.TLS.ALPNObservation.Value, peer.NegotiatedProtocol)
 	}
@@ -137,10 +141,112 @@ func TestRunRetainsObservedTLSParametersWhenHTTPResponseReadFails(t *testing.T) 
 	}
 }
 
+func TestRunReportsCipherAndGroupDetailsFromPeerSelection(t *testing.T) {
+	peer := make(chan tls.ConnectionState, 1)
+	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		peer <- *r.TLS
+	}))
+	server.TLS = &tls.Config{
+		MinVersion: tls.VersionTLS12, MaxVersion: tls.VersionTLS12,
+		CipherSuites:     []uint16{tls.TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256},
+		CurvePreferences: []tls.CurveID{tls.CurveP256},
+	}
+	server.StartTLS()
+	defer server.Close()
+	result := NewService().Run(context.Background(), Config{
+		URL: server.URL, AdditionalCAPEM: serverCertificatePEM(t, server),
+	})
+	if result.Failure != nil {
+		t.Fatal(result.Failure)
+	}
+	state := <-peer
+	if state.CipherSuite != tls.TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256 || state.CurveID != tls.CurveP256 {
+		t.Fatalf("unexpected peer selection: %+v", state)
+	}
+	for label, tc := range map[string]struct {
+		got  ObservedValue
+		want string
+	}{
+		"algorithm":     {result.TLS.CipherAlgorithm, "AES"},
+		"key length":    {result.TLS.CipherKeyLength, "128 bits"},
+		"mode":          {result.TLS.CipherMode, "GCM (AEAD)"},
+		"suite hash":    {result.TLS.SuiteHash, "SHA-256 (TLS 1.2 PRF)"},
+		"group details": {result.TLS.GroupDetails, "P-256 (256-bit curve)"},
+	} {
+		if tc.got.State != ObservationNegotiated || tc.got.Value != tc.want {
+			t.Errorf("%s = %+v, want negotiated %q", label, tc.got, tc.want)
+		}
+	}
+}
+
+func TestRunReportsSuiteHashRolesAcrossProtocols(t *testing.T) {
+	for _, tt := range []struct {
+		name     string
+		version  uint16
+		suite    uint16
+		legacy   bool
+		wantHash string
+	}{
+		{"TLS12 CBC", tls.VersionTLS12, tls.TLS_ECDHE_RSA_WITH_AES_128_CBC_SHA, false, "SHA-1 (record MAC); SHA-256 (TLS 1.2 PRF)"},
+		{"TLS10 CBC", tls.VersionTLS10, tls.TLS_ECDHE_RSA_WITH_AES_128_CBC_SHA, true, "SHA-1 (record MAC); MD5/SHA-1 (TLS 1.0/1.1 PRF)"},
+		{"TLS13", tls.VersionTLS13, 0, false, ""},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			peer := make(chan tls.ConnectionState, 1)
+			server := httptest.NewUnstartedServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+				peer <- *r.TLS
+			}))
+			server.TLS = &tls.Config{MinVersion: tt.version, MaxVersion: tt.version}
+			options := TLSOptions{MinVersion: tt.version, MaxVersion: tt.version, AllowLegacy: tt.legacy}
+			if tt.suite != 0 {
+				server.TLS.CipherSuites = []uint16{tt.suite}
+				options.CipherSuites = []uint16{tt.suite}
+			}
+			server.StartTLS()
+			defer server.Close()
+			result := NewService().Run(context.Background(), Config{
+				URL: server.URL, AdditionalCAPEM: serverCertificatePEM(t, server), TLS: options,
+			})
+			if result.Failure != nil {
+				t.Fatal(result.Failure)
+			}
+			state := <-peer
+			want := tt.wantHash
+			if tt.version == tls.VersionTLS13 {
+				var algorithm, keyLength, mode string
+				switch state.CipherSuite {
+				case tls.TLS_AES_128_GCM_SHA256:
+					want = "SHA-256 (TLS 1.3 HKDF and transcript)"
+					algorithm, keyLength, mode = "AES", "128 bits", "GCM (AEAD)"
+				case tls.TLS_CHACHA20_POLY1305_SHA256:
+					want = "SHA-256 (TLS 1.3 HKDF and transcript)"
+					algorithm, keyLength, mode = "ChaCha20", "256 bits", "Poly1305 (AEAD)"
+				case tls.TLS_AES_256_GCM_SHA384:
+					want = "SHA-384 (TLS 1.3 HKDF and transcript)"
+					algorithm, keyLength, mode = "AES", "256 bits", "GCM (AEAD)"
+				default:
+					t.Fatalf("unexpected peer cipher suite %#04x", state.CipherSuite)
+				}
+				if result.TLS.CipherAlgorithm.Value != algorithm || result.TLS.CipherKeyLength.Value != keyLength ||
+					result.TLS.CipherMode.Value != mode {
+					t.Fatalf("peer suite %s; cipher details %+v", tls.CipherSuiteName(state.CipherSuite), result.TLS)
+				}
+			} else if state.CipherSuite != tt.suite {
+				t.Fatalf("peer cipher suite = %#04x", state.CipherSuite)
+			}
+			if result.TLS.SuiteHash.State != ObservationNegotiated || result.TLS.SuiteHash.Value != want {
+				t.Fatalf("peer suite %s; suite hash %+v, want %q", tls.CipherSuiteName(state.CipherSuite), result.TLS.SuiteHash, want)
+			}
+		})
+	}
+}
+
 func TestTLSObservationsDistinguishPartialAndUnobservedParameters(t *testing.T) {
 	unobserved := NewService().Run(context.Background(), Config{URL: "not-an-https-url"})
 	if unobserved.TLS.VersionObservation.State != ObservationUnobserved ||
 		unobserved.TLS.CipherSuiteObservation.State != ObservationUnobserved ||
+		unobserved.TLS.CipherAlgorithm.State != ObservationUnobserved ||
+		unobserved.TLS.GroupDetails.State != ObservationUnobserved ||
 		unobserved.TLS.ALPNObservation.State != ObservationUnobserved ||
 		unobserved.TLS.Resumption.State != ObservationUnobserved {
 		t.Fatalf("pre-handshake values should remain unobserved: %+v", unobserved.TLS)
@@ -162,12 +268,29 @@ func TestTLSObservationsDistinguishPartialAndUnobservedParameters(t *testing.T) 
 	if partial.ALPNObservation.Value != "h2" || partial.Resumption.State != ObservationUnobserved {
 		t.Errorf("partial ALPN should be retained, but resumption must remain unobserved: %+v", partial)
 	}
+	for name, detail := range map[string]ObservedValue{
+		"cipher algorithm": partial.CipherAlgorithm, "key length": partial.CipherKeyLength,
+		"mode": partial.CipherMode, "suite hash": partial.SuiteHash, "group details": partial.GroupDetails,
+	} {
+		if detail.State != ObservationObserved || detail.Reason == "" {
+			t.Errorf("partial %s = %+v, want observed but unconfirmed", name, detail)
+		}
+	}
 
 	completed := initialTLSResult(BackendGo)
 	populateTLSResult(&completed, tls.ConnectionState{HandshakeComplete: true})
 	if completed.ALPNObservation.State != ObservationNotNegotiated ||
 		completed.ALPNObservation.Value != "not negotiated" {
 		t.Errorf("completed handshake without ALPN should report the observed absence: %+v", completed.ALPNObservation)
+	}
+	if completed.CipherAlgorithm.State != ObservationUnavailable || completed.GroupDetails.State != ObservationUnavailable {
+		t.Errorf("completed handshake missing details: %+v", completed)
+	}
+	unknown := initialTLSResult(BackendGo)
+	populateTLSResult(&unknown, tls.ConnectionState{HandshakeComplete: true, Version: tls.VersionTLS13, CipherSuite: 0xffff, CurveID: 0xfffe})
+	if unknown.CipherAlgorithm.State != ObservationUnavailable || unknown.SuiteHash.State != ObservationUnavailable ||
+		unknown.GroupDetails.State != ObservationUnavailable {
+		t.Errorf("unknown identifiers must not be interpreted: %+v", unknown)
 	}
 }
 
@@ -223,6 +346,9 @@ func TestRunRejectsCredentialsAndReportsCertificateVerificationFailure(t *testin
 	}
 	if untrusted.TLS.Status != StatusFailed || untrusted.Verification.Status != StatusFailed {
 		t.Fatalf("failed TLS/verification outcomes were not distinguished: %+v", untrusted)
+	}
+	if untrusted.TLS.CipherAlgorithm.State != ObservationObserved || untrusted.TLS.SuiteHash.State != ObservationObserved {
+		t.Fatalf("verification failure must preserve unconfirmed cipher details: %+v", untrusted.TLS)
 	}
 	if len(untrusted.TLS.PeerCertificates) == 0 {
 		t.Fatalf("peer certificate details were lost on verification failure: %+v", untrusted.TLS)

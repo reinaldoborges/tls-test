@@ -113,6 +113,11 @@ func TestHTTPSExportQualifiesTLSObservationsAndRetainsFailureStage(t *testing.T)
 			CipherSuite: "TLS_AES_128_GCM_SHA256", CipherSuiteObservation: httpscheck.ObservedValue{
 				State: httpscheck.ObservationNegotiated, Value: "TLS_AES_128_GCM_SHA256", Available: true,
 			},
+			CipherAlgorithm: httpscheck.ObservedValue{State: httpscheck.ObservationNegotiated, Value: "AES", Available: true},
+			CipherKeyLength: httpscheck.ObservedValue{State: httpscheck.ObservationNegotiated, Value: "128 bits", Available: true},
+			CipherMode:      httpscheck.ObservedValue{State: httpscheck.ObservationNegotiated, Value: "GCM (AEAD)", Available: true},
+			SuiteHash:       httpscheck.ObservedValue{State: httpscheck.ObservationNegotiated, Value: "SHA-256 (TLS 1.3 HKDF and transcript)", Available: true},
+			GroupDetails:    httpscheck.ObservedValue{State: httpscheck.ObservationObserved, Value: "X25519 (255-bit field); ML-KEM-768 (parameter set)", Available: true},
 			NegotiatedGroup: httpscheck.ObservedValue{
 				State: httpscheck.ObservationNegotiated, Value: "X25519", Available: true,
 			},
@@ -137,6 +142,9 @@ func TestHTTPSExportQualifiesTLSObservationsAndRetainsFailureStage(t *testing.T)
 		"Key exchange group: X25519", "Handshake signature: unavailable (Go crypto/tls",
 		"ALPN: h2", "Session resumption: not resumed", "response stage",
 		`"State": "negotiated"`,
+		"Cipher algorithm: AES", "Cipher key length: 128 bits", "Cipher mode: GCM (AEAD)",
+		"Suite hash: SHA-256 (TLS 1.3 HKDF and transcript)",
+		"Group details: observed, not confirmed negotiated: X25519 (255-bit field); ML-KEM-768 (parameter set)",
 	} {
 		if !strings.Contains(output, expected) {
 			t.Errorf("HTTPS export omitted %q: %s", expected, output)

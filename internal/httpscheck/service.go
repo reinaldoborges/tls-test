@@ -95,7 +95,12 @@ type TLSResult struct {
 	VersionObservation          ObservedValue
 	CipherSuite                 string
 	CipherSuiteObservation      ObservedValue
+	CipherAlgorithm             ObservedValue
+	CipherKeyLength             ObservedValue
+	CipherMode                  ObservedValue
+	SuiteHash                   ObservedValue
 	NegotiatedGroup             ObservedValue
+	GroupDetails                ObservedValue
 	ExchangeClass               string
 	ExchangeComponents          []string
 	HandshakeSignature          ObservedValue
@@ -434,6 +439,7 @@ func populateTLSResult(result *TLSResult, state tls.ConnectionState) {
 	} else if state.HandshakeComplete {
 		result.NegotiatedGroup = unavailableValue("Go crypto/tls did not expose a negotiated group for this completed handshake")
 	}
+	populateDetailResult(result, state)
 	result.ALPN = state.NegotiatedProtocol
 	if state.NegotiatedProtocol != "" {
 		result.ALPNObservation = tlsObservation(state.NegotiatedProtocol, state.HandshakeComplete)
@@ -466,7 +472,12 @@ func initialTLSResult(backend Backend) TLSResult {
 		Status:                      StatusNotAttempted,
 		VersionObservation:          unobservedValue("TLS handshake has not been observed"),
 		CipherSuiteObservation:      unobservedValue("TLS handshake has not been observed"),
+		CipherAlgorithm:             unobservedValue("cipher suite has not been observed"),
+		CipherKeyLength:             unobservedValue("cipher suite has not been observed"),
+		CipherMode:                  unobservedValue("cipher suite has not been observed"),
+		SuiteHash:                   unobservedValue("cipher suite has not been observed"),
 		NegotiatedGroup:             unobservedValue("TLS key exchange has not been observed"),
+		GroupDetails:                unobservedValue("TLS key exchange has not been observed"),
 		ALPNObservation:             unobservedValue("TLS handshake has not been observed"),
 		Resumption:                  unobservedValue("TLS handshake has not been observed"),
 		PeerCertificatesObservation: unobservedValue("peer certificates have not yet been observed"),
@@ -488,7 +499,12 @@ func initialTLSResult(backend Backend) TLSResult {
 func markTLSBackendUnavailable(result *TLSResult, reason string) {
 	result.VersionObservation = unavailableValue(reason)
 	result.CipherSuiteObservation = unavailableValue(reason)
+	result.CipherAlgorithm = unavailableValue(reason)
+	result.CipherKeyLength = unavailableValue(reason)
+	result.CipherMode = unavailableValue(reason)
+	result.SuiteHash = unavailableValue(reason)
 	result.NegotiatedGroup = unavailableValue(reason)
+	result.GroupDetails = unavailableValue(reason)
 	result.HandshakeSignature = unavailableValue(reason)
 	result.ALPNObservation = unavailableValue(reason)
 	result.Resumption = unavailableValue(reason)

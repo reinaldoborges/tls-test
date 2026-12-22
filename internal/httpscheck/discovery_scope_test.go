@@ -38,6 +38,10 @@ func TestDiscoveryHonorsScopeAndLocalPolicy(t *testing.T) {
 	if len(result.Observations) != 1 || result.Observations[0].Outcome != httpscheck.DiscoveryLocalLimit || handshakes.Load() != 0 {
 		t.Fatalf("local restriction was not reported: %+v", result)
 	}
+	if actual := result.Observations[0].Actual; actual.CipherAlgorithm.State != httpscheck.ObservationUnobserved ||
+		actual.GroupDetails.State != httpscheck.ObservationUnobserved {
+		t.Fatalf("local limitation must not imply observations: %+v", actual)
+	}
 }
 
 func TestDiscoveryContinuesPastGroupInapplicableToVersion(t *testing.T) {
@@ -52,7 +56,10 @@ func TestDiscoveryContinuesPastGroupInapplicableToVersion(t *testing.T) {
 		result.Observations[1].Outcome != httpscheck.DiscoveryAccepted || result.Attempted != 1 {
 		t.Fatalf("group/version applicability was not respected: %+v", result)
 	}
-
+	if actual := result.Observations[0].Actual; actual.CipherAlgorithm.State != httpscheck.ObservationUnobserved ||
+		actual.GroupDetails.State != httpscheck.ObservationUnobserved {
+		t.Fatalf("inapplicable combination must not imply observations: %+v", actual)
+	}
 }
 
 func TestDiscoveryReportsSuiteInapplicableToSelectedVersion(t *testing.T) {
