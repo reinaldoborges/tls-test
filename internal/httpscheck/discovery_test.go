@@ -49,6 +49,32 @@ func TestDiscoveryUsesFreshHandshakesWithoutHTTP(t *testing.T) {
 		t.Fatalf("handshakes=%d requests=%d resumed=%d", handshakes.Load(), requests.Load(), resumed.Load())
 	}
 }
+
+func TestDiscoveryRetainsPartialTLSObservationsOnVerificationFailure(t *testing.T) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		t.Error("discovery sent an HTTP request")
+	}))
+	defer server.Close()
+
+	result := httpscheck.NewService().Discover(context.Background(), httpscheck.DiscoveryConfig{
+		Config:   httpscheck.Config{URL: server.URL},
+		Versions: []uint16{tls.VersionTLS13}, MaxAttempts: 1,
+	})
+	if len(result.Observations) != 1 {
+		t.Fatalf("expected one handshake observation: %+v", result)
+	}
+	observation := result.Observations[0]
+	if observation.FailureStage != httpscheck.StageVerification ||
+		observation.Actual.Status != httpscheck.StatusFailed ||
+		observation.Actual.VersionObservation.State != httpscheck.ObservationObserved ||
+		observation.Actual.CipherSuiteObservation.State != httpscheck.ObservationObserved {
+		t.Fatalf("verification failure lost partial handshake observations: %+v", observation)
+	}
+	if observation.Actual.Resumption.State != httpscheck.ObservationUnobserved {
+		t.Fatalf("failed handshake incorrectly reported resumption: %+v", observation.Actual.Resumption)
+	}
+}
+
 func TestDiscoveryReportsSelectedCombinationsAndLimits(t *testing.T) {
 	server := httptest.NewUnstartedServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
 		t.Error("discovery sent an HTTP request")

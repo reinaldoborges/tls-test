@@ -37,11 +37,17 @@ func TestControlPaneDiscoveryReportIncludesCompleteObservations(t *testing.T) {
 				Outcome: httpscheck.DiscoveryAccepted,
 				Actual: httpscheck.TLSResult{
 					Status: httpscheck.StatusSucceeded, Version: "TLS 1.3",
-					CipherSuite:     "TLS_AES_128_GCM_SHA256",
+					VersionObservation: httpscheck.ObservedValue{State: httpscheck.ObservationNegotiated, Value: "TLS 1.3", Available: true},
+					CipherSuite:        "TLS_AES_128_GCM_SHA256",
+					CipherSuiteObservation: httpscheck.ObservedValue{
+						State: httpscheck.ObservationNegotiated, Value: "TLS_AES_128_GCM_SHA256", Available: true,
+					},
 					NegotiatedGroup: httpscheck.ObservedValue{Available: true, Value: "X25519"},
 					ExchangeClass:   "classical", ExchangeComponents: []string{"X25519"},
 					HandshakeSignature: httpscheck.ObservedValue{Available: true, Value: "rsa_pss_rsae_sha256"},
 					ALPN:               "h2",
+					ALPNObservation:    httpscheck.ObservedValue{State: httpscheck.ObservationNegotiated, Value: "h2", Available: true},
+					Resumption:         httpscheck.ObservedValue{State: httpscheck.ObservationNegotiated, Value: "not resumed", Available: true},
 					PeerCertificates: []httpscheck.CertificateInfo{{
 						Subject: "CN=discovery.example", Issuer: "CN=fixture CA",
 						DNSNames:  []string{"discovery.example"},
@@ -76,7 +82,7 @@ func TestControlPaneDiscoveryReportIncludesCompleteObservations(t *testing.T) {
 		"Outcome:", "Requested discovery TLS versions:", "fixture warning",
 		"attempt limit reached", "accepted", "TLS_AES_128_GCM_SHA256",
 		"rsa_pss_rsae_sha256", "discovery.example", "fixture CA",
-		"X25519", "h2", "rejection", "non-support",
+		"X25519", "h2", "Session resumption: not resumed", "Backend: go", "rejection", "non-support",
 	} {
 		if !strings.Contains(view, expected) {
 			t.Errorf("discovery report omitted %q: %s", expected, view)
@@ -167,6 +173,49 @@ func TestControlPaneExportsHTTPSReportThroughFocusedAction(t *testing.T) {
 	if model.exporting || model.area != controlPaneReport ||
 		!strings.Contains(model.View().Content, "› [ Export report ]") {
 		t.Fatal("export completion changed the selected area or left the export flow active")
+	}
+}
+
+func TestHTTPSReportShowsQualifiedTLSValuesAndHTTPFailureStage(t *testing.T) {
+	model := NewControlPaneModel(&controlPaneTestService{})
+	model.requestedConfig = httpscheck.Config{Backend: httpscheck.BackendGo}
+	model.result = &httpscheck.Result{
+		Backend: httpscheck.BackendGo,
+		TLS: httpscheck.TLSResult{
+			Status:  httpscheck.StatusSucceeded,
+			Version: "TLS 1.3", VersionObservation: httpscheck.ObservedValue{
+				State: httpscheck.ObservationNegotiated, Value: "TLS 1.3", Available: true,
+			},
+			CipherSuite: "TLS_AES_128_GCM_SHA256", CipherSuiteObservation: httpscheck.ObservedValue{
+				State: httpscheck.ObservationNegotiated, Value: "TLS_AES_128_GCM_SHA256", Available: true,
+			},
+			NegotiatedGroup: httpscheck.ObservedValue{
+				State: httpscheck.ObservationNegotiated, Value: "X25519", Available: true,
+			},
+			HandshakeSignature: httpscheck.ObservedValue{
+				State: httpscheck.ObservationUnavailable, Reason: "Go crypto/tls does not expose the peer handshake signature scheme",
+			},
+			ALPNObservation: httpscheck.ObservedValue{
+				State: httpscheck.ObservationNegotiated, Value: "h2", Available: true,
+			},
+			Resumption: httpscheck.ObservedValue{
+				State: httpscheck.ObservationNegotiated, Value: "not resumed", Available: true,
+			},
+		},
+		Failure: &httpscheck.Failure{Stage: httpscheck.StageResponse},
+	}
+	var sections strings.Builder
+	for _, section := range model.reportSections() {
+		sections.WriteString(section.body)
+	}
+	for _, expected := range []string{
+		"Selected backend: go", "TLS version: TLS 1.3", "TLS_AES_128_GCM_SHA256",
+		"Negotiated group: X25519", "Go crypto/tls does not expose",
+		"ALPN: h2", "Session resumption: not resumed", "Failure stage: response",
+	} {
+		if !strings.Contains(sections.String(), expected) {
+			t.Errorf("HTTPS report omitted %q: %s", expected, sections.String())
+		}
 	}
 }
 

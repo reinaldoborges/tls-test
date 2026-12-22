@@ -52,21 +52,22 @@ func (m ControlPaneModel) reportSections() []reportSection {
 		requestedGroups(m.requestedConfig.TLS.Groups), m.requestedConfig.TLS.DisableHybrid)
 	fmt.Fprintf(&tlsBody, "Legacy TLS opted in: %t; insecure cipher suites opted in: %t\n",
 		m.requestedConfig.TLS.AllowLegacy, m.requestedConfig.TLS.AllowInsecureCiphers)
-	fmt.Fprintf(&tlsBody, "TLS: %s\nTLS version: %s\nCipher suite: %s\n",
-		reportValue(string(result.TLS.Status)), availableOrUnavailable(result.TLS.Version), availableOrUnavailable(result.TLS.CipherSuite))
+	fmt.Fprintf(&tlsBody, "Selected backend: %s\nTLS: %s\nTLS version: %s\nCipher suite: %s\n",
+		httpscheck.SelectedBackend(m.requestedConfig.Backend), reportValue(string(result.TLS.Status)),
+		observedReportValueOrLegacy(result.TLS.VersionObservation, result.TLS.Version),
+		observedReportValueOrLegacy(result.TLS.CipherSuiteObservation, result.TLS.CipherSuite))
 	group := result.TLS.NegotiatedGroup
 	fmt.Fprintf(&tlsBody, "Negotiated group: %s\n", observedReportValue(group))
 	fmt.Fprintf(&tlsBody, "Key exchange classification: %s\nKey exchange components: %s\n",
 		availableOrUnavailable(result.TLS.ExchangeClass), availableOrUnavailable(strings.Join(result.TLS.ExchangeComponents, ", ")))
 	tlsBody.WriteString("ML-KEM numbers denote parameter sets, not security bits; exchange is separate from authentication.\n")
-	alpn := availableOrUnavailable(result.TLS.ALPN)
-	if result.TLS.ALPN == "" && result.TLS.Status == httpscheck.StatusNotAttempted {
-		alpn = "not attempted"
-	} else if result.TLS.Status == httpscheck.StatusSucceeded {
-		alpn = availableOrNone(result.TLS.ALPN)
+	fmt.Fprintf(&tlsBody, "TLS handshake signature scheme: %s\nALPN: %s\nSession resumption: %s\n",
+		observedReportValue(result.TLS.HandshakeSignature),
+		observedReportValueOrLegacy(result.TLS.ALPNObservation, result.TLS.ALPN),
+		observedReportValue(result.TLS.Resumption))
+	if result.Failure != nil {
+		fmt.Fprintf(&tlsBody, "Failure stage: %s\n", result.Failure.Stage)
 	}
-	fmt.Fprintf(&tlsBody, "TLS handshake signature scheme: %s\nALPN: %s\n",
-		observedReportValue(result.TLS.HandshakeSignature), alpn)
 	fmt.Fprintf(&certificate, "Trust policy: %s\nCertificate verification: %s\n", trustForConfig(m.requestedConfig), reportValue(string(result.Verification.Status)))
 	if result.Verification.Status == httpscheck.StatusUnverified {
 		certificate.WriteString("WARNING: certificate and hostname verification were disabled; this connection is unverified.\n")
@@ -102,6 +103,32 @@ func (m ControlPaneModel) reportSections() []reportSection {
 }
 
 func observedReportValue(value httpscheck.ObservedValue) string {
+	switch value.State {
+	case httpscheck.ObservationNegotiated:
+		if value.Value == "" {
+			return "not negotiated"
+		}
+		return value.Value
+	case httpscheck.ObservationObserved:
+		return fmt.Sprintf("observed, not confirmed negotiated: %s", value.Value)
+	case httpscheck.ObservationNotNegotiated:
+		return "not negotiated"
+	case httpscheck.ObservationUnavailable:
+		if value.Reason != "" {
+			return "unavailable (" + value.Reason + ")"
+		}
+		return "unavailable"
+	case httpscheck.ObservationInapplicable:
+		if value.Reason != "" {
+			return "inapplicable (" + value.Reason + ")"
+		}
+		return "inapplicable"
+	case httpscheck.ObservationUnobserved:
+		if value.Reason != "" {
+			return "not yet observed (" + value.Reason + ")"
+		}
+		return "not yet observed"
+	}
 	if value.Available {
 		return value.Value
 	}
@@ -109,6 +136,16 @@ func observedReportValue(value httpscheck.ObservedValue) string {
 		return "unavailable (" + value.Reason + ")"
 	}
 	return "unavailable"
+}
+
+func observedReportValueOrLegacy(observation httpscheck.ObservedValue, legacy string) string {
+	if observation.State == "" {
+		if legacy != "" {
+			return legacy
+		}
+		return "unavailable"
+	}
+	return observedReportValue(observation)
 }
 
 func (m ControlPaneModel) writeReportSections(out *strings.Builder) {

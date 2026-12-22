@@ -22,6 +22,15 @@ func TestUnavailableBackendDoesNotConnect(t *testing.T) {
 		result.Failure == nil || result.Failure.Stage != StageInput || !strings.Contains(result.Failure.Message, "OpenSSL") {
 		t.Fatalf("unexpected HTTPS result: %+v", result)
 	}
+	for name, observation := range map[string]ObservedValue{
+		"version": result.TLS.VersionObservation, "suite": result.TLS.CipherSuiteObservation,
+		"group": result.TLS.NegotiatedGroup, "signature": result.TLS.HandshakeSignature,
+		"ALPN": result.TLS.ALPNObservation, "resumption": result.TLS.Resumption,
+	} {
+		if observation.State != ObservationUnavailable || !strings.Contains(observation.Reason, "OpenSSL") {
+			t.Errorf("%s observation did not identify unavailable OpenSSL backend: %+v", name, observation)
+		}
+	}
 	discovery := service.Discover(context.Background(), DiscoveryConfig{Config: config, Versions: []uint16{tls.VersionTLS13}})
 	if discovery.Backend != BackendOpenSSL || len(discovery.Observations) != 0 || !strings.Contains(discovery.Stopped, "OpenSSL") {
 		t.Fatalf("unexpected discovery result: %+v", discovery)

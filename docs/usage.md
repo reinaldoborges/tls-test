@@ -83,9 +83,17 @@ invalid, expired, or non-CA material is reported as an error.
 
 Disabling verification is dangerous: the endpoint's identity is not checked.
 The screen warns before the test and marks its outcome unverified. The choice
-resets to system trust after starting that test. Peer certificates and verified
-chains are reported separately; verification does not check revocation, and
-the TLS handshake signature scheme is unavailable through Go's TLS API.
+resets to system trust after starting that test. Peer certificates and verified chains are reported separately. Verification
+does not check revocation. Reports include the selected backend, negotiated
+TLS version, cipher suite,
+key-exchange group, ALPN and session-resumption result when the backend exposes
+them. Values unavailable from a backend, inapplicable to the negotiated
+parameters, and not yet observed are labelled separately. Partial TLS
+observations and their failure stage remain available if verification,
+handshake completion, or the later HTTP response fails. Go's TLS API does not
+expose the peer handshake signature scheme, so that value is explicitly
+unavailable with Go; selecting OpenSSL still fails locally because its backend
+is not implemented.
 Use Tab to focus TLS versions and Enter to open the selector. Press `d` for
 backend defaults or `e` for an explicit set, Up/Down to move, Space to toggle,
 `/` to filter, Enter to apply, and Esc to cancel. Enter or Esc ends filtering

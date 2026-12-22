@@ -59,7 +59,7 @@ func TestBackendIdentifiedInReports(t *testing.T) {
 	m := NewControlPaneModel(service)
 	m.reportURL = config.URL
 	m.requestedConfig, m.reportConfig, m.result = config, config, &result
-	if text := m.reportContent(); !strings.Contains(text, "Backend: openssl") || !strings.Contains(text, "TLS: not attempted") || !strings.Contains(text, "ALPN: not attempted") {
+	if text := m.reportContent(); !strings.Contains(text, "Backend: openssl") || !strings.Contains(text, "TLS: not attempted") || !strings.Contains(text, "ALPN: unavailable") {
 		t.Fatalf("HTTPS report missing backend or handshake status: %s", text)
 	}
 

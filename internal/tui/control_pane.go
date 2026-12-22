@@ -1277,19 +1277,14 @@ func (m ControlPaneModel) reportContent() string {
 	}
 	fmt.Fprintf(&out, "Target: %s\nBackend: %s\nTest type: HTTPS test\nTLS version: %s\nCipher suite: %s\nVerification: %s\n",
 		m.reportURL, httpscheck.SelectedBackend(m.requestedConfig.Backend),
-		availableOrUnavailable(m.result.TLS.Version), availableOrUnavailable(m.result.TLS.CipherSuite),
+		observedReportValueOrLegacy(m.result.TLS.VersionObservation, m.result.TLS.Version),
+		observedReportValueOrLegacy(m.result.TLS.CipherSuiteObservation, m.result.TLS.CipherSuite),
 		reportValue(string(m.result.Verification.Status)))
 	fmt.Fprintf(&out, "Requested signature schemes: %s\n",
 		requestedSignatureSchemes(m.requestedConfig.TLS.SignatureSchemes))
-	if m.result.TLS.NegotiatedGroup.Available {
-		fmt.Fprintf(&out, "Group: %s\n", m.result.TLS.NegotiatedGroup.Value)
-	}
-	if m.result.TLS.HandshakeSignature.Available {
-		fmt.Fprintf(&out, "Handshake signature: %s\n", m.result.TLS.HandshakeSignature.Value)
-	}
-	if m.result.TLS.ALPN != "" {
-		fmt.Fprintf(&out, "ALPN: %s\n", m.result.TLS.ALPN)
-	}
+	fmt.Fprintf(&out, "Group: %s; ALPN: %s\n",
+		observedReportValue(m.result.TLS.NegotiatedGroup),
+		observedReportValueOrLegacy(m.result.TLS.ALPNObservation, m.result.TLS.ALPN))
 	if m.runUnverified || m.result.Verification.Status == httpscheck.StatusUnverified {
 		out.WriteString(controlPaneStyles.warning.Render("!!! UNVERIFIED: certificate and hostname verification were disabled !!!\n"))
 	}

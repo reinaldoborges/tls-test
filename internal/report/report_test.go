@@ -68,3 +68,45 @@ func TestHTTPSExportIncludesRequestedTLS13CipherSuites(t *testing.T) {
 		t.Fatalf("report omitted the exact TLS 1.3 suite selection: %s", output)
 	}
 }
+
+func TestHTTPSExportQualifiesTLSObservationsAndRetainsFailureStage(t *testing.T) {
+	result := httpscheck.Result{
+		Backend: httpscheck.BackendGo,
+		TLS: httpscheck.TLSResult{
+			Status:  httpscheck.StatusSucceeded,
+			Version: "TLS 1.3", VersionObservation: httpscheck.ObservedValue{
+				State: httpscheck.ObservationNegotiated, Value: "TLS 1.3", Available: true,
+			},
+			CipherSuite: "TLS_AES_128_GCM_SHA256", CipherSuiteObservation: httpscheck.ObservedValue{
+				State: httpscheck.ObservationNegotiated, Value: "TLS_AES_128_GCM_SHA256", Available: true,
+			},
+			NegotiatedGroup: httpscheck.ObservedValue{
+				State: httpscheck.ObservationNegotiated, Value: "X25519", Available: true,
+			},
+			HandshakeSignature: httpscheck.ObservedValue{
+				State: httpscheck.ObservationUnavailable, Reason: "Go crypto/tls does not expose the peer handshake signature scheme",
+			},
+			ALPNObservation: httpscheck.ObservedValue{
+				State: httpscheck.ObservationNegotiated, Value: "h2", Available: true,
+			},
+			Resumption: httpscheck.ObservedValue{
+				State: httpscheck.ObservationNegotiated, Value: "not resumed", Available: true,
+			},
+		},
+		Failure: &httpscheck.Failure{Stage: httpscheck.StageResponse, Message: "malformed response"},
+	}
+	output, err := report.HTTPS(httpscheck.Config{URL: "https://example.test/"}, result, report.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, expected := range []string{
+		"Backend: go", "TLS version: TLS 1.3", "Cipher suite: TLS_AES_128_GCM_SHA256",
+		"Key exchange group: X25519", "Handshake signature: unavailable (Go crypto/tls",
+		"ALPN: h2", "Session resumption: not resumed", "response stage",
+		`"State": "negotiated"`,
+	} {
+		if !strings.Contains(output, expected) {
+			t.Errorf("HTTPS export omitted %q: %s", expected, output)
+		}
+	}
+}

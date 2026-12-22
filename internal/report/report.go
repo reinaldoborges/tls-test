@@ -125,10 +125,57 @@ func httpsSummary(config httpscheck.Config, result httpscheck.Result) string {
 		summary.WriteByte('\n')
 	}
 	fmt.Fprintf(&summary, "Backend: %s\nTLS: %s; verification: %s", httpscheck.SelectedBackend(config.Backend), result.TLS.Status, result.Verification.Status)
+	fmt.Fprintf(&summary, "\nTLS version: %s\nCipher suite: %s\nKey exchange group: %s\nHandshake signature: %s\nALPN: %s\nSession resumption: %s",
+		observedValue(result.TLS.VersionObservation, result.TLS.Version),
+		observedValue(result.TLS.CipherSuiteObservation, result.TLS.CipherSuite),
+		observedValue(result.TLS.NegotiatedGroup, ""),
+		observedValue(result.TLS.HandshakeSignature, ""),
+		observedValue(result.TLS.ALPNObservation, result.TLS.ALPN),
+		observedValue(result.TLS.Resumption, ""))
 	if config.SkipVerification || result.Verification.Status == httpscheck.StatusUnverified {
 		summary.WriteString("\nWARNING: UNVERIFIED — certificate and hostname verification were disabled.")
 	}
 	return summary.String()
+}
+
+func observedValue(observation httpscheck.ObservedValue, legacy string) string {
+	switch observation.State {
+	case httpscheck.ObservationNegotiated:
+		if observation.Value == "" {
+			return "not negotiated"
+		}
+		return observation.Value
+	case httpscheck.ObservationObserved:
+		return "observed, not confirmed negotiated: " + observation.Value
+	case httpscheck.ObservationNotNegotiated:
+		return "not negotiated"
+	case httpscheck.ObservationUnavailable:
+		if observation.Reason != "" {
+			return "unavailable (" + observation.Reason + ")"
+		}
+		return "unavailable"
+	case httpscheck.ObservationInapplicable:
+		if observation.Reason != "" {
+			return "inapplicable (" + observation.Reason + ")"
+		}
+		return "inapplicable"
+	case httpscheck.ObservationUnobserved:
+		if observation.Reason != "" {
+			return "not yet observed (" + observation.Reason + ")"
+		}
+		return "not yet observed"
+	default:
+		if observation.Available {
+			return observation.Value
+		}
+		if legacy != "" {
+			return legacy
+		}
+		if observation.Reason != "" {
+			return "unavailable (" + observation.Reason + ")"
+		}
+		return "unavailable"
+	}
 }
 
 func discoverySummary(config httpscheck.DiscoveryConfig, result httpscheck.DiscoveryResult) string {

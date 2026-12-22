@@ -295,30 +295,17 @@ func writeResult(content *strings.Builder, result httpscheck.Result) {
 	for _, warning := range result.Warnings {
 		fmt.Fprintln(content, warning)
 	}
-	fmt.Fprintf(content, "TLS: %s", result.TLS.Status)
+	fmt.Fprintf(content, "Backend: %s\nTLS: %s", httpscheck.SelectedBackend(result.Backend), result.TLS.Status)
 	content.WriteByte('\n')
-	fmt.Fprintf(content, "TLS version: %s\n", availableOrUnavailable(result.TLS.Version))
-	fmt.Fprintf(content, "Cipher suite: %s\n", availableOrUnavailable(result.TLS.CipherSuite))
-	if result.TLS.NegotiatedGroup.Available {
-		fmt.Fprintf(content, "Negotiated group: %s\n", result.TLS.NegotiatedGroup.Value)
-	} else if result.TLS.NegotiatedGroup.Reason != "" {
-		fmt.Fprintf(content, "Negotiated group: unavailable (%s)\n", result.TLS.NegotiatedGroup.Reason)
-	}
+	fmt.Fprintf(content, "TLS version: %s\n", observedReportValueOrLegacy(result.TLS.VersionObservation, result.TLS.Version))
+	fmt.Fprintf(content, "Cipher suite: %s\n", observedReportValueOrLegacy(result.TLS.CipherSuiteObservation, result.TLS.CipherSuite))
+	fmt.Fprintf(content, "Negotiated group: %s\n", observedReportValue(result.TLS.NegotiatedGroup))
 	fmt.Fprintf(content, "Key exchange classification: %s\n", availableOrUnavailable(result.TLS.ExchangeClass))
 	fmt.Fprintf(content, "Key exchange components: %s\n", availableOrUnavailable(strings.Join(result.TLS.ExchangeComponents, ", ")))
 	content.WriteString("ML-KEM numbers denote parameter sets, not security bits; exchange is separate from authentication.\n")
-	if result.TLS.HandshakeSignature.Available {
-		fmt.Fprintf(content, "TLS handshake signature scheme: %s\n", result.TLS.HandshakeSignature.Value)
-	} else {
-		fmt.Fprintf(content, "TLS handshake signature scheme: unavailable (%s)\n", result.TLS.HandshakeSignature.Reason)
-	}
-	alpn := availableOrNone(result.TLS.ALPN)
-	if result.TLS.ALPN == "" && result.TLS.Status == httpscheck.StatusNotAttempted {
-		alpn = "not attempted"
-	} else if result.TLS.ALPN == "" && result.TLS.Status != httpscheck.StatusSucceeded {
-		alpn = "unavailable"
-	}
-	fmt.Fprintf(content, "ALPN: %s\n", alpn)
+	fmt.Fprintf(content, "TLS handshake signature scheme: %s\n", observedReportValue(result.TLS.HandshakeSignature))
+	fmt.Fprintf(content, "ALPN: %s\n", observedReportValueOrLegacy(result.TLS.ALPNObservation, result.TLS.ALPN))
+	fmt.Fprintf(content, "Session resumption: %s\n", observedReportValue(result.TLS.Resumption))
 	fmt.Fprintf(content, "Certificate verification: %s\n", result.Verification.Status)
 	if result.Verification.Status == httpscheck.StatusUnverified {
 		content.WriteString("WARNING: certificate and hostname verification were disabled; this connection is unverified.\n")

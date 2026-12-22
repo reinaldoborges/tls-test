@@ -2,8 +2,10 @@ package httpscheck
 
 import (
 	"context"
+	"crypto/tls"
 	"crypto/x509"
 	"encoding/pem"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -56,6 +58,101 @@ func TestRunGETReportsNegotiatedHTTPAndBoundsBody(t *testing.T) {
 	}
 	if !result.TLS.NegotiatedGroup.Available || result.TLS.HandshakeSignature.Available || result.TLS.HandshakeSignature.Reason == "" {
 		t.Fatalf("negotiated group or unavailable signature scheme: %+v", result.TLS)
+	}
+}
+
+func TestRunRetainsObservedTLSParametersWhenHTTPResponseReadFails(t *testing.T) {
+	serverState := make(chan *tls.ConnectionState, 1)
+	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		state := *r.TLS
+		serverState <- &state
+		conn, buffered, err := w.(http.Hijacker).Hijack()
+		if err != nil {
+			t.Errorf("hijack HTTP connection: %v", err)
+			return
+		}
+		defer conn.Close()
+		_, _ = fmt.Fprint(buffered, "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\nZ\r\n")
+		_ = buffered.Flush()
+	}))
+	server.EnableHTTP2 = false
+	server.StartTLS()
+	defer server.Close()
+
+	result := NewService().Run(context.Background(), Config{
+		URL:             server.URL,
+		AdditionalCAPEM: serverCertificatePEM(t, server),
+	})
+	if result.Failure == nil || result.Failure.Stage != StageResponse {
+		t.Fatalf("malformed HTTP response failure = %+v", result.Failure)
+	}
+	peer := <-serverState
+	if result.TLS.Status != StatusSucceeded {
+		t.Fatalf("TLS handshake was lost after HTTP response failure: %+v", result.TLS)
+	}
+	if result.TLS.Version != tlsVersionName(peer.Version) ||
+		result.TLS.CipherSuite != tls.CipherSuiteName(peer.CipherSuite) {
+		t.Fatalf("reported TLS version/suite = %q/%q; peer observed %q/%q",
+			result.TLS.Version, result.TLS.CipherSuite,
+			tlsVersionName(peer.Version), tls.CipherSuiteName(peer.CipherSuite))
+	}
+	for name, observation := range map[string]ObservedValue{
+		"version":    result.TLS.VersionObservation,
+		"suite":      result.TLS.CipherSuiteObservation,
+		"group":      result.TLS.NegotiatedGroup,
+		"ALPN":       result.TLS.ALPNObservation,
+		"resumption": result.TLS.Resumption,
+	} {
+		if observation.State != ObservationNegotiated {
+			t.Errorf("%s observation state = %q, want negotiated: %+v", name, observation.State, observation)
+		}
+	}
+	if result.TLS.NegotiatedGroup.Value != peer.CurveID.String() {
+		t.Errorf("reported group = %q; peer observed %q", result.TLS.NegotiatedGroup.Value, peer.CurveID)
+	}
+	if result.TLS.ALPNObservation.Value != peer.NegotiatedProtocol {
+		t.Errorf("reported ALPN = %q; peer observed %q", result.TLS.ALPNObservation.Value, peer.NegotiatedProtocol)
+	}
+	if result.TLS.Resumption.Value != "not resumed" || peer.DidResume {
+		t.Errorf("resumption report = %+v; peer resumed = %t", result.TLS.Resumption, peer.DidResume)
+	}
+	if result.TLS.HandshakeSignature.State != ObservationUnavailable ||
+		!strings.Contains(result.TLS.HandshakeSignature.Reason, "Go") {
+		t.Errorf("Go handshake-signature limitation not explicit: %+v", result.TLS.HandshakeSignature)
+	}
+}
+
+func TestTLSObservationsDistinguishPartialAndUnobservedParameters(t *testing.T) {
+	unobserved := NewService().Run(context.Background(), Config{URL: "not-an-https-url"})
+	if unobserved.TLS.VersionObservation.State != ObservationUnobserved ||
+		unobserved.TLS.CipherSuiteObservation.State != ObservationUnobserved ||
+		unobserved.TLS.ALPNObservation.State != ObservationUnobserved ||
+		unobserved.TLS.Resumption.State != ObservationUnobserved {
+		t.Fatalf("pre-handshake values should remain unobserved: %+v", unobserved.TLS)
+	}
+
+	partial := initialTLSResult(BackendGo)
+	populateTLSResult(&partial, tls.ConnectionState{
+		Version: tls.VersionTLS13, CipherSuite: tls.TLS_AES_128_GCM_SHA256,
+		CurveID: tls.X25519, NegotiatedProtocol: "h2",
+	})
+	for name, observation := range map[string]ObservedValue{
+		"version": partial.VersionObservation, "suite": partial.CipherSuiteObservation,
+		"group": partial.NegotiatedGroup, "ALPN": partial.ALPNObservation,
+	} {
+		if observation.State != ObservationObserved || observation.Reason == "" {
+			t.Errorf("partial %s was claimed as negotiated: %+v", name, observation)
+		}
+	}
+	if partial.ALPNObservation.Value != "h2" || partial.Resumption.State != ObservationUnobserved {
+		t.Errorf("partial ALPN should be retained, but resumption must remain unobserved: %+v", partial)
+	}
+
+	completed := initialTLSResult(BackendGo)
+	populateTLSResult(&completed, tls.ConnectionState{HandshakeComplete: true})
+	if completed.ALPNObservation.State != ObservationNotNegotiated ||
+		completed.ALPNObservation.Value != "not negotiated" {
+		t.Errorf("completed handshake without ALPN should report the observed absence: %+v", completed.ALPNObservation)
 	}
 }
 
@@ -143,6 +240,10 @@ func TestRunRejectsTrustedCertificateForWrongHostname(t *testing.T) {
 	}
 	if result.Verification.Status != StatusFailed || len(result.TLS.PeerCertificates) == 0 {
 		t.Fatalf("hostname failure did not retain verification and peer details: %+v", result)
+	}
+	if result.TLS.VersionObservation.State != ObservationObserved ||
+		result.TLS.CipherSuiteObservation.State != ObservationObserved {
+		t.Fatalf("failed verification must retain server-selected values without claiming completed negotiation: %+v", result.TLS)
 	}
 }
 

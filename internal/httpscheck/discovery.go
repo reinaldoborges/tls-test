@@ -551,8 +551,7 @@ func containsWarning(warnings []string, warning string) bool {
 }
 
 func discoverHandshake(ctx context.Context, address, hostname string, roots *x509.CertPool, skip bool, curves []tls.CurveID, ciphers []uint16, min, max uint16, observation DiscoveryObservation) (DiscoveryObservation, bool) {
-	observation.Actual.Status = StatusNotAttempted
-	observation.Actual.HandshakeSignature.Reason = "Go crypto/tls does not expose the handshake signature scheme"
+	observation.Actual = initialTLSResult(BackendGo)
 	observation.Verification.Status = StatusNotAttempted
 	raw, err := (&net.Dialer{}).DialContext(ctx, "tcp", address)
 	if err != nil {

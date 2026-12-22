@@ -93,7 +93,8 @@ func TestRSAExchangeCannotBypassGroupRestrictions(t *testing.T) {
 		MaxVersion: tls.VersionTLS12, CipherSuites: []uint16{tls.TLS_RSA_WITH_AES_128_GCM_SHA256}, AllowLegacy: true,
 	}}
 	result := NewService().Run(context.Background(), config)
-	if result.Failure != nil || result.TLS.NegotiatedGroup.Available || result.TLS.ExchangeClass != "RSA key exchange" ||
+	if result.Failure != nil || result.TLS.NegotiatedGroup.Available ||
+		result.TLS.NegotiatedGroup.State != ObservationInapplicable || result.TLS.ExchangeClass != "RSA key exchange" ||
 		!strings.Contains(result.TLS.NegotiatedGroup.Reason, "no negotiated group") {
 		t.Fatalf("RSA exchange: %+v", result)
 	}

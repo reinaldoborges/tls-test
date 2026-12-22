@@ -191,6 +191,7 @@ func (m Model) discoveryCombinationCount() (int, bool) {
 }
 
 func writeDiscovery(content *strings.Builder, result httpscheck.DiscoveryResult) {
+	fmt.Fprintf(content, "Backend: %s\n", httpscheck.SelectedBackend(result.Backend))
 	fmt.Fprintf(content, "\nDiscovery: max %d attempts, %s total, %s per attempt.\n", result.MaxAttempts, result.MaxDuration, httpscheck.DiscoveryAttemptTimeout)
 	if result.PlannedKnown {
 		fmt.Fprintf(content, "Processed %d/%d combinations; %d handshakes; %d unattempted; elapsed %s.\n",
@@ -228,12 +229,7 @@ func writeDiscovery(content *strings.Builder, result httpscheck.DiscoveryResult)
 		if observation.Group != 0 {
 			group = observation.Group.String()
 		}
-		actualGroup := "unavailable"
-		if observation.Actual.NegotiatedGroup.Available {
-			actualGroup = observation.Actual.NegotiatedGroup.Value
-		} else if observation.Actual.NegotiatedGroup.Reason != "" {
-			actualGroup += " (" + observation.Actual.NegotiatedGroup.Reason + ")"
-		}
+		actualGroup := observedReportValue(observation.Actual.NegotiatedGroup)
 		fmt.Fprintf(content, "Outcome: %s\n", observation.Outcome)
 		version := "default offer"
 		if observation.Version != 0 {
@@ -254,8 +250,8 @@ func writeDiscovery(content *strings.Builder, result httpscheck.DiscoveryResult)
 			}
 		}
 		fmt.Fprintf(content, "Requested TLS signature scheme: %s\n", signature)
-		fmt.Fprintf(content, "Actual TLS version: %s\n", availableOrUnavailable(observation.Actual.Version))
-		fmt.Fprintf(content, "Actual cipher suite: %s\n", availableOrUnavailable(observation.Actual.CipherSuite))
+		fmt.Fprintf(content, "Actual TLS version: %s\n", observedReportValueOrLegacy(observation.Actual.VersionObservation, observation.Actual.Version))
+		fmt.Fprintf(content, "Actual cipher suite: %s\n", observedReportValueOrLegacy(observation.Actual.CipherSuiteObservation, observation.Actual.CipherSuite))
 		fmt.Fprintf(content, "Actual negotiated group: %s\n", actualGroup)
 		fmt.Fprintf(content, "Verification: %s\n", reportValue(string(observation.Verification.Status)))
 		if observation.FailureStage != "" {
@@ -304,14 +300,9 @@ func writeDiscoveryTLSDetails(content *strings.Builder, result httpscheck.TLSRes
 	fmt.Fprintf(content, "  Actual TLS status: %s\n", reportValue(string(result.Status)))
 	fmt.Fprintf(content, "  Key exchange classification: %s\n", availableOrUnavailable(result.ExchangeClass))
 	fmt.Fprintf(content, "  Key exchange components: %s\n", availableOrUnavailable(strings.Join(result.ExchangeComponents, ", ")))
-	if result.HandshakeSignature.Available {
-		fmt.Fprintf(content, "  Signature scheme: %s\n", result.HandshakeSignature.Value)
-	} else if result.HandshakeSignature.Reason != "" {
-		fmt.Fprintf(content, "  Signature scheme: unavailable (%s)\n", result.HandshakeSignature.Reason)
-	} else {
-		content.WriteString("  Signature scheme: unavailable\n")
-	}
-	fmt.Fprintf(content, "  ALPN: %s\n", availableOrNone(result.ALPN))
+	fmt.Fprintf(content, "  Signature scheme: %s\n", observedReportValue(result.HandshakeSignature))
+	fmt.Fprintf(content, "  ALPN: %s\n", observedReportValueOrLegacy(result.ALPNObservation, result.ALPN))
+	fmt.Fprintf(content, "  Session resumption: %s\n", observedReportValue(result.Resumption))
 	if result.RevocationChecked {
 		content.WriteString("  Certificate revocation: checked\n")
 	} else {
