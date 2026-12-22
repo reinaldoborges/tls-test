@@ -94,6 +94,10 @@ func (s *Service) Discover(ctx context.Context, config DiscoveryConfig) Discover
 		return result
 	}
 	result.Warnings = warnings
+	if err := config.Config.TLS.validateSignatureSchemes(maxVersion); err != nil {
+		result.Stopped = "local limitation: " + err.Error()
+		return result
+	}
 	if config.Config.SkipVerification {
 		result.Warnings = append(result.Warnings, "WARNING: certificate and hostname verification are disabled; observations are unverified.")
 	}

@@ -128,7 +128,33 @@ func (m Model) discoveryCombinationCount() (int, bool) {
 	if explicitGroups {
 		groupCount = len(groups)
 	}
-	return versions * suiteCount * groupCount, true
+	signatureCount := 1
+	if m.signatureMode == "explicit" {
+		schemes, _, err := httpscheck.ParseSignatureSchemes(m.signatureSelections)
+		if err != nil || len(schemes) == 0 {
+			return 0, false
+		}
+		activeVersions, err := (testconfig.TLSSettings{
+			Minimum: m.tlsInputs[0].Value(), Maximum: m.tlsInputs[1].Value(),
+			VersionMode: m.versionMode, Versions: m.versionSelections,
+		}).ActiveVersions()
+		if err != nil {
+			return 0, false
+		}
+		if m.configOperation == testconfig.DiscoveryOperation && m.versionMode == "" && m.tlsInputs[7].Value() != "" {
+			activeVersions, err = parseDiscoveryVersions(m.tlsInputs[7].Value())
+			if err != nil {
+				return 0, false
+			}
+		}
+		for _, version := range activeVersions {
+			if version >= tls.VersionTLS12 {
+				signatureCount = len(schemes)
+				break
+			}
+		}
+	}
+	return versions * suiteCount * groupCount * signatureCount, true
 }
 
 func writeDiscovery(content *strings.Builder, result httpscheck.DiscoveryResult) {

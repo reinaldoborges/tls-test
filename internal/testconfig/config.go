@@ -73,17 +73,20 @@ type Config struct {
 // TLSSettings retains the exact editable values used by the TUI, including
 // blank/default selections, rather than substituting local defaults.
 type TLSSettings struct {
-	Minimum            string `json:"minimum"`
-	Maximum            string `json:"maximum"`
-	VersionMode        string `json:"version_mode,omitempty"`
-	Versions           string `json:"versions,omitempty"`
-	VersionInitialized bool   `json:"version_initialized,omitempty"`
-	VersionSnapshot    bool   `json:"version_snapshot,omitempty"`
-	CipherSuites       string `json:"cipher_suites"`
-	AllowLegacy        string `json:"allow_legacy"`
-	AllowInsecure      string `json:"allow_insecure"`
-	Groups             string `json:"groups"`
-	DisableHybrid      string `json:"disable_hybrid"`
+	Minimum              string `json:"minimum"`
+	Maximum              string `json:"maximum"`
+	VersionMode          string `json:"version_mode,omitempty"`
+	Versions             string `json:"versions,omitempty"`
+	VersionInitialized   bool   `json:"version_initialized,omitempty"`
+	VersionSnapshot      bool   `json:"version_snapshot,omitempty"`
+	CipherSuites         string `json:"cipher_suites"`
+	AllowLegacy          string `json:"allow_legacy"`
+	AllowInsecure        string `json:"allow_insecure"`
+	Groups               string `json:"groups"`
+	DisableHybrid        string `json:"disable_hybrid"`
+	SignatureMode        string `json:"signature_mode,omitempty"`
+	SignatureSchemes     string `json:"signature_schemes,omitempty"`
+	SignatureInitialized bool   `json:"signature_initialized,omitempty"`
 }
 
 // Marshal validates and encodes a configuration as indented JSON.
@@ -367,6 +370,21 @@ func validateCAPEM(data []byte) error {
 }
 
 func (settings TLSSettings) validate() error {
+	if settings.SignatureMode != "" && settings.SignatureMode != "default" && settings.SignatureMode != "explicit" {
+		return fmt.Errorf("unsupported TLS signature-scheme mode %q", settings.SignatureMode)
+	}
+	if settings.SignatureMode == "" && (settings.SignatureSchemes != "" || settings.SignatureInitialized) {
+		return fmt.Errorf("TLS signature-scheme selections require an explicit mode")
+	}
+	if settings.SignatureSchemes != "" {
+		schemes, explicit, err := httpscheck.ParseSignatureSchemes(settings.SignatureSchemes)
+		if err != nil {
+			return err
+		}
+		if !explicit || len(schemes) == 0 {
+			return fmt.Errorf("saved TLS signature schemes must be named selections")
+		}
+	}
 	versions, err := settings.ActiveVersions()
 	if err != nil {
 		return err

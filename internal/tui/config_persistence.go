@@ -141,12 +141,16 @@ func (m *Model) applyInputSnapshot(snapshot inputSnapshot) {
 	m.versionSelections = snapshot.settings.Versions
 	m.versionInitialized = snapshot.settings.VersionInitialized
 	m.versionSnapshot = snapshot.settings.VersionSnapshot
+	m.signatureMode = snapshot.settings.SignatureMode
+	m.signatureSelections = snapshot.settings.SignatureSchemes
+	m.signatureInitialized = snapshot.settings.SignatureInitialized
 	m.tlsInputs[2].SetValue(snapshot.settings.CipherSuites)
 	m.tlsInputs[3].SetValue(snapshot.settings.AllowLegacy)
 	m.tlsInputs[4].SetValue(snapshot.settings.AllowInsecure)
 	m.tlsInputs[5].SetValue(snapshot.settings.Groups)
 	m.tlsInputs[6].SetValue(snapshot.settings.DisableHybrid)
 	m.tlsInputs[7].SetValue(snapshot.discoveryVersions)
+	m.tlsInputs[8].SetValue(signatureSelectorInput(m.signatureMode, m.signatureSelections))
 	m.configOperation = snapshot.operation
 	m.embeddedCAPEM = append([]byte(nil), snapshot.embeddedCAPEM...)
 	m.hasEmbeddedCA = snapshot.hasEmbeddedCA

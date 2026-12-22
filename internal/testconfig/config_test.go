@@ -94,6 +94,72 @@ func TestDiscoveryConfigurationRoundTrip(t *testing.T) {
 	}
 }
 
+func TestSignatureSchemeSelectionPersistsForBothOperationsAndBackends(t *testing.T) {
+	for _, backend := range []httpscheck.Backend{httpscheck.BackendGo, httpscheck.BackendOpenSSL} {
+		for _, operation := range []Operation{HTTPSOperation, DiscoveryOperation} {
+			config := Config{
+				FormatVersion: CurrentFormatVersion,
+				Operation:     operation,
+				Backend:       backend,
+				URL:           "https://example.test/",
+				TrustPolicy:   TrustSystem,
+				TLS: TLSSettings{
+					SignatureMode: "explicit", SignatureSchemes: "rsa_pss_rsae_sha256,ed25519",
+					SignatureInitialized: true,
+				},
+				DiscoveryVersions: "1.2",
+			}
+			data, err := Marshal(config)
+			if err != nil {
+				t.Fatalf("%s/%s marshal: %v", backend, operation, err)
+			}
+			loaded, err := Unmarshal(data)
+			if err != nil || loaded.Backend != backend || loaded.Operation != operation || loaded.TLS != config.TLS {
+				t.Fatalf("%s/%s round trip = %+v, %v", backend, operation, loaded, err)
+			}
+		}
+	}
+}
+
+func TestSignatureSchemeSelectionRejectsUnknownAndDuplicateNames(t *testing.T) {
+	for _, selection := range []string{"unknown_scheme", "ed25519,ed25519", "none", "default"} {
+		config := Config{
+			FormatVersion: CurrentFormatVersion,
+			Operation:     HTTPSOperation,
+			URL:           "https://example.test/",
+			TrustPolicy:   TrustSystem,
+			TLS: TLSSettings{
+				SignatureMode: "explicit", SignatureSchemes: selection,
+				SignatureInitialized: true,
+			},
+		}
+		if _, err := Marshal(config); err == nil || !strings.Contains(err.Error(), "signature scheme") {
+			t.Fatalf("selection %q should be rejected: %v", selection, err)
+		}
+	}
+}
+
+func TestDefaultSignatureModeRetainsPriorExplicitSchemes(t *testing.T) {
+	config := Config{
+		FormatVersion: CurrentFormatVersion,
+		Operation:     HTTPSOperation,
+		URL:           "https://example.test/",
+		TrustPolicy:   TrustSystem,
+		TLS: TLSSettings{
+			SignatureMode: "default", SignatureSchemes: "ed25519",
+			SignatureInitialized: true,
+		},
+	}
+	data, err := Marshal(config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := Unmarshal(data)
+	if err != nil || loaded.TLS.SignatureMode != "default" || loaded.TLS.SignatureSchemes != "ed25519" {
+		t.Fatalf("default mode lost its inactive explicit selection: %+v, %v", loaded.TLS, err)
+	}
+}
+
 func TestDiscoveryConfigurationVersionValidation(t *testing.T) {
 	tests := []struct {
 		name     string

@@ -52,8 +52,22 @@ func (m Model) inputSnapshot(options httpscheck.TLSOptions) inputSnapshot {
 			CipherSuites: m.tlsInputs[2].Value(), AllowLegacy: m.tlsInputs[3].Value(),
 			AllowInsecure: m.tlsInputs[4].Value(), Groups: m.tlsInputs[5].Value(),
 			DisableHybrid: m.tlsInputs[6].Value(),
+			SignatureMode: m.signatureMode, SignatureSchemes: m.signatureSelections,
+			SignatureInitialized: m.signatureInitialized,
 		},
 		operation: m.configOperation, discoveryVersions: m.tlsInputs[7].Value(),
+	}
+	value := strings.TrimSpace(m.tlsInputs[8].Value())
+	if value == "" || strings.EqualFold(value, "default") {
+		snapshot.settings.SignatureMode = "default"
+	} else {
+		snapshot.settings.SignatureMode = "explicit"
+		if !strings.EqualFold(value, "none") {
+			snapshot.settings.SignatureSchemes = value
+		} else {
+			snapshot.settings.SignatureSchemes = ""
+		}
+		snapshot.settings.SignatureInitialized = true
 	}
 	if snapshot.settings.VersionMode == "" && snapshot.settings.Minimum == "" &&
 		snapshot.settings.Maximum == "" && snapshot.discoveryVersions == "" {

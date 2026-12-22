@@ -22,6 +22,9 @@ type TLSOptions struct {
 	// Groups nil uses Go defaults; an empty selection is invalid.
 	Groups        []tls.CurveID
 	DisableHybrid bool
+	// SignatureSchemes nil uses backend defaults; an empty selection is invalid
+	// when TLS 1.2 or newer is active.
+	SignatureSchemes []uint16
 }
 
 // ValidateVersions checks whether the selected versions can be offered.

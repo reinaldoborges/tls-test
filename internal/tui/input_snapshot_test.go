@@ -28,7 +28,7 @@ func TestInputSnapshotProjectsReusableConfiguration(t *testing.T) {
 		URL:               "https://example.test/path?query=value",
 		TrustPolicy:       testconfig.TrustCustomOnly,
 		AdditionalCAPEM:   []byte("resolved CA PEM"),
-		TLS:               testconfig.TLSSettings{Minimum: "1.2", Maximum: "1.3", CipherSuites: "TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256", AllowLegacy: "true", AllowInsecure: "false", Groups: "X25519", DisableHybrid: "true"},
+		TLS:               testconfig.TLSSettings{Minimum: "1.2", Maximum: "1.3", CipherSuites: "TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256", AllowLegacy: "true", AllowInsecure: "false", Groups: "X25519", DisableHybrid: "true", SignatureMode: "default"},
 		DiscoveryVersions: "1.2,1.3",
 	}
 	config := model.inputSnapshot(httpscheck.TLSOptions{}).testConfig(ca)
@@ -72,6 +72,7 @@ func TestReusableConfigurationProjectsEditableInputs(t *testing.T) {
 			}
 			got := model.inputSnapshot(httpscheck.TLSOptions{}).testConfig(model.embeddedCAPEM)
 			config.AdditionalCAPEM = tc.ca
+			config.TLS.SignatureMode = "default"
 			if !reflect.DeepEqual(got, config) {
 				t.Fatalf("round trip = %#v; want %#v", got, config)
 			}

@@ -179,6 +179,10 @@ func (s *Service) Run(ctx context.Context, config Config) Result {
 		return result
 	}
 	result.Warnings = warnings
+	if err := config.TLS.validateSignatureSchemes(maxVersion); err != nil {
+		result.Failure = &Failure{Stage: StageInput, Message: err.Error()}
+		return result
+	}
 	groups, suites, err := config.TLS.keyExchangeSettings(maxVersion)
 	if err != nil {
 		result.Failure = &Failure{Stage: StageInput, Message: err.Error()}
