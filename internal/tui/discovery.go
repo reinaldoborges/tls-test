@@ -9,6 +9,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"github.com/reinaldoborges/tls-test/internal/discoveryversions"
 	"github.com/reinaldoborges/tls-test/internal/httpscheck"
+	"github.com/reinaldoborges/tls-test/internal/testconfig"
 )
 
 type discoveryService interface {
@@ -25,7 +26,7 @@ func (m Model) startDiscovery() (tea.Model, tea.Cmd) {
 		m.result = nil
 		return m, nil
 	}
-	options, err := parseTLSInputs(m.tlsInputs)
+	options, err := m.tlsOptions()
 	snapshot := m.inputSnapshot(options)
 	config := httpscheck.DiscoveryConfig{Config: snapshot.httpsConfig()}
 	if err == nil {
@@ -64,6 +65,13 @@ func (m Model) startDiscovery() (tea.Model, tea.Cmd) {
 }
 
 func (s inputSnapshot) discoveryConfig() (httpscheck.DiscoveryConfig, error) {
+	if s.settings.VersionMode == "default" {
+		return httpscheck.DiscoveryConfig{Config: s.httpsConfig(), DefaultVersions: true}, nil
+	}
+	if s.settings.VersionMode != "" {
+		versions, err := s.settings.ActiveVersions()
+		return httpscheck.DiscoveryConfig{Config: s.httpsConfig(), Versions: versions}, err
+	}
 	versions, err := parseDiscoveryVersions(s.discoveryVersions)
 	return httpscheck.DiscoveryConfig{Config: s.httpsConfig(), Versions: versions}, err
 }
@@ -90,6 +98,39 @@ func parseDiscoveryVersions(value string) ([]uint16, error) {
 	return versions, err
 }
 
+func (m Model) discoveryCombinationCount() (int, bool) {
+	versions := 1
+	if m.versionMode == "explicit" {
+		selected, err := parseDiscoveryVersions(m.versionSelections)
+		if err != nil || len(selected) == 0 {
+			return 0, false
+		}
+		versions = len(selected)
+	} else if m.versionMode == "" && m.tlsInputs[7].Value() != "" {
+		selected, err := parseDiscoveryVersions(m.tlsInputs[7].Value())
+		if err != nil || len(selected) == 0 {
+			return 0, false
+		}
+		versions = len(selected)
+	}
+	suites, explicitSuites, err := testconfig.ParseCipherSuites(m.tlsInputs[2].Value())
+	if err != nil || explicitSuites && len(suites) == 0 {
+		return 0, false
+	}
+	groups, explicitGroups, err := testconfig.ParseGroups(m.tlsInputs[5].Value())
+	if err != nil || explicitGroups && len(groups) == 0 {
+		return 0, false
+	}
+	suiteCount, groupCount := 1, 1
+	if explicitSuites {
+		suiteCount = len(suites)
+	}
+	if explicitGroups {
+		groupCount = len(groups)
+	}
+	return versions * suiteCount * groupCount, true
+}
+
 func writeDiscovery(content *strings.Builder, result httpscheck.DiscoveryResult) {
 	fmt.Fprintf(content, "\nDiscovery: max %d attempts, %s total, %s per attempt.\n", result.MaxAttempts, result.MaxDuration, httpscheck.DiscoveryAttemptTimeout)
 	content.WriteString("Only selected combinations are tested; TLS 1.3 cipher enumeration is unsupported. A rejection is not server-wide non-support.\n")
@@ -114,7 +155,11 @@ func writeDiscovery(content *strings.Builder, result httpscheck.DiscoveryResult)
 			actualGroup += " (" + observation.Actual.NegotiatedGroup.Reason + ")"
 		}
 		fmt.Fprintf(content, "Outcome: %s\n", observation.Outcome)
-		fmt.Fprintf(content, "Requested TLS version: %s\n", tls.VersionName(observation.Version))
+		version := "default offer"
+		if observation.Version != 0 {
+			version = tls.VersionName(observation.Version)
+		}
+		fmt.Fprintf(content, "Requested TLS version: %s\n", version)
 		fmt.Fprintf(content, "Requested cipher suite: %s\n", suite)
 		fmt.Fprintf(content, "Requested key exchange group: %s\n", group)
 		fmt.Fprintf(content, "Actual TLS version: %s\n", availableOrUnavailable(observation.Actual.Version))

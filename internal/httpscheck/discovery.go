@@ -36,10 +36,13 @@ const (
 // DiscoveryConfig tests each selected version against the selected older
 // suites and groups. Nil suite or group selections use Go's defaults.
 type DiscoveryConfig struct {
-	Config      Config
-	Versions    []uint16
-	MaxAttempts int
-	MaxDuration time.Duration
+	Config   Config
+	Versions []uint16
+	// DefaultVersions performs a default version offer in each combination,
+	// rather than enumerating individual versions.
+	DefaultVersions bool
+	MaxAttempts     int
+	MaxDuration     time.Duration
 }
 
 // DiscoveryObservation records one attempted TLS parameter combination.
@@ -66,7 +69,7 @@ type DiscoveryResult struct {
 // Discover performs only direct, fresh TLS handshakes, never HTTP requests.
 func (s *Service) Discover(ctx context.Context, config DiscoveryConfig) DiscoveryResult {
 	result := DiscoveryResult{Backend: SelectedBackend(config.Config.Backend), MaxAttempts: config.MaxAttempts, MaxDuration: config.MaxDuration, DisableHybrid: config.Config.TLS.DisableHybrid}
-	if err := validateBackend(config.Config.Backend); err != nil {
+	if err := ValidateBackend(config.Config.Backend); err != nil {
 		result.Stopped = err.Error()
 		return result
 	}
@@ -85,7 +88,7 @@ func (s *Service) Discover(ctx context.Context, config DiscoveryConfig) Discover
 		result.Stopped = err.Error()
 		return result
 	}
-	minVersion, maxVersion, warnings, err := config.Config.TLS.versionRange()
+	minVersion, maxVersion, warnings, err := config.Config.TLS.versionBounds()
 	if err != nil {
 		result.Stopped = err.Error()
 		return result
@@ -99,15 +102,38 @@ func (s *Service) Discover(ctx context.Context, config DiscoveryConfig) Discover
 		result.Stopped = "local trust error: " + err.Error()
 		return result
 	}
-	if len(config.Versions) == 0 {
+	if config.DefaultVersions && (len(config.Versions) != 0 || config.Config.TLS.Versions != nil ||
+		config.Config.TLS.MinVersion != 0 || config.Config.TLS.MaxVersion != 0) {
+		result.Stopped = "default TLS versions cannot be combined with an explicit version selection or range"
+		return result
+	}
+	if len(config.Versions) == 0 && !config.DefaultVersions {
 		result.Stopped = "select at least one TLS version"
 		return result
 	}
+	selected := make(map[uint16]bool, len(config.Config.TLS.Versions))
+	for _, v := range config.Config.TLS.Versions {
+		selected[v] = true
+	}
+	seen := make(map[uint16]bool, len(config.Versions))
 	for _, v := range config.Versions {
 		if v < minVersion || v > maxVersion || v < tls.VersionTLS10 || v > tls.VersionTLS13 {
 			result.Stopped = "selected version is outside the configured TLS range"
 			return result
 		}
+		if config.Config.TLS.Versions != nil && seen[v] {
+			result.Stopped = "duplicate selected TLS version"
+			return result
+		}
+		seen[v] = true
+		if config.Config.TLS.Versions != nil && !selected[v] {
+			result.Stopped = "selected version is outside the configured TLS selection"
+			return result
+		}
+	}
+	if config.Config.TLS.Versions != nil && len(seen) != len(selected) {
+		result.Stopped = "discovery versions do not include the entire configured TLS selection"
+		return result
 	}
 	if config.Config.TLS.CipherSuites != nil && len(config.Config.TLS.CipherSuites) == 0 {
 		result.Stopped = "empty cipher suite selection is invalid for discovery"
@@ -132,7 +158,11 @@ func (s *Service) Discover(ctx context.Context, config DiscoveryConfig) Discover
 		port = "443"
 	}
 	address := net.JoinHostPort(target.Hostname(), port)
-	for _, version := range config.Versions {
+	versions := config.Versions
+	if config.DefaultVersions {
+		versions = []uint16{0}
+	}
+	for _, version := range versions {
 		for _, suite := range suites {
 			for _, group := range groups {
 				if err := ctx.Err(); err != nil {
@@ -145,17 +175,20 @@ func (s *Service) Discover(ctx context.Context, config DiscoveryConfig) Discover
 				}
 				observation := DiscoveryObservation{Version: version, CipherSuite: suite, Group: group}
 				options := config.Config.TLS
-				options.MinVersion, options.MaxVersion = version, version
+				if version != 0 {
+					options.MinVersion, options.MaxVersion = 0, 0
+					options.Versions = []uint16{version}
+				}
 				if suite != 0 {
 					options.CipherSuites = []uint16{suite}
 				}
 				if group != 0 {
 					options.Groups = []tls.CurveID{group}
 				}
-				_, _, _, err := options.versionRange()
+				min, max, _, err := options.versionRange()
 				if err == nil {
 					var cipherWarnings []string
-					cipherWarnings, err = options.validateCiphers(version, version)
+					cipherWarnings, err = options.validateCiphers(min, max)
 					for _, warning := range cipherWarnings {
 						if !containsWarning(result.Warnings, warning) {
 							result.Warnings = append(result.Warnings, warning)
@@ -165,13 +198,13 @@ func (s *Service) Discover(ctx context.Context, config DiscoveryConfig) Discover
 				var curves []tls.CurveID
 				var ciphers []uint16
 				if err == nil {
-					curves, ciphers, err = options.keyExchangeSettings(version)
+					curves, ciphers, err = options.keyExchangeSettings(max)
 				}
 				if err != nil {
 					observation.Outcome, observation.Detail = DiscoveryLocalLimit, err.Error()
 				} else {
 					attemptCtx, attemptCancel := context.WithTimeout(ctx, DiscoveryAttemptTimeout)
-					observation = discoverHandshake(attemptCtx, address, target.Hostname(), roots, config.Config.SkipVerification, curves, ciphers, observation)
+					observation = discoverHandshake(attemptCtx, address, target.Hostname(), roots, config.Config.SkipVerification, curves, ciphers, min, max, observation)
 					attemptCancel()
 				}
 				result.Observations = append(result.Observations, observation)
@@ -194,7 +227,7 @@ func containsWarning(warnings []string, warning string) bool {
 	return false
 }
 
-func discoverHandshake(ctx context.Context, address, hostname string, roots *x509.CertPool, skip bool, curves []tls.CurveID, ciphers []uint16, observation DiscoveryObservation) DiscoveryObservation {
+func discoverHandshake(ctx context.Context, address, hostname string, roots *x509.CertPool, skip bool, curves []tls.CurveID, ciphers []uint16, min, max uint16, observation DiscoveryObservation) DiscoveryObservation {
 	raw, err := (&net.Dialer{}).DialContext(ctx, "tcp", address)
 	if err != nil {
 		observation.Outcome, observation.Detail = discoveryError(err), err.Error()
@@ -202,7 +235,7 @@ func discoverHandshake(ctx context.Context, address, hostname string, roots *x50
 	}
 	conn := tls.Client(raw, &tls.Config{
 		ServerName: hostname, RootCAs: roots, InsecureSkipVerify: skip,
-		MinVersion: observation.Version, MaxVersion: observation.Version,
+		MinVersion: min, MaxVersion: max,
 		CipherSuites: ciphers, CurvePreferences: curves,
 	})
 	defer conn.Close()
@@ -216,7 +249,7 @@ func discoverHandshake(ctx context.Context, address, hostname string, roots *x50
 		observation.Outcome, observation.Detail = discoveryError(err), err.Error()
 		return observation
 	}
-	if state.Version != observation.Version ||
+	if (observation.Version != 0 && state.Version != observation.Version) ||
 		(observation.CipherSuite != 0 && state.CipherSuite != observation.CipherSuite) ||
 		(observation.Group != 0 && state.CurveID != observation.Group) {
 		observation.Outcome = DiscoveryInconclusive

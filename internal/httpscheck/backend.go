@@ -18,7 +18,8 @@ func SelectedBackend(backend Backend) Backend {
 	return backend
 }
 
-func validateBackend(backend Backend) error {
+// ValidateBackend reports whether the selected backend is available.
+func ValidateBackend(backend Backend) error {
 	switch SelectedBackend(backend) {
 	case BackendGo:
 		return nil

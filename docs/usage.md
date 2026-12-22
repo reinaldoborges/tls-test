@@ -52,7 +52,7 @@ The application starts on Configuration and makes no network request until
 Start is activated.
 
 The interface can save and load HTTPS or discovery configurations. Switching
-operations retains shared TLS/trust settings and discovery-specific versions.
+operations retains the shared TLS version selection and trust settings.
 The Backend control selects Go (the default) or OpenSSL for either operation.
 OpenSSL is not implemented yet: selecting it produces a local error before
 networking, with no automatic fallback. Select Go to run a test. The selected
@@ -84,10 +84,19 @@ The screen warns before the test and marks its outcome unverified. The choice
 resets to system trust after starting that test. Peer certificates and verified
 chains are reported separately; verification does not check revocation, and
 the TLS handshake signature scheme is unavailable through Go's TLS API.
-Use Tab to access TLS controls. The default range is TLS 1.2–1.3. Enter
-minimum and maximum versions (1.0, 1.1, 1.2 or 1.3); the range includes every
-intermediate version. SSL is unsupported. TLS 1.0 and 1.1 are obsolete and
-require an explicit `yes` opt-in.
+Use Tab to focus TLS versions and Enter to open the selector. Press `d` for
+backend defaults or `e` for an explicit set, Up/Down to move, Space to toggle,
+`/` to filter, Enter to apply, and Esc to cancel. Enter or Esc ends filtering
+without clearing it. Filtering preserves hidden selections and switching to
+defaults retains the explicit list. The known Go default snapshot, TLS
+1.2–1.3, pre-fills the first explicit selection; it is labeled as a snapshot.
+OpenSSL is unavailable, so its defaults are not assumed. The selected mode
+and explicit list are saved with the configuration.
+
+Go HTTPS tests require a contiguous explicit selection and reject gaps before
+connecting; discovery can probe noncontiguous versions separately. SSL is
+unsupported. TLS 1.0 and 1.1 are obsolete and require an explicit `yes`
+legacy opt-in before selection.
 
 Use Ctrl+L to show the implemented TLS 1.0–1.2 cipher catalog and Ctrl+N to
 page through it. Enter comma-separated exact suite names, `default`, or `none`.
@@ -115,13 +124,12 @@ server non-support.
 
 ## Server capability discovery
 
-Select Server capability discovery in Configuration, enter the desired
-discovery versions as a comma-separated list, and use the shared version range,
-suite, group, legacy, insecure-suite and trust controls. Activate the focused
+Select Server capability discovery in Configuration and use the shared version
+selector, suite, group, legacy, insecure-suite and trust controls. Activate the focused
 Start button to begin; Ctrl+X cancels discovery only. Startup, editing,
 navigation and loading never connect. Ctrl+S does not start an operation. The
-configured range bounds
-the selected versions. Explicit suites and groups are tested as individual
+version selector offers either a single default offer or the exact selected
+versions as separate probes. Explicit suites and groups are tested as individual
 combinations; `default` uses the ordinary offer, subject to the other
 restrictions, instead of enumerating it. Discovery connects directly to the URL
 host and port using fresh TLS handshakes, without session reuse or HTTP
@@ -212,7 +220,7 @@ the fixture result and guarded Export action.
 While the HTTPS operation is active, resize below 80 columns or 25 rows and
 verify resize guidance replaces the pane while the request continues; restore
 the minimum size and inspect its report. Then select Server capability
-discovery, set versions to `1.2,1.3`, and start it against the same fixture.
+discovery, select explicit TLS 1.2 and 1.3, and start it against the same fixture.
 After roughly four seconds, press Ctrl+X while the second delayed handshake is
 active; verify the completed observation is retained and cancellation is
 reported. Ctrl+C quits even below the minimum. This check uses only the

@@ -132,6 +132,7 @@ type ControlPaneModel struct {
 	reportSearching      bool
 	reportQuery          string
 	reportSearchMessage  string
+	selector             *capabilitySelector
 }
 
 // NewControlPaneModel creates the control-pane interface used by the application.
@@ -199,6 +200,13 @@ func (m ControlPaneModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.KeyPressMsg:
 		return m.updateKey(message)
 	case tea.PasteMsg:
+		if m.selector != nil {
+			if m.selector.searching {
+				m.selector.query += message.Content
+				m.selector.cursor = 0
+			}
+			return m, nil
+		}
 		if m.reportSearching {
 			m.reportQuery += message.Content
 			return m, nil
@@ -236,6 +244,13 @@ func (m ControlPaneModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 }
 
 func (m ControlPaneModel) updateKey(message tea.KeyPressMsg) (tea.Model, tea.Cmd) {
+	if m.selector != nil {
+		if message.Code == 'c' && message.Mod&tea.ModCtrl != 0 {
+			return m, tea.Quit
+		}
+		m.updateSelector(message)
+		return m, nil
+	}
 	if m.persistence.mode != persistenceInactive {
 		next, command := m.Model.updatePersistence(message)
 		m.Model = next.(Model)
@@ -327,6 +342,9 @@ func (m ControlPaneModel) updateKey(message tea.KeyPressMsg) (tea.Model, tea.Cmd
 	switch {
 	case message.Code == tea.KeyEnter:
 		switch m.focus {
+		case controlPaneMinimumFocus:
+			m.openVersionSelector()
+			return m, nil
 		case controlPaneOperationFocus:
 			m.toggleOperation()
 			return m, nil
@@ -385,7 +403,7 @@ func (m ControlPaneModel) updateFocusedInput(message tea.Msg) (tea.Model, tea.Cm
 			m.validation = ""
 		}
 		return m, command
-	case controlPaneMinimumFocus, controlPaneMaximumFocus, controlPaneCipherFocus,
+	case controlPaneMaximumFocus, controlPaneCipherFocus,
 		controlPaneLegacyFocus, controlPaneInsecureFocus, controlPaneHybridFocus:
 		index := m.focus - controlPaneMinimumFocus
 		previous := m.tlsInputs[index].Value()
@@ -438,7 +456,7 @@ func (m ControlPaneModel) moveFocus(backward bool) (tea.Model, tea.Cmd) {
 
 func (m ControlPaneModel) focusOrder() []int {
 	fields := []int{
-		controlPaneURLFocus, controlPaneMinimumFocus, controlPaneMaximumFocus,
+		controlPaneURLFocus, controlPaneMinimumFocus,
 		controlPaneCipherFocus, controlPaneLegacyFocus, controlPaneInsecureFocus,
 		controlPaneGroupsFocus, controlPaneHybridFocus, controlPaneTrustFocus,
 	}
@@ -446,7 +464,7 @@ func (m ControlPaneModel) focusOrder() []int {
 		fields = append(fields, controlPaneCAFocus)
 	}
 	fields = append(fields, controlPaneBackendFocus, controlPaneOperationFocus)
-	if m.configOperation == testconfig.DiscoveryOperation {
+	if m.configOperation == testconfig.DiscoveryOperation && m.versionMode == "" && m.tlsInputs[7].Value() != "" {
 		fields = append(fields, controlPaneDiscoveryVersionsFocus)
 	}
 	return append(fields, controlPaneStartFocus, controlPaneSaveFocus, controlPaneLoadFocus)
@@ -462,7 +480,7 @@ func (m *ControlPaneModel) setFocus(focus int) {
 	switch focus {
 	case controlPaneURLFocus:
 		m.input.Focus()
-	case controlPaneMinimumFocus, controlPaneMaximumFocus, controlPaneCipherFocus,
+	case controlPaneMaximumFocus, controlPaneCipherFocus,
 		controlPaneLegacyFocus, controlPaneInsecureFocus, controlPaneHybridFocus:
 		m.tlsInputs[focus-controlPaneMinimumFocus].Focus()
 	case controlPaneCAFocus:
@@ -476,7 +494,7 @@ func (m ControlPaneModel) focusCommand() tea.Cmd {
 	switch m.focus {
 	case controlPaneURLFocus:
 		return m.input.Focus()
-	case controlPaneMinimumFocus, controlPaneMaximumFocus, controlPaneCipherFocus,
+	case controlPaneMaximumFocus, controlPaneCipherFocus,
 		controlPaneLegacyFocus, controlPaneInsecureFocus, controlPaneHybridFocus:
 		return m.tlsInputs[m.focus-controlPaneMinimumFocus].Focus()
 	case controlPaneCAFocus:
@@ -607,7 +625,7 @@ func (m *ControlPaneModel) prepareStartSnapshot() (inputSnapshot, string, error)
 	if reason != urlpolicy.ReasonNone {
 		return inputSnapshot{}, "", errors.New(controlPaneValidationMessage(reason))
 	}
-	options, err := parseTLSInputs(m.tlsInputs)
+	options, err := m.tlsOptions()
 	if err != nil {
 		return inputSnapshot{}, "", err
 	}
@@ -677,6 +695,9 @@ func (m ControlPaneModel) startDiscovery() (tea.Model, tea.Cmd) {
 }
 
 func validateControlPaneRunConfig(snapshot inputSnapshot) error {
+	if err := httpscheck.ValidateBackend(snapshot.backend); err != nil {
+		return err
+	}
 	var ca []byte
 	if snapshot.trust.usesCA() {
 		var err error
@@ -689,7 +710,10 @@ func validateControlPaneRunConfig(snapshot inputSnapshot) error {
 			}
 		}
 	}
-	return snapshot.testConfig(ca).Validate()
+	if err := snapshot.testConfig(ca).Validate(); err != nil {
+		return err
+	}
+	return snapshot.tls.ValidateVersions(snapshot.operation == testconfig.DiscoveryOperation)
 }
 
 // View renders the boxed navigation rail and the selected control-pane area.
@@ -859,6 +883,9 @@ func (m ControlPaneModel) navigationRail() string {
 }
 
 func (m ControlPaneModel) configurationContent() string {
+	if m.selector != nil {
+		return m.selectorContent()
+	}
 	if m.focus == controlPaneGroupsFocus {
 		return m.groupSelectionContent()
 	}
@@ -893,7 +920,26 @@ func (m ControlPaneModel) configurationContent() string {
 		out.WriteString(controlPaneStyles.warning.Render("Input error: " + m.validation))
 	}
 	out.WriteString("\n\n")
-	for index := 0; index < 5; index++ {
+	mode := m.versionMode
+	if mode == "" {
+		mode = "default"
+		if m.tlsInputs[0].Value() != "" || m.tlsInputs[1].Value() != "" {
+			mode = "legacy range"
+		}
+	}
+	selections := m.versionSelections
+	if mode == "legacy range" {
+		selections = m.tlsInputs[0].Value() + "–" + m.tlsInputs[1].Value()
+	}
+	if selections == "" {
+		selections = "no explicit selections saved"
+	}
+	writeControlField(&out, m.focus == controlPaneMinimumFocus,
+		fmt.Sprintf("TLS versions: %s (%s) [Enter to select]", mode, selections))
+	if problem := m.versionCategoryStatus(); problem != "" {
+		fmt.Fprintf(&out, "  TLS versions: %s\n", problem)
+	}
+	for index := 2; index < 5; index++ {
 		writeControlField(&out, m.focus == controlPaneMinimumFocus+index, m.tlsInputs[index].View())
 	}
 	groups := m.tlsInputs[5].Value()
@@ -902,14 +948,14 @@ func (m ControlPaneModel) configurationContent() string {
 	}
 	fmt.Fprintf(&out, "\nGroups: %s", groups)
 	writeControlField(&out, m.focus == controlPaneHybridFocus, m.tlsInputs[6].View())
-	if m.configOperation == testconfig.DiscoveryOperation {
+	if m.configOperation == testconfig.DiscoveryOperation && m.versionMode == "" && m.tlsInputs[7].Value() != "" {
 		writeControlField(&out, m.focus == controlPaneDiscoveryVersionsFocus, m.tlsInputs[7].View())
 		out.WriteString("Discovery TLS versions must be explicit and inside the selected TLS range.\n")
 	}
 	if m.trust.usesCA() {
 		writeControlField(&out, m.focus == controlPaneCAFocus, m.caInput.View())
 	}
-	out.WriteString("\nTLS versions form a contiguous range; SSL and individual TLS 1.3 cipher selection are unsupported.")
+	out.WriteString("\nGo HTTPS requires contiguous selections; discovery probes explicit versions separately. SSL is unsupported.")
 	out.WriteString("\nLegacy TLS/insecure suites require explicit opt-in; local policy and compatibility checks still apply.")
 	out.WriteString("\nCtrl+L toggles the older-suite catalog; Ctrl+N advances its page.")
 	out.WriteString("\nLeft/Right edits text fields; Tab/Shift+Tab and Up/Down move focus.")
@@ -922,6 +968,13 @@ func (m ControlPaneModel) configurationContent() string {
 	}
 	out.WriteByte('\n')
 	if m.configOperation == testconfig.DiscoveryOperation {
+		if count, ok := m.discoveryCombinationCount(); ok {
+			fmt.Fprintf(&out, "Requested combinations: %d", count)
+			if count > httpscheck.DiscoveryMaxAttempts {
+				fmt.Fprintf(&out, "; limit %d means some may be unattempted", httpscheck.DiscoveryMaxAttempts)
+			}
+			out.WriteString(".\n")
+		}
 		out.WriteString("WARNING: Discovery makes multiple TLS connections (up to ")
 		fmt.Fprintf(&out, "%d in %d seconds)", httpscheck.DiscoveryMaxAttempts,
 			int(httpscheck.DiscoveryMaxDuration.Seconds()))
@@ -1035,8 +1088,8 @@ func (m ControlPaneModel) reportContent() string {
 		if m.exportMessage != "" {
 			fmt.Fprintf(&out, "%s\n", m.exportMessage)
 		}
-		fmt.Fprintf(&out, "Requested TLS: %s–%s; ciphers: %s\n",
-			defaultValue(m.discoveryConfig.Config.TLS.MinVersion), defaultValue(m.discoveryConfig.Config.TLS.MaxVersion),
+		fmt.Fprintf(&out, "Requested TLS: %s; ciphers: %s\n",
+			requestedTLSVersions(m.discoveryConfig.Config.TLS),
 			requestedCipherSuites(m.discoveryConfig.Config.TLS.CipherSuites))
 		fmt.Fprintf(&out, "Requested groups: %s; hybrid disabled: %t\n",
 			requestedGroups(m.discoveryConfig.Config.TLS.Groups), m.discoveryConfig.Config.TLS.DisableHybrid)
@@ -1045,6 +1098,9 @@ func (m ControlPaneModel) reportContent() string {
 		versions := make([]string, 0, len(m.discoveryConfig.Versions))
 		for _, version := range m.discoveryConfig.Versions {
 			versions = append(versions, tls.VersionName(version))
+		}
+		if m.discoveryConfig.DefaultVersions {
+			versions = append(versions, "default offer (not an exhaustive inventory)")
 		}
 		fmt.Fprintf(&out, "Requested discovery TLS versions: %s\n", strings.Join(versions, ", "))
 		fmt.Fprintf(&out, "Trust policy: %s\n", trustForConfig(m.discoveryConfig.Config))

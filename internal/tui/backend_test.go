@@ -78,7 +78,7 @@ func TestBackendIdentifiedInReports(t *testing.T) {
 	}
 }
 
-func TestSelectedOpenSSLIsUsedForBothStarts(t *testing.T) {
+func TestSelectedOpenSSLIsRejectedAtBothStarts(t *testing.T) {
 	for _, operation := range []testconfig.Operation{testconfig.HTTPSOperation, testconfig.DiscoveryOperation} {
 		t.Run(string(operation), func(t *testing.T) {
 			m := NewControlPaneModel(httpscheck.NewService())
@@ -88,13 +88,8 @@ func TestSelectedOpenSSLIsUsedForBothStarts(t *testing.T) {
 			m.tlsInputs[7].SetValue("1.2")
 			m = focusControlPaneStart(t, m)
 			m, command := pressControlPaneKey(t, m, tea.KeyEnter)
-			if command == nil {
-				t.Fatal("start did not schedule an operation")
-			}
-			m, _ = applyControlPaneCommand(t, m, command)
-			if text := m.reportContent(); !strings.Contains(text, "Backend: openssl") ||
-				!strings.Contains(text, "OpenSSL backend is not implemented") {
-				t.Fatalf("backend failure not reported: %s", text)
+			if command != nil || !strings.Contains(m.validation, "OpenSSL backend is not implemented") {
+				t.Fatalf("backend failure not reported before Start: %s", m.validation)
 			}
 		})
 	}

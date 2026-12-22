@@ -20,35 +20,39 @@ type Service interface {
 
 // Model is the state of the TLS test terminal interface.
 type Model struct {
-	service         Service
-	input           textinput.Model
-	caInput         textinput.Model
-	trust           trustMode
-	backend         httpscheck.Backend
-	tlsInputs       []textinput.Model
-	focused         int
-	catalog         bool
-	catalogPage     int
-	width           int
-	height          int
-	scroll          int
-	result          *httpscheck.Result
-	discovery       *httpscheck.DiscoveryResult
-	cancelDiscovery context.CancelFunc
-	running         bool
-	focusCmd        tea.Cmd
-	reportConfig    httpscheck.Config
-	discoveryConfig httpscheck.DiscoveryConfig
-	exportInput     textinput.Model
-	exporting       bool
-	exportConfirm   bool
-	exportHeaders   bool
-	exportQueries   bool
-	exportMessage   string
-	persistence     persistencePrompt
-	configOperation testconfig.Operation
-	embeddedCAPEM   []byte
-	hasEmbeddedCA   bool
+	service            Service
+	input              textinput.Model
+	caInput            textinput.Model
+	trust              trustMode
+	backend            httpscheck.Backend
+	tlsInputs          []textinput.Model
+	versionMode        string
+	versionSelections  string
+	versionInitialized bool
+	versionSnapshot    bool
+	focused            int
+	catalog            bool
+	catalogPage        int
+	width              int
+	height             int
+	scroll             int
+	result             *httpscheck.Result
+	discovery          *httpscheck.DiscoveryResult
+	cancelDiscovery    context.CancelFunc
+	running            bool
+	focusCmd           tea.Cmd
+	reportConfig       httpscheck.Config
+	discoveryConfig    httpscheck.DiscoveryConfig
+	exportInput        textinput.Model
+	exporting          bool
+	exportConfirm      bool
+	exportHeaders      bool
+	exportQueries      bool
+	exportMessage      string
+	persistence        persistencePrompt
+	configOperation    testconfig.Operation
+	embeddedCAPEM      []byte
+	hasEmbeddedCA      bool
 }
 
 type resultMsg httpscheck.Result
@@ -160,7 +164,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			if m.running {
 				return m, nil
 			}
-			options, err := parseTLSInputs(m.tlsInputs)
+			options, err := m.tlsOptions()
 			snapshot := m.inputSnapshot(options)
 			config := snapshot.httpsConfig()
 			m.reportConfig = config
