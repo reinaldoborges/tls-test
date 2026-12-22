@@ -56,6 +56,7 @@ func runTestWithCAPEM(service Service, snapshot inputSnapshot, caPEM []byte) tea
 				certificates, err := readCAFile(snapshot.caPath)
 				if err != nil {
 					return resultMsg(httpscheck.Result{
+						Backend:      config.Backend,
 						TLS:          httpscheck.TLSResult{Status: httpscheck.StatusNotAttempted},
 						Verification: httpscheck.VerificationResult{Status: httpscheck.StatusFailed},
 						HTTP:         httpscheck.HTTPResult{Status: httpscheck.StatusNotAttempted},

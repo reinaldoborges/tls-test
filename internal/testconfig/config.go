@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/reinaldoborges/tls-test/internal/discoveryversions"
+	"github.com/reinaldoborges/tls-test/internal/httpscheck"
 	"github.com/reinaldoborges/tls-test/internal/urlpolicy"
 )
 
@@ -59,13 +60,14 @@ var ErrAlreadyExists = errors.New("configuration file already exists")
 // operation. CA certificates are embedded as PEM bytes; private keys are
 // never accepted.
 type Config struct {
-	FormatVersion     int         `json:"format_version"`
-	Operation         Operation   `json:"operation"`
-	URL               string      `json:"url"`
-	TrustPolicy       TrustPolicy `json:"trust_policy"`
-	AdditionalCAPEM   []byte      `json:"additional_ca_pem,omitempty"`
-	TLS               TLSSettings `json:"tls"`
-	DiscoveryVersions string      `json:"discovery_versions,omitempty"`
+	FormatVersion     int                `json:"format_version"`
+	Operation         Operation          `json:"operation"`
+	Backend           httpscheck.Backend `json:"backend"`
+	URL               string             `json:"url"`
+	TrustPolicy       TrustPolicy        `json:"trust_policy"`
+	AdditionalCAPEM   []byte             `json:"additional_ca_pem,omitempty"`
+	TLS               TLSSettings        `json:"tls"`
+	DiscoveryVersions string             `json:"discovery_versions,omitempty"`
 }
 
 // TLSSettings retains the exact editable values used by the TUI, including
@@ -82,6 +84,7 @@ type TLSSettings struct {
 
 // Marshal validates and encodes a configuration as indented JSON.
 func Marshal(config Config) ([]byte, error) {
+	config.Backend = httpscheck.SelectedBackend(config.Backend)
 	if err := config.Validate(); err != nil {
 		return nil, err
 	}
@@ -112,6 +115,9 @@ func Unmarshal(data []byte) (Config, error) {
 	if err := decoder.Decode(new(any)); err != io.EOF {
 		return Config{}, fmt.Errorf("configuration must contain one JSON object")
 	}
+	if config.Backend == "" {
+		return Config{}, fmt.Errorf("configuration has an empty TLS backend")
+	}
 	if err := config.Validate(); err != nil {
 		return Config{}, err
 	}
@@ -123,10 +129,31 @@ func requireConfigurationFields(data []byte) error {
 	if err := json.Unmarshal(data, &fields); err != nil {
 		return fmt.Errorf("could not decode test configuration: %w", err)
 	}
-	for _, name := range []string{"format_version", "operation", "url", "trust_policy", "tls"} {
+	for _, name := range []string{"format_version", "operation", "url", "trust_policy", "tls", "backend"} {
 		value, ok := fields[name]
 		if !ok || bytes.Equal(bytes.TrimSpace(value), []byte("null")) {
 			return fmt.Errorf("configuration is missing required field %q", name)
+		}
+	}
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	if _, err := decoder.Token(); err != nil {
+		return fmt.Errorf("could not decode test configuration: %w", err)
+	}
+	seen := make(map[string]bool)
+	for decoder.More() {
+		token, err := decoder.Token()
+		if err != nil {
+			return fmt.Errorf("could not decode test configuration: %w", err)
+		}
+		name := token.(string)
+		key := strings.ToLower(name)
+		if seen[key] {
+			return fmt.Errorf("configuration has duplicate field %q", key)
+		}
+		seen[key] = true
+		var value json.RawMessage
+		if err := decoder.Decode(&value); err != nil {
+			return fmt.Errorf("could not decode test configuration: %w", err)
 		}
 	}
 	var tlsFields map[string]json.RawMessage
@@ -226,6 +253,11 @@ func (config Config) Validate() error {
 	}
 	if config.Operation != HTTPSOperation && config.Operation != DiscoveryOperation {
 		return fmt.Errorf("unsupported operation %q", config.Operation)
+	}
+	switch httpscheck.SelectedBackend(config.Backend) {
+	case httpscheck.BackendGo, httpscheck.BackendOpenSSL:
+	default:
+		return fmt.Errorf("unsupported TLS backend %q", config.Backend)
 	}
 	if err := validateURL(config.URL); err != nil {
 		return err

@@ -16,6 +16,7 @@ import (
 
 type inputSnapshot struct {
 	url               string
+	backend           httpscheck.Backend
 	tls               httpscheck.TLSOptions
 	trust             trustMode
 	caPath            string
@@ -28,7 +29,7 @@ type inputSnapshot struct {
 
 func snapshotFromTestConfig(config testconfig.Config) inputSnapshot {
 	snapshot := inputSnapshot{
-		url: config.URL, trust: trustModeForPolicy(config.TrustPolicy),
+		url: config.URL, backend: config.Backend, trust: trustModeForPolicy(config.TrustPolicy),
 		settings: config.TLS, operation: config.Operation,
 		discoveryVersions: config.DiscoveryVersions,
 		embeddedCAPEM:     append([]byte(nil), config.AdditionalCAPEM...),
@@ -42,7 +43,7 @@ func snapshotFromTestConfig(config testconfig.Config) inputSnapshot {
 
 func (m Model) inputSnapshot(options httpscheck.TLSOptions) inputSnapshot {
 	return inputSnapshot{
-		url: m.input.Value(), tls: options, trust: m.trust,
+		url: m.input.Value(), backend: httpscheck.SelectedBackend(m.backend), tls: options, trust: m.trust,
 		caPath: m.caInput.Value(), hasEmbeddedCA: m.hasEmbeddedCA,
 		embeddedCAPEM: append([]byte(nil), m.embeddedCAPEM...),
 		settings: testconfig.TLSSettings{
@@ -58,7 +59,7 @@ func (m Model) inputSnapshot(options httpscheck.TLSOptions) inputSnapshot {
 func (s inputSnapshot) testConfig(caPEM []byte) testconfig.Config {
 	return testconfig.Config{
 		FormatVersion: testconfig.CurrentFormatVersion,
-		Operation:     s.operation, URL: s.url, TrustPolicy: trustPolicy(s.trust),
+		Operation:     s.operation, Backend: httpscheck.SelectedBackend(s.backend), URL: s.url, TrustPolicy: trustPolicy(s.trust),
 		AdditionalCAPEM: append([]byte(nil), caPEM...), TLS: s.settings,
 		DiscoveryVersions: s.discoveryVersions,
 	}
@@ -67,6 +68,7 @@ func (s inputSnapshot) testConfig(caPEM []byte) testconfig.Config {
 func (s inputSnapshot) httpsConfig() httpscheck.Config {
 	return httpscheck.Config{
 		URL:                  s.url,
+		Backend:              httpscheck.SelectedBackend(s.backend),
 		TLS:                  s.tls,
 		SkipVerification:     s.trust == trustUnverified,
 		TrustOnlyCustomRoots: s.trust == trustCustomOnly,

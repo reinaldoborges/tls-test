@@ -21,7 +21,7 @@ func (m Model) startDiscovery() (tea.Model, tea.Cmd) {
 	service, ok := m.service.(discoveryService)
 	if !ok {
 		m.discoveryConfig = httpscheck.DiscoveryConfig{Config: m.inputSnapshot(httpscheck.TLSOptions{}).httpsConfig()}
-		m.discovery = &httpscheck.DiscoveryResult{Stopped: "discovery is unavailable"}
+		m.discovery = &httpscheck.DiscoveryResult{Backend: m.discoveryConfig.Config.Backend, Stopped: "discovery is unavailable"}
 		m.result = nil
 		return m, nil
 	}
@@ -33,7 +33,7 @@ func (m Model) startDiscovery() (tea.Model, tea.Cmd) {
 	}
 	m.discoveryConfig = config
 	if err != nil {
-		m.discovery = &httpscheck.DiscoveryResult{Stopped: err.Error()}
+		m.discovery = &httpscheck.DiscoveryResult{Backend: config.Config.Backend, Stopped: err.Error()}
 		m.result = nil
 		return m, nil
 	}
@@ -54,7 +54,7 @@ func (m Model) startDiscovery() (tea.Model, tea.Cmd) {
 			} else {
 				certificates, err := readCAFile(snapshot.caPath)
 				if err != nil {
-					return discoveryMsg(httpscheck.DiscoveryResult{Stopped: "local trust error: " + err.Error()})
+					return discoveryMsg(httpscheck.DiscoveryResult{Backend: config.Config.Backend, Stopped: "local trust error: " + err.Error()})
 				}
 				config.Config.AdditionalCAPEM = certificates
 			}

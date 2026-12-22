@@ -24,6 +24,7 @@ func TestInputSnapshotProjectsReusableConfiguration(t *testing.T) {
 	want := testconfig.Config{
 		FormatVersion:     testconfig.CurrentFormatVersion,
 		Operation:         testconfig.DiscoveryOperation,
+		Backend:           httpscheck.BackendGo,
 		URL:               "https://example.test/path?query=value",
 		TrustPolicy:       testconfig.TrustCustomOnly,
 		AdditionalCAPEM:   []byte("resolved CA PEM"),
@@ -50,6 +51,7 @@ func TestReusableConfigurationProjectsEditableInputs(t *testing.T) {
 			config := testconfig.Config{
 				FormatVersion:     testconfig.CurrentFormatVersion,
 				Operation:         testconfig.DiscoveryOperation,
+				Backend:           httpscheck.BackendGo,
 				URL:               "https://example.test/",
 				TrustPolicy:       testconfig.TrustSystemAndCustom,
 				AdditionalCAPEM:   append([]byte(nil), tc.ca...),

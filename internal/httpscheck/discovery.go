@@ -54,6 +54,7 @@ type DiscoveryObservation struct {
 
 // DiscoveryResult contains the observations and limits for a discovery run.
 type DiscoveryResult struct {
+	Backend       Backend
 	Observations  []DiscoveryObservation
 	Stopped       string
 	Warnings      []string
@@ -64,7 +65,11 @@ type DiscoveryResult struct {
 
 // Discover performs only direct, fresh TLS handshakes, never HTTP requests.
 func (s *Service) Discover(ctx context.Context, config DiscoveryConfig) DiscoveryResult {
-	result := DiscoveryResult{MaxAttempts: config.MaxAttempts, MaxDuration: config.MaxDuration, DisableHybrid: config.Config.TLS.DisableHybrid}
+	result := DiscoveryResult{Backend: SelectedBackend(config.Config.Backend), MaxAttempts: config.MaxAttempts, MaxDuration: config.MaxDuration, DisableHybrid: config.Config.TLS.DisableHybrid}
+	if err := validateBackend(config.Config.Backend); err != nil {
+		result.Stopped = err.Error()
+		return result
+	}
 	if result.MaxAttempts == 0 {
 		result.MaxAttempts = DiscoveryMaxAttempts
 	}
