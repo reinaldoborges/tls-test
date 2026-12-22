@@ -24,6 +24,7 @@ type Model struct {
 	input           textinput.Model
 	caInput         textinput.Model
 	trust           trustMode
+	backend         httpscheck.Backend
 	tlsInputs       []textinput.Model
 	focused         int
 	catalog         bool
@@ -65,7 +66,7 @@ func NewModel(service Service) Model {
 	caInput.SetWidth(72)
 	return Model{
 		service: service, input: input, caInput: caInput, tlsInputs: newTLSInputs(),
-		focusCmd: focusCmd, persistence: newPersistencePrompt(), configOperation: testconfig.HTTPSOperation,
+		focusCmd: focusCmd, persistence: newPersistencePrompt(), configOperation: testconfig.HTTPSOperation, backend: httpscheck.BackendGo,
 	}
 }
 
@@ -128,6 +129,10 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			return m, nil
 		}
+		if message.Code == 'b' && message.Mod&tea.ModCtrl != 0 {
+			m.toggleBackend()
+			return m, nil
+		}
 		if message.Code == 't' && message.Mod&tea.ModCtrl != 0 {
 			m.scroll = 0
 			m.trust = (m.trust + 1) % trustModeCount
@@ -160,7 +165,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			config := snapshot.httpsConfig()
 			m.reportConfig = config
 			if err != nil {
-				m.result = &httpscheck.Result{Failure: &httpscheck.Failure{Stage: httpscheck.StageInput, Message: err.Error()}}
+				m.result = &httpscheck.Result{Backend: config.Backend, TLS: httpscheck.TLSResult{Status: httpscheck.StatusNotAttempted}, Verification: httpscheck.VerificationResult{Status: httpscheck.StatusNotAttempted}, HTTP: httpscheck.HTTPResult{Status: httpscheck.StatusNotAttempted}, Failure: &httpscheck.Failure{Stage: httpscheck.StageInput, Message: err.Error()}}
 				m.discovery = nil
 				return m, nil
 			}
@@ -233,6 +238,10 @@ func (m Model) content() string {
 	}
 	content.WriteString(m.input.View())
 	fmt.Fprintf(&content, "\nTrust: %s (Ctrl+T to change)\n", m.trust)
+	fmt.Fprintf(&content, "Backend: %s (Ctrl+B to change)\n", httpscheck.SelectedBackend(m.backend))
+	if m.backend == httpscheck.BackendOpenSSL {
+		content.WriteString("OpenSSL is unavailable; select Go to run a test.\n")
+	}
 	fmt.Fprintf(&content, "Saved configuration operation: %s (Ctrl+P to switch)\n", m.configOperation)
 	if m.trust.usesCA() {
 		content.WriteString(m.caInput.View())
@@ -288,7 +297,13 @@ func writeResult(content *strings.Builder, result httpscheck.Result) {
 	} else {
 		fmt.Fprintf(content, "TLS handshake signature scheme: unavailable (%s)\n", result.TLS.HandshakeSignature.Reason)
 	}
-	fmt.Fprintf(content, "ALPN: %s\n", availableOrNone(result.TLS.ALPN))
+	alpn := availableOrNone(result.TLS.ALPN)
+	if result.TLS.ALPN == "" && result.TLS.Status == httpscheck.StatusNotAttempted {
+		alpn = "not attempted"
+	} else if result.TLS.ALPN == "" && result.TLS.Status != httpscheck.StatusSucceeded {
+		alpn = "unavailable"
+	}
+	fmt.Fprintf(content, "ALPN: %s\n", alpn)
 	fmt.Fprintf(content, "Certificate verification: %s\n", result.Verification.Status)
 	if result.Verification.Status == httpscheck.StatusUnverified {
 		content.WriteString("WARNING: certificate and hostname verification were disabled; this connection is unverified.\n")
