@@ -14,13 +14,15 @@ import (
 )
 
 type capabilityChoice struct {
-	id     string
-	label  string
-	legacy bool
+	id        string
+	label     string
+	legacy    bool
+	tls13Only bool
 }
 
 // capabilitySelector is a draft: applying it is the only way to change inputs.
 type capabilitySelector struct {
+	category    string
 	title       string
 	choices     []capabilityChoice
 	selected    map[string]bool
@@ -31,6 +33,17 @@ type capabilitySelector struct {
 	query       string
 	cursor      int
 	message     string
+}
+
+var groupChoices = []capabilityChoice{
+	{id: "X25519", label: "X25519 — classical"},
+	{id: "CurveP256", label: "CurveP256 — classical"},
+	{id: "CurveP384", label: "CurveP384 — classical"},
+	{id: "CurveP521", label: "CurveP521 — classical"},
+	{id: "X25519MLKEM768", label: "X25519MLKEM768 — hybrid: X25519 + ML-KEM-768", tls13Only: true},
+	{id: "SecP256r1MLKEM768", label: "SecP256r1MLKEM768 — hybrid: P-256 + ML-KEM-768", tls13Only: true},
+	{id: "SecP384r1MLKEM1024", label: "SecP384r1MLKEM1024 — hybrid: P-384 + ML-KEM-1024", tls13Only: true},
+	{id: "MLKEM1024", label: "MLKEM1024 — pure post-quantum", tls13Only: true},
 }
 
 var versionChoices = []capabilityChoice{
@@ -76,8 +89,39 @@ func (m *ControlPaneModel) openVersionSelector() {
 		mode = "default"
 	}
 	m.selector = &capabilitySelector{
-		title: "TLS versions", choices: versionChoices, selected: selected,
+		category: "versions", title: "TLS versions", choices: versionChoices, selected: selected,
 		mode: mode, initialized: initialized || mode == "explicit", snapshot: m.versionSnapshot,
+	}
+}
+
+func (m *ControlPaneModel) openGroupSelector() {
+	mode := m.groupMode
+	selections := m.groupSelections
+	if mode == "" {
+		mode = "default"
+		if value := strings.TrimSpace(m.tlsInputs[5].Value()); value != "" && !strings.EqualFold(value, "default") {
+			mode = "explicit"
+			selections = value
+		}
+	}
+	selected := make(map[string]bool)
+	for _, name := range strings.Split(selections, ",") {
+		name = strings.TrimSpace(name)
+		if name != "" {
+			selected[name] = true
+		}
+	}
+	if selections == "" && mode == "explicit" {
+		for _, name := range strings.Split(m.tlsInputs[5].Value(), ",") {
+			name = strings.TrimSpace(name)
+			if name != "" && !strings.EqualFold(name, "none") {
+				selected[name] = true
+			}
+		}
+	}
+	m.selector = &capabilitySelector{
+		category: "groups", title: "Key exchange groups", choices: groupChoices,
+		selected: selected, mode: mode, initialized: mode == "explicit",
 	}
 }
 
@@ -138,9 +182,11 @@ func (m *ControlPaneModel) updateSelector(message tea.KeyPressMsg) {
 		s.mode = "explicit"
 		if !s.initialized {
 			s.initialized = true
-			if httpscheck.SelectedBackend(m.backend) == httpscheck.BackendGo {
+			if s.category == "versions" && httpscheck.SelectedBackend(m.backend) == httpscheck.BackendGo {
 				s.selected["1.2"], s.selected["1.3"] = true, true
 				s.snapshot = true
+			} else if s.category == "groups" {
+				s.message = "Backend defaults cannot be enumerated as an accurate snapshot; choose groups explicitly."
 			} else {
 				s.message = "Backend defaults are unknown; choices are required."
 			}
@@ -161,10 +207,17 @@ func (m *ControlPaneModel) updateSelector(message tea.KeyPressMsg) {
 		} else if len(visible) > 0 {
 			choice := visible[min(s.cursor, len(visible)-1)]
 			allowLegacy, _ := testconfig.ParseOptIn(m.tlsInputs[3].Value())
-			if choice.legacy && !s.selected[choice.id] && !allowLegacy {
+			if s.category == "versions" && choice.legacy && !s.selected[choice.id] && !allowLegacy {
 				s.message = "TLS 1.0 and 1.1 require explicit legacy opt-in."
-			} else if choice.legacy && !s.selected[choice.id] && fips140.Enabled() {
+			} else if s.category == "versions" && choice.legacy && !s.selected[choice.id] && fips140.Enabled() {
 				s.message = "TLS 1.0 and 1.1 are unavailable under local FIPS policy."
+			} else if s.category == "groups" {
+				if reason := m.groupChoiceUnavailable(choice.id); reason != "" && !s.selected[choice.id] {
+					s.message = reason
+					return
+				}
+				s.selected[choice.id] = !s.selected[choice.id]
+				s.message = ""
 			} else {
 				s.selected[choice.id] = !s.selected[choice.id]
 				s.message = ""
@@ -177,10 +230,20 @@ func (m *ControlPaneModel) updateSelector(message tea.KeyPressMsg) {
 				values = append(values, choice.id)
 			}
 		}
-		m.versionMode, m.versionSelections, m.versionInitialized = s.mode, strings.Join(values, ","), s.initialized
-		m.versionSnapshot = s.snapshot
-		m.tlsInputs[0].SetValue("")
-		m.tlsInputs[1].SetValue("")
+		if s.category == "groups" {
+			m.groupMode, m.groupSelections = s.mode, strings.Join(values, ",")
+			m.selectedGroups = make([]bool, len(groupChoices))
+			for index, choice := range groupChoices {
+				m.selectedGroups[index] = s.selected[choice.id]
+			}
+			m.defaultGroupSelected = s.mode != "explicit"
+			m.syncGroupInput()
+		} else {
+			m.versionMode, m.versionSelections, m.versionInitialized = s.mode, strings.Join(values, ","), s.initialized
+			m.versionSnapshot = s.snapshot
+			m.tlsInputs[0].SetValue("")
+			m.tlsInputs[1].SetValue("")
+		}
 		m.validation = ""
 		m.selector = nil
 	}
@@ -228,6 +291,13 @@ func (m ControlPaneModel) selectorContent() string {
 		}
 		if httpscheck.SelectedBackend(m.backend) == httpscheck.BackendOpenSSL {
 			note += " (unavailable)"
+		}
+		if s.category == "groups" {
+			if reason := m.groupChoiceUnavailable(choice.id); reason != "" {
+				note += " (unavailable: " + reason + ")"
+			} else if choice.tls13Only && m.groupChoiceInactive(choice.id) {
+				note += " (inactive: requires TLS 1.3)"
+			}
 		}
 		fmt.Fprintf(&out, "%s [%s] %s%s\n", cursor, mark, choice.label, note)
 	}

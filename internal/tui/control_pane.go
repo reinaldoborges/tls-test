@@ -122,7 +122,6 @@ type ControlPaneModel struct {
 	runUnverified        bool
 	reportURL            string
 	requestedConfig      httpscheck.Config
-	groupCursor          int
 	selectedGroups       []bool
 	defaultGroupSelected bool
 	reportScroll         int
@@ -345,6 +344,9 @@ func (m ControlPaneModel) updateKey(message tea.KeyPressMsg) (tea.Model, tea.Cmd
 		case controlPaneMinimumFocus:
 			m.openVersionSelector()
 			return m, nil
+		case controlPaneGroupsFocus:
+			m.openGroupSelector()
+			return m, nil
 		case controlPaneOperationFocus:
 			m.toggleOperation()
 			return m, nil
@@ -355,6 +357,7 @@ func (m ControlPaneModel) updateKey(message tea.KeyPressMsg) (tea.Model, tea.Cmd
 		case controlPaneStartFocus:
 			return m.start()
 		case controlPaneSaveFocus:
+			m.syncGroupInput()
 			return m, m.Model.beginPersistence(persistenceSavePath)
 		case controlPaneLoadFocus:
 			return m, m.Model.beginPersistence(persistenceLoadPath)
@@ -362,12 +365,6 @@ func (m ControlPaneModel) updateKey(message tea.KeyPressMsg) (tea.Model, tea.Cmd
 			m.cycleTrust(1)
 			return m, nil
 		}
-	case m.focus == controlPaneGroupsFocus && (message.Code == tea.KeyUp || message.Code == tea.KeyDown):
-		m.moveGroupCursor(message.Code == tea.KeyUp)
-		return m, nil
-	case m.focus == controlPaneGroupsFocus && (message.Code == ' ' || message.Text == " "):
-		m.toggleGroupSelection()
-		return m, nil
 	case m.focus == controlPaneOperationFocus &&
 		(message.Code == tea.KeyLeft || message.Code == tea.KeyRight):
 		m.toggleOperation()
@@ -516,12 +513,19 @@ func (m *ControlPaneModel) cycleTrust(direction int) {
 
 func (m *ControlPaneModel) loadGroupSelection() {
 	value := strings.TrimSpace(m.tlsInputs[5].Value())
-	m.defaultGroupSelected = value == "" || strings.EqualFold(value, "default")
-	m.selectedGroups = make([]bool, len(controlPaneGroupNames))
-	if m.defaultGroupSelected {
-		return
+	if m.groupMode == "" {
+		m.groupMode = "default"
+		if value != "" && !strings.EqualFold(value, "default") {
+			m.groupMode = "explicit"
+			m.groupSelections = value
+		}
 	}
-	for _, name := range strings.Split(value, ",") {
+	if m.groupSelections == "" && m.groupMode == "explicit" {
+		m.groupSelections = value
+	}
+	m.defaultGroupSelected = m.groupMode != "explicit"
+	m.selectedGroups = make([]bool, len(controlPaneGroupNames))
+	for _, name := range strings.Split(m.groupSelections, ",") {
 		for index, group := range controlPaneGroupNames {
 			if strings.TrimSpace(name) == group {
 				m.selectedGroups[index] = true
@@ -531,16 +535,19 @@ func (m *ControlPaneModel) loadGroupSelection() {
 }
 
 func (m *ControlPaneModel) syncGroupInput() {
-	if m.defaultGroupSelected {
-		m.tlsInputs[5].SetValue("default")
-		return
-	}
 	var selected []string
 	for index, group := range controlPaneGroupNames {
 		if m.selectedGroups[index] {
 			selected = append(selected, group)
 		}
 	}
+	m.groupSelections = strings.Join(selected, ",")
+	if m.defaultGroupSelected {
+		m.groupMode = "default"
+		m.tlsInputs[5].SetValue("default")
+		return
+	}
+	m.groupMode = "explicit"
 	if len(selected) == 0 {
 		m.tlsInputs[5].SetValue("none")
 		return
@@ -548,39 +555,93 @@ func (m *ControlPaneModel) syncGroupInput() {
 	m.tlsInputs[5].SetValue(strings.Join(selected, ","))
 }
 
-func (m *ControlPaneModel) moveGroupCursor(backward bool) {
-	choices := len(controlPaneGroupNames) + 1
-	if backward {
-		m.groupCursor = (m.groupCursor - 1 + choices) % choices
-	} else {
-		m.groupCursor = (m.groupCursor + 1) % choices
+func (m ControlPaneModel) groupChoiceUnavailable(name string) string {
+	if err := httpscheck.ValidateBackend(m.backend); err != nil {
+		return err.Error()
 	}
+	settings := testconfig.TLSSettings{
+		Minimum: "1.2", Maximum: "1.3", Groups: name,
+		GroupMode: "explicit", GroupSelections: name,
+		DisableHybrid: m.tlsInputs[6].Value(),
+		AllowLegacy:   m.tlsInputs[3].Value(),
+		AllowInsecure: m.tlsInputs[4].Value(),
+		CipherSuites:  m.tlsInputs[2].Value(),
+	}
+	config := testconfig.Config{
+		FormatVersion: testconfig.CurrentFormatVersion,
+		Operation:     testconfig.HTTPSOperation,
+		URL:           "https://example.test/",
+		TrustPolicy:   testconfig.TrustSystem,
+		TLS:           settings,
+	}
+	if err := config.Validate(); err != nil {
+		return err.Error()
+	}
+	groups, _, err := testconfig.ParseGroups(name)
+	if err != nil {
+		return err.Error()
+	}
+	disableHybrid, err := testconfig.ParseOptIn(m.tlsInputs[6].Value())
+	if err != nil {
+		return err.Error()
+	}
+	suites, _, err := testconfig.ParseCipherSuites(m.tlsInputs[2].Value())
+	if err != nil {
+		return err.Error()
+	}
+	if err := (httpscheck.TLSOptions{
+		MaxVersion: tls.VersionTLS13, Groups: groups,
+		DisableHybrid: disableHybrid, CipherSuites: suites,
+	}).ValidateKeyExchange(); err != nil {
+		return err.Error()
+	}
+	return ""
 }
 
-func (m *ControlPaneModel) toggleGroupSelection() {
-	if m.groupCursor == len(controlPaneGroupNames) {
-		m.defaultGroupSelected = true
-		clear(m.selectedGroups)
-	} else {
-		m.defaultGroupSelected = false
-		m.selectedGroups[m.groupCursor] = !m.selectedGroups[m.groupCursor]
-		if !anySelected(m.selectedGroups) {
-			m.selectedGroups[m.groupCursor] = true
-			m.validation = "select at least one key exchange group, or choose Default"
-			return
+func (m ControlPaneModel) groupChoiceInactive(string) bool {
+	settings := m.Model.inputSnapshot(httpscheck.TLSOptions{}).settings
+	versions, err := settings.ActiveVersions()
+	if err != nil {
+		return false
+	}
+	for _, version := range versions {
+		if version == tls.VersionTLS13 {
+			return false
 		}
 	}
-	m.syncGroupInput()
-	m.validation = ""
+	return true
 }
 
-func anySelected(values []bool) bool {
-	for _, selected := range values {
-		if selected {
-			return true
-		}
+func (m ControlPaneModel) groupCategoryStatus() string {
+	disableHybrid, err := testconfig.ParseOptIn(m.tlsInputs[6].Value())
+	if err != nil {
+		return err.Error()
 	}
-	return false
+	if m.groupMode != "explicit" && !disableHybrid {
+		return ""
+	}
+	if err := httpscheck.ValidateBackend(m.backend); err != nil {
+		return err.Error()
+	}
+	options, err := m.tlsOptions()
+	if err != nil {
+		return err.Error()
+	}
+	snapshot := m.Model.inputSnapshot(options)
+	config := testconfig.Config{
+		FormatVersion: testconfig.CurrentFormatVersion,
+		Operation:     testconfig.HTTPSOperation,
+		URL:           "https://example.test/",
+		TrustPolicy:   testconfig.TrustSystem,
+		TLS:           snapshot.settings,
+	}
+	if err := config.Validate(); err != nil {
+		return err.Error()
+	}
+	if err := snapshot.tls.ValidateKeyExchange(); err != nil {
+		return err.Error()
+	}
+	return ""
 }
 
 func (m ControlPaneModel) start() (tea.Model, tea.Cmd) {
@@ -711,6 +772,9 @@ func validateControlPaneRunConfig(snapshot inputSnapshot) error {
 		}
 	}
 	if err := snapshot.testConfig(ca).Validate(); err != nil {
+		return err
+	}
+	if err := snapshot.tls.ValidateKeyExchange(); err != nil {
 		return err
 	}
 	return snapshot.tls.ValidateVersions(snapshot.operation == testconfig.DiscoveryOperation)
@@ -886,9 +950,6 @@ func (m ControlPaneModel) configurationContent() string {
 	if m.selector != nil {
 		return m.selectorContent()
 	}
-	if m.focus == controlPaneGroupsFocus {
-		return m.groupSelectionContent()
-	}
 	var out strings.Builder
 	fmt.Fprintf(&out, "%s\n", controlPaneStyles.title.Render("Configuration — "+controlPaneOperationName(m.configOperation)))
 	writeControlField(&out, m.focus == controlPaneOperationFocus,
@@ -942,11 +1003,15 @@ func (m ControlPaneModel) configurationContent() string {
 	for index := 2; index < 5; index++ {
 		writeControlField(&out, m.focus == controlPaneMinimumFocus+index, m.tlsInputs[index].View())
 	}
-	groups := m.tlsInputs[5].Value()
-	if groups == "" {
-		groups = "default"
+	groupMode := m.groupMode
+	if groupMode == "" {
+		groupMode = "default"
 	}
-	fmt.Fprintf(&out, "\nGroups: %s", groups)
+	writeControlField(&out, m.focus == controlPaneGroupsFocus,
+		fmt.Sprintf("Key exchange groups: %s [Enter to select]", groupMode))
+	if problem := m.groupCategoryStatus(); problem != "" {
+		fmt.Fprintf(&out, "  Key exchange groups: %s\n", problem)
+	}
 	writeControlField(&out, m.focus == controlPaneHybridFocus, m.tlsInputs[6].View())
 	if m.configOperation == testconfig.DiscoveryOperation && m.versionMode == "" && m.tlsInputs[7].Value() != "" {
 		writeControlField(&out, m.focus == controlPaneDiscoveryVersionsFocus, m.tlsInputs[7].View())
@@ -995,37 +1060,6 @@ func (m ControlPaneModel) configurationContent() string {
 	} else {
 		out.WriteString("     [ Load configuration ]")
 	}
-	return out.String()
-}
-
-func (m ControlPaneModel) groupSelectionContent() string {
-	var out strings.Builder
-	fmt.Fprintf(&out, "%s\n", controlPaneStyles.title.Render("Configuration — "+controlPaneOperationName(m.configOperation)))
-	fmt.Fprintf(&out, "Trust: %s\n", m.trust)
-	if m.trust == trustUnverified {
-		out.WriteString(controlPaneStyles.warning.Render("WARNING: certificate and hostname checks are disabled.") + "\n")
-	}
-	out.WriteString("Groups: ↑/↓ move • Space toggles • Default is exclusive\n")
-	out.WriteString("Go's negotiation preference does not follow list order.\n")
-	for index, group := range controlPaneGroupNames {
-		marker := " "
-		if m.selectedGroups[index] {
-			marker = "✓"
-		}
-		cursor := "  "
-		if m.groupCursor == index {
-			cursor = "› "
-		}
-		fmt.Fprintf(&out, "%s[%s] %s\n", cursor, marker, group)
-	}
-	cursor, marker := "  ", " "
-	if m.groupCursor == len(controlPaneGroupNames) {
-		cursor = "› "
-	}
-	if m.defaultGroupSelected {
-		marker = "✓"
-	}
-	fmt.Fprintf(&out, "%s[%s] Default (Go-managed group preference)", cursor, marker)
 	return out.String()
 }
 

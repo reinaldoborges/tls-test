@@ -141,6 +141,8 @@ func (m *Model) applyInputSnapshot(snapshot inputSnapshot) {
 	m.versionSelections = snapshot.settings.Versions
 	m.versionInitialized = snapshot.settings.VersionInitialized
 	m.versionSnapshot = snapshot.settings.VersionSnapshot
+	m.groupMode = snapshot.settings.GroupMode
+	m.groupSelections = snapshot.settings.GroupSelections
 	m.tlsInputs[2].SetValue(snapshot.settings.CipherSuites)
 	m.tlsInputs[3].SetValue(snapshot.settings.AllowLegacy)
 	m.tlsInputs[4].SetValue(snapshot.settings.AllowInsecure)

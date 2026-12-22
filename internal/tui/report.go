@@ -52,6 +52,7 @@ func (m Model) inputSnapshot(options httpscheck.TLSOptions) inputSnapshot {
 			CipherSuites: m.tlsInputs[2].Value(), AllowLegacy: m.tlsInputs[3].Value(),
 			AllowInsecure: m.tlsInputs[4].Value(), Groups: m.tlsInputs[5].Value(),
 			DisableHybrid: m.tlsInputs[6].Value(),
+			GroupMode:     m.groupMode, GroupSelections: m.groupSelections,
 		},
 		operation: m.configOperation, discoveryVersions: m.tlsInputs[7].Value(),
 	}
