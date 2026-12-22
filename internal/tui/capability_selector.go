@@ -21,6 +21,7 @@ type capabilityChoice struct {
 
 // capabilitySelector is a draft: applying it is the only way to change inputs.
 type capabilitySelector struct {
+	cipher      bool
 	title       string
 	choices     []capabilityChoice
 	selected    map[string]bool
@@ -31,6 +32,73 @@ type capabilitySelector struct {
 	query       string
 	cursor      int
 	message     string
+}
+
+func (m *ControlPaneModel) openCipherSelector() {
+	selected := make(map[string]bool)
+	value := strings.TrimSpace(m.tlsInputs[2].Value())
+	if value != "" && value != "default" && value != "none" {
+		for _, name := range strings.Split(value, ",") {
+			selected[strings.TrimSpace(name)] = true
+		}
+	}
+	var choices []capabilityChoice
+	for _, suite := range append(tls.CipherSuites(), tls.InsecureCipherSuites()...) {
+		if len(suite.SupportedVersions) == 1 && suite.SupportedVersions[0] == tls.VersionTLS13 {
+			continue
+		}
+		choices = append(choices, capabilityChoice{id: suite.Name, label: suite.Name, legacy: suite.Insecure})
+	}
+	for name := range selected {
+		found := false
+		for _, choice := range choices {
+			found = found || choice.id == name
+		}
+		if !found {
+			choices = append(choices, capabilityChoice{id: name, label: name + " (unsupported)"})
+		}
+	}
+	mode := m.cipherMode
+	if mode == "" {
+		mode = "default"
+		if value != "" && value != "default" {
+			mode = "explicit"
+		}
+	}
+	m.selector = &capabilitySelector{
+		cipher: true, title: "TLS 1.0–1.2 cipher suites", choices: choices, selected: selected,
+		mode: mode, initialized: m.cipherInitialized || mode == "explicit" || len(selected) != 0,
+	}
+}
+
+func (m ControlPaneModel) cipherCategoryStatus() string {
+	if m.cipherMode != "explicit" {
+		return ""
+	}
+	settings := testconfig.TLSSettings{
+		Minimum: m.tlsInputs[0].Value(), Maximum: m.tlsInputs[1].Value(),
+		VersionMode: m.versionMode, Versions: m.versionSelections,
+		CipherMode: m.cipherMode, CipherSuites: m.tlsInputs[2].Value(),
+		AllowLegacy: m.tlsInputs[3].Value(),
+	}
+	versions, err := settings.ActiveVersions()
+	if err != nil {
+		return err.Error()
+	}
+	if len(versions) == 1 && versions[0] == tls.VersionTLS13 {
+		return "inactive for TLS 1.3"
+	}
+	if httpscheck.SelectedBackend(m.backend) == httpscheck.BackendOpenSSL {
+		return "OpenSSL unavailable; retained selections cannot be used"
+	}
+	config := testconfig.Config{
+		FormatVersion: testconfig.CurrentFormatVersion, Operation: testconfig.HTTPSOperation,
+		URL: "https://example.test", TrustPolicy: testconfig.TrustSystem, TLS: settings,
+	}
+	if err := config.Validate(); err != nil {
+		return err.Error()
+	}
+	return ""
 }
 
 var versionChoices = []capabilityChoice{
@@ -138,7 +206,7 @@ func (m *ControlPaneModel) updateSelector(message tea.KeyPressMsg) {
 		s.mode = "explicit"
 		if !s.initialized {
 			s.initialized = true
-			if httpscheck.SelectedBackend(m.backend) == httpscheck.BackendGo {
+			if !s.cipher && httpscheck.SelectedBackend(m.backend) == httpscheck.BackendGo {
 				s.selected["1.2"], s.selected["1.3"] = true, true
 				s.snapshot = true
 			} else {
@@ -162,7 +230,7 @@ func (m *ControlPaneModel) updateSelector(message tea.KeyPressMsg) {
 			choice := visible[min(s.cursor, len(visible)-1)]
 			allowLegacy, _ := testconfig.ParseOptIn(m.tlsInputs[3].Value())
 			if choice.legacy && !s.selected[choice.id] && !allowLegacy {
-				s.message = "TLS 1.0 and 1.1 require explicit legacy opt-in."
+				s.message = "Legacy choices require explicit legacy opt-in."
 			} else if choice.legacy && !s.selected[choice.id] && fips140.Enabled() {
 				s.message = "TLS 1.0 and 1.1 are unavailable under local FIPS policy."
 			} else {
@@ -177,10 +245,15 @@ func (m *ControlPaneModel) updateSelector(message tea.KeyPressMsg) {
 				values = append(values, choice.id)
 			}
 		}
-		m.versionMode, m.versionSelections, m.versionInitialized = s.mode, strings.Join(values, ","), s.initialized
-		m.versionSnapshot = s.snapshot
-		m.tlsInputs[0].SetValue("")
-		m.tlsInputs[1].SetValue("")
+		if s.cipher {
+			m.cipherMode, m.cipherInitialized = s.mode, s.initialized
+			m.tlsInputs[2].SetValue(strings.Join(values, ","))
+		} else {
+			m.versionMode, m.versionSelections, m.versionInitialized = s.mode, strings.Join(values, ","), s.initialized
+			m.versionSnapshot = s.snapshot
+			m.tlsInputs[0].SetValue("")
+			m.tlsInputs[1].SetValue("")
+		}
 		m.validation = ""
 		m.selector = nil
 	}
@@ -212,7 +285,14 @@ func (m ControlPaneModel) selectorContent() string {
 		out.WriteString("_ (Enter/Esc to finish)")
 	}
 	out.WriteByte('\n')
-	for i, choice := range s.visible() {
+	if s.message != "" {
+		fmt.Fprintf(&out, "%s\n", s.message)
+	}
+	visible := s.visible()
+	start := max(0, s.cursor-4)
+	end := min(len(visible), start+6)
+	for i := start; i < end; i++ {
+		choice := visible[i]
 		cursor, mark, note := " ", " ", ""
 		if i == s.cursor {
 			cursor = "›"
@@ -230,9 +310,6 @@ func (m ControlPaneModel) selectorContent() string {
 			note += " (unavailable)"
 		}
 		fmt.Fprintf(&out, "%s [%s] %s%s\n", cursor, mark, choice.label, note)
-	}
-	if s.message != "" {
-		fmt.Fprintf(&out, "%s\n", s.message)
 	}
 	out.WriteString("/: search • ↑/↓: move • Space: toggle\nEnter: Apply • Esc: Cancel")
 	return out.String()

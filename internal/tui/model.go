@@ -30,6 +30,8 @@ type Model struct {
 	versionSelections  string
 	versionInitialized bool
 	versionSnapshot    bool
+	cipherMode         string
+	cipherInitialized  bool
 	focused            int
 	catalog            bool
 	catalogPage        int

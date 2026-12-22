@@ -179,12 +179,16 @@ func (s *Service) Run(ctx context.Context, config Config) Result {
 		return result
 	}
 	result.Warnings = warnings
-	groups, suites, err := config.TLS.keyExchangeSettings(maxVersion)
+	options := config.TLS
+	if minVersion >= tls.VersionTLS13 {
+		options.CipherSuites = nil
+	}
+	groups, suites, err := options.keyExchangeSettings(maxVersion)
 	if err != nil {
 		result.Failure = &Failure{Stage: StageInput, Message: err.Error()}
 		return result
 	}
-	cipherWarnings, err := config.TLS.validateCiphers(minVersion, maxVersion)
+	cipherWarnings, err := options.validateCiphers(minVersion, maxVersion)
 	if err != nil {
 		result.Failure = &Failure{Stage: StageInput, Message: err.Error()}
 		return result

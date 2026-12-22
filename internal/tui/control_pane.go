@@ -146,6 +146,7 @@ func NewControlPaneModel(service Service) ControlPaneModel {
 	for i := range model.tlsInputs {
 		model.tlsInputs[i].SetWidth(48)
 	}
+	model.tlsInputs[3].Prompt = "Allow legacy TLS/insecure suites? (yes/no): "
 	controlPane := ControlPaneModel{
 		Model:                model,
 		spinner:              spinner.New(spinner.WithSpinner(spinner.MiniDot)),
@@ -345,6 +346,9 @@ func (m ControlPaneModel) updateKey(message tea.KeyPressMsg) (tea.Model, tea.Cmd
 		case controlPaneMinimumFocus:
 			m.openVersionSelector()
 			return m, nil
+		case controlPaneCipherFocus:
+			m.openCipherSelector()
+			return m, nil
 		case controlPaneOperationFocus:
 			m.toggleOperation()
 			return m, nil
@@ -403,7 +407,7 @@ func (m ControlPaneModel) updateFocusedInput(message tea.Msg) (tea.Model, tea.Cm
 			m.validation = ""
 		}
 		return m, command
-	case controlPaneMaximumFocus, controlPaneCipherFocus,
+	case controlPaneMaximumFocus,
 		controlPaneLegacyFocus, controlPaneInsecureFocus, controlPaneHybridFocus:
 		index := m.focus - controlPaneMinimumFocus
 		previous := m.tlsInputs[index].Value()
@@ -457,7 +461,7 @@ func (m ControlPaneModel) moveFocus(backward bool) (tea.Model, tea.Cmd) {
 func (m ControlPaneModel) focusOrder() []int {
 	fields := []int{
 		controlPaneURLFocus, controlPaneMinimumFocus,
-		controlPaneCipherFocus, controlPaneLegacyFocus, controlPaneInsecureFocus,
+		controlPaneCipherFocus, controlPaneLegacyFocus,
 		controlPaneGroupsFocus, controlPaneHybridFocus, controlPaneTrustFocus,
 	}
 	if m.trust.usesCA() {
@@ -480,7 +484,7 @@ func (m *ControlPaneModel) setFocus(focus int) {
 	switch focus {
 	case controlPaneURLFocus:
 		m.input.Focus()
-	case controlPaneMaximumFocus, controlPaneCipherFocus,
+	case controlPaneMaximumFocus,
 		controlPaneLegacyFocus, controlPaneInsecureFocus, controlPaneHybridFocus:
 		m.tlsInputs[focus-controlPaneMinimumFocus].Focus()
 	case controlPaneCAFocus:
@@ -939,9 +943,24 @@ func (m ControlPaneModel) configurationContent() string {
 	if problem := m.versionCategoryStatus(); problem != "" {
 		fmt.Fprintf(&out, "  TLS versions: %s\n", problem)
 	}
-	for index := 2; index < 5; index++ {
-		writeControlField(&out, m.focus == controlPaneMinimumFocus+index, m.tlsInputs[index].View())
+	cipherMode := m.cipherMode
+	if cipherMode == "" {
+		cipherMode = "default"
+		if m.tlsInputs[2].Value() != "" && m.tlsInputs[2].Value() != "default" {
+			cipherMode = "explicit"
+		}
 	}
+	cipherSelections := strings.TrimSpace(m.tlsInputs[2].Value())
+	count := 0
+	if cipherSelections != "" && cipherSelections != "default" && cipherSelections != "none" {
+		count = len(strings.Split(cipherSelections, ","))
+	}
+	writeControlField(&out, m.focus == controlPaneCipherFocus,
+		fmt.Sprintf("Cipher suites ≤1.2: %s (%d) [Enter]", cipherMode, count))
+	if problem := m.cipherCategoryStatus(); problem != "" {
+		fmt.Fprintf(&out, "  Cipher suites: %s\n", problem)
+	}
+	writeControlField(&out, m.focus == controlPaneLegacyFocus, m.tlsInputs[3].View())
 	groups := m.tlsInputs[5].Value()
 	if groups == "" {
 		groups = "default"

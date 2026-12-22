@@ -85,7 +85,7 @@ func TestRSAExchangeCannotBypassGroupRestrictions(t *testing.T) {
 	server.StartTLS()
 	defer server.Close()
 	config := Config{URL: server.URL, AdditionalCAPEM: serverCertificatePEM(t, server), TLS: TLSOptions{
-		MaxVersion: tls.VersionTLS12, CipherSuites: []uint16{tls.TLS_RSA_WITH_AES_128_GCM_SHA256}, AllowInsecureCiphers: true,
+		MaxVersion: tls.VersionTLS12, CipherSuites: []uint16{tls.TLS_RSA_WITH_AES_128_GCM_SHA256}, AllowLegacy: true,
 	}}
 	result := NewService().Run(context.Background(), config)
 	if result.Failure != nil || result.TLS.NegotiatedGroup.Available || result.TLS.ExchangeClass != "RSA key exchange" ||

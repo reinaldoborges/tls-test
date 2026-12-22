@@ -71,7 +71,8 @@ func TestCipherSelectionValidation(t *testing.T) {
 		{"TLS 1.3 suite", TLSOptions{CipherSuites: []uint16{tls.TLS_AES_128_GCM_SHA256}}, "TLS 1.3", ""},
 		{"incompatible suite", TLSOptions{MinVersion: tls.VersionTLS10, MaxVersion: tls.VersionTLS11, AllowLegacy: true, CipherSuites: []uint16{tls.TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256}}, "incompatible", ""},
 		{"insecure needs opt-in", TLSOptions{CipherSuites: []uint16{tls.TLS_RSA_WITH_RC4_128_SHA}}, "opt-in", ""},
-		{"insecure warning", TLSOptions{CipherSuites: []uint16{tls.TLS_RSA_WITH_RC4_128_SHA}, AllowInsecureCiphers: true}, "", "insecure"},
+		{"old insecure flag is not legacy opt-in", TLSOptions{CipherSuites: []uint16{tls.TLS_RSA_WITH_RC4_128_SHA}, AllowInsecureCiphers: true}, "opt-in", ""},
+		{"insecure warning", TLSOptions{CipherSuites: []uint16{tls.TLS_RSA_WITH_RC4_128_SHA}, AllowLegacy: true}, "", "insecure"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -147,6 +148,19 @@ func TestTLS13NegotiatesWithNoOlderSuitesOrRestrictedOlderSuites(t *testing.T) {
 		if result.Failure != nil || result.TLS.Version != "TLS 1.3" {
 			t.Fatalf("TLS 1.3 should not be constrained by older suites: %+v", result)
 		}
+
+	}
+}
+
+func TestTLS13IgnoresInactiveUnknownOlderCipher(t *testing.T) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	defer server.Close()
+	config := Config{URL: server.URL, AdditionalCAPEM: serverCertificatePEM(t, server), TLS: TLSOptions{
+		MinVersion: tls.VersionTLS13, CipherSuites: []uint16{0xffff},
+	}}
+	result := NewService().Run(context.Background(), config)
+	if result.Failure != nil || result.TLS.Version != "TLS 1.3" {
+		t.Fatalf("inactive suite affected TLS 1.3: %+v", result)
 	}
 }
 
@@ -160,7 +174,7 @@ func TestInsecureCipherOptInNegotiatesWithWarning(t *testing.T) {
 	defer server.Close()
 	config := Config{URL: server.URL, AdditionalCAPEM: serverCertificatePEM(t, server), TLS: TLSOptions{
 		MaxVersion: tls.VersionTLS12, CipherSuites: []uint16{tls.TLS_RSA_WITH_RC4_128_SHA},
-		AllowInsecureCiphers: true,
+		AllowLegacy: true,
 	}}
 	result := NewService().Run(context.Background(), config)
 	if result.Failure != nil || result.TLS.CipherSuite != "TLS_RSA_WITH_RC4_128_SHA" ||

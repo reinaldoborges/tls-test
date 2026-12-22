@@ -24,6 +24,15 @@ func newTLSInputs() []textinput.Model {
 }
 
 func parseTLSInputs(inputs []textinput.Model) (httpscheck.TLSOptions, error) {
+	options, err := parseTLSInputsWithoutCiphers(inputs)
+	if err != nil {
+		return options, err
+	}
+	options.CipherSuites, _, err = testconfig.ParseCipherSuites(inputs[2].Value())
+	return options, err
+}
+
+func parseTLSInputsWithoutCiphers(inputs []textinput.Model) (httpscheck.TLSOptions, error) {
 	var options httpscheck.TLSOptions
 	var err error
 	if options.MinVersion, err = testconfig.ParseTLSVersion(inputs[0].Value()); err != nil {
@@ -44,12 +53,11 @@ func parseTLSInputs(inputs []textinput.Model) (httpscheck.TLSOptions, error) {
 	if options.Groups, _, err = testconfig.ParseGroups(inputs[5].Value()); err != nil {
 		return options, err
 	}
-	options.CipherSuites, _, err = testconfig.ParseCipherSuites(inputs[2].Value())
-	return options, err
+	return options, nil
 }
 
 func (m Model) tlsOptions() (httpscheck.TLSOptions, error) {
-	options, err := parseTLSInputs(m.tlsInputs)
+	options, err := parseTLSInputsWithoutCiphers(m.tlsInputs)
 	if err != nil {
 		return options, err
 	}
@@ -58,6 +66,34 @@ func (m Model) tlsOptions() (httpscheck.TLSOptions, error) {
 		if err == nil && options.Versions == nil {
 			options.Versions = []uint16{}
 		}
+	}
+	if err != nil {
+		return options, err
+	}
+	if m.cipherMode == "" {
+		options.CipherSuites, _, err = testconfig.ParseCipherSuites(m.tlsInputs[2].Value())
+		options.AllowInsecureCiphers = options.AllowLegacy
+	} else if m.cipherMode == "explicit" {
+		versions, versionErr := (testconfig.TLSSettings{
+			Minimum: m.tlsInputs[0].Value(), Maximum: m.tlsInputs[1].Value(),
+			VersionMode: m.versionMode, Versions: m.versionSelections,
+		}).ActiveVersions()
+		if versionErr != nil {
+			return options, versionErr
+		}
+		for _, version := range versions {
+			if version < tls.VersionTLS13 {
+				var explicit bool
+				options.CipherSuites, explicit, err = testconfig.ParseCipherSuites(m.tlsInputs[2].Value())
+				if err == nil && !explicit {
+					options.CipherSuites = []uint16{}
+				}
+				options.AllowInsecureCiphers = options.AllowLegacy
+				break
+			}
+		}
+	} else if m.cipherMode != "default" {
+		return options, fmt.Errorf("unsupported cipher suite mode %q", m.cipherMode)
 	}
 	return options, err
 }
