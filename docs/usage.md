@@ -93,6 +93,16 @@ defaults retains the explicit list. The known Go default snapshot, TLS
 OpenSSL is unavailable, so its defaults are not assumed. The selected mode
 and explicit list are saved with the configuration.
 
+The TLS signature-scheme selector uses the same searchable, exact-set
+semantics; list order is not a preference. Defaults and prior selections are
+retained across backend changes and saved with the configuration. Signature
+schemes do not apply to TLS 1.0/1.1, so selections remain inactive there. The
+Go TLS client currently exposes no control for constraining its advertised
+`signature_algorithms` offer, and the OpenSSL backend is not implemented.
+Consequently, explicit selections active for TLS 1.2 or newer are clearly
+blocked as a local limitation before networking; they are never silently
+ignored. No separate certificate-chain signature policy is provided.
+
 Go HTTPS tests require a contiguous explicit selection and reject gaps before
 connecting; discovery can probe noncontiguous versions separately. SSL is
 unsupported. TLS 1.0 and 1.1 are obsolete and require an explicit `yes`
@@ -156,9 +166,11 @@ Applicable combinations are attempted; selections paired with an inapplicable
 version are retained as local-limit observations without a network attempt.
 Go cannot enforce explicit TLS 1.3 suite selections, so those attempts are
 recorded as local limitations while other applicable combinations continue.
-Results are partial observations, not a complete inventory.
-Verification opt-out applies to one discovery run and is prominently marked
-unverified.
+Explicit signature-scheme discovery is also blocked locally until a selected
+backend can enforce the exact offer; no combination is misreported as a server
+rejection. Results are partial observations, not a
+complete inventory. Verification opt-out applies to one discovery run and
+is prominently marked unverified.
 
 ## Exporting reports
 

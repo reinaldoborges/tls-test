@@ -37,6 +37,7 @@ const (
 	controlPaneInsecureFocus
 	controlPaneGroupsFocus
 	controlPaneHybridFocus
+	controlPaneSignatureFocus
 	controlPaneCAFocus
 	controlPaneOperationFocus
 	controlPaneDiscoveryVersionsFocus
@@ -351,6 +352,8 @@ func (m ControlPaneModel) updateKey(message tea.KeyPressMsg) (tea.Model, tea.Cmd
 			m.openCipherSelector()
 		case controlPaneTLS13CipherFocus:
 			m.openTLS13CipherSuiteSelector()
+		case controlPaneSignatureFocus:
+			m.openSignatureSelector()
 			return m, nil
 		case controlPaneOperationFocus:
 			m.toggleOperation()
@@ -466,7 +469,7 @@ func (m ControlPaneModel) focusOrder() []int {
 		controlPaneURLFocus, controlPaneMinimumFocus,
 		controlPaneCipherFocus, controlPaneTLS13CipherFocus,
 		controlPaneLegacyFocus, controlPaneInsecureFocus,
-		controlPaneGroupsFocus, controlPaneHybridFocus, controlPaneTrustFocus,
+		controlPaneGroupsFocus, controlPaneHybridFocus, controlPaneSignatureFocus, controlPaneTrustFocus,
 	}
 	if m.trust.usesCA() {
 		fields = append(fields, controlPaneCAFocus)
@@ -721,7 +724,11 @@ func validateControlPaneRunConfig(snapshot inputSnapshot) error {
 	if err := snapshot.testConfig(ca).Validate(); err != nil {
 		return err
 	}
-	return snapshot.tls.ValidateVersions(snapshot.operation == testconfig.DiscoveryOperation)
+	discovery := snapshot.operation == testconfig.DiscoveryOperation
+	if err := snapshot.tls.ValidateVersions(discovery); err != nil {
+		return err
+	}
+	return snapshot.tls.ValidateSignatureSchemes(discovery)
 }
 
 // View renders the boxed navigation rail and the selected control-pane area.
@@ -797,7 +804,7 @@ func (m ControlPaneModel) View() tea.View {
 		}
 	}
 	footer := fmt.Sprintf(
-		"Status: %s\nAlt+1/2/3: areas • %s\nEnter: focused action • Left/Right: text editing • Ctrl+C: quit\nCtrl+X cancels discovery only • Space: groups • Ctrl+T: trust\n%s",
+		"Status: %s\nAlt+1/2/3: areas • %s\nEnter: focused action • Left/Right: text editing • Ctrl+C: quit\nCtrl+X cancels discovery • Space: groups • Enter: select/start • Ctrl+T: trust\n%s",
 		status,
 		areaHelp,
 		scrollHelp,
@@ -909,7 +916,7 @@ func (m ControlPaneModel) configurationContent() string {
 	if m.backend == httpscheck.BackendOpenSSL {
 		out.WriteString("OpenSSL is unavailable; select Go to run a test.\n")
 	}
-	out.WriteString("\n\n")
+	out.WriteString("\n")
 	if m.persistence.status != "" && m.persistence.mode == persistenceInactive {
 		fmt.Fprintf(&out, "%s\n\n", m.persistence.status)
 	}
@@ -990,8 +997,25 @@ func (m ControlPaneModel) configurationContent() string {
 	if groups == "" {
 		groups = "default"
 	}
-	fmt.Fprintf(&out, "\nGroups: %s", groups)
+	signatureMode := m.signatureMode
+	if signatureMode == "" {
+		signatureMode = "default"
+	}
+	signatures := m.signatureSelections
+	if signatures == "" {
+		signatures = "0 selected"
+	} else {
+		parsed, _, err := httpscheck.ParseSignatureSchemes(signatures)
+		if err == nil {
+			signatures = fmt.Sprintf("%d selected", len(parsed))
+		}
+	}
+	writeControlField(&out, m.focus == controlPaneGroupsFocus || m.focus == controlPaneSignatureFocus,
+		fmt.Sprintf("Groups: %s • Signature schemes: %s (%s) [Space/Enter]", groups, signatureMode, signatures))
 	writeControlField(&out, m.focus == controlPaneHybridFocus, m.tlsInputs[6].View())
+	if problem := m.signatureCategoryStatus(); problem != "" {
+		fmt.Fprintf(&out, "  TLS signature schemes: %s\n", problem)
+	}
 	if m.configOperation == testconfig.DiscoveryOperation && m.versionMode == "" && m.tlsInputs[7].Value() != "" {
 		writeControlField(&out, m.focus == controlPaneDiscoveryVersionsFocus, m.tlsInputs[7].View())
 		out.WriteString("Discovery TLS versions must be explicit and inside the selected TLS range.\n")
@@ -1137,6 +1161,8 @@ func (m ControlPaneModel) reportContent() string {
 			requestedTLS13CipherSuites(m.discoveryConfig.Config.TLS.TLS13CipherSuites))
 		fmt.Fprintf(&out, "Requested groups: %s; hybrid disabled: %t\n",
 			requestedGroups(m.discoveryConfig.Config.TLS.Groups), m.discoveryConfig.Config.TLS.DisableHybrid)
+		fmt.Fprintf(&out, "Requested signature schemes: %s\n",
+			requestedSignatureSchemes(m.discoveryConfig.Config.TLS.SignatureSchemes))
 		fmt.Fprintf(&out, "Legacy TLS opted in: %t; insecure cipher suites opted in: %t\n",
 			m.discoveryConfig.Config.TLS.AllowLegacy, m.discoveryConfig.Config.TLS.AllowInsecureCiphers)
 		versions := make([]string, 0, len(m.discoveryConfig.Versions))
@@ -1181,6 +1207,8 @@ func (m ControlPaneModel) reportContent() string {
 		m.reportURL, httpscheck.SelectedBackend(m.requestedConfig.Backend),
 		availableOrUnavailable(m.result.TLS.Version), availableOrUnavailable(m.result.TLS.CipherSuite),
 		reportValue(string(m.result.Verification.Status)))
+	fmt.Fprintf(&out, "Requested signature schemes: %s\n",
+		requestedSignatureSchemes(m.requestedConfig.TLS.SignatureSchemes))
 	if m.result.TLS.NegotiatedGroup.Available {
 		fmt.Fprintf(&out, "Group: %s\n", m.result.TLS.NegotiatedGroup.Value)
 	}
@@ -1265,6 +1293,27 @@ func requestedGroups(groups []tls.CurveID) string {
 	names := make([]string, 0, len(groups))
 	for _, id := range groups {
 		names = append(names, id.String())
+	}
+	return strings.Join(names, ", ")
+}
+
+func requestedSignatureSchemes(schemes []uint16) string {
+	if schemes == nil {
+		return "backend default"
+	}
+	if len(schemes) == 0 {
+		return "none"
+	}
+	names := make([]string, 0, len(schemes))
+	for _, id := range schemes {
+		name := "unsupported"
+		for _, scheme := range httpscheck.SignatureSchemeCatalog() {
+			if scheme.ID == id {
+				name = scheme.Name
+				break
+			}
+		}
+		names = append(names, name)
 	}
 	return strings.Join(names, ", ")
 }

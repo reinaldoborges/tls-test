@@ -14,9 +14,10 @@ import (
 )
 
 type capabilityChoice struct {
-	id     string
-	label  string
-	legacy bool
+	id          string
+	label       string
+	legacy      bool
+	unsupported string
 }
 
 // capabilitySelector is a draft: applying it is the only way to change inputs.
@@ -178,6 +179,86 @@ func (m *ControlPaneModel) openTLS13CipherSuiteSelector() {
 	}
 }
 
+func (m *ControlPaneModel) openSignatureSelector() {
+	selected := make(map[string]bool)
+	for _, name := range strings.Split(m.signatureSelections, ",") {
+		if name != "" {
+			selected[name] = true
+		}
+	}
+	mode := m.signatureMode
+	if mode == "" {
+		mode = "default"
+	}
+	choices := make([]capabilityChoice, 0)
+	cursor := 0
+	for index, scheme := range httpscheck.SignatureSchemeCatalog() {
+		reason := "Go TLS client cannot constrain its advertised offer"
+		if !scheme.GoSupported {
+			reason = "unsupported by Go crypto/tls"
+		}
+		choices = append(choices, capabilityChoice{
+			id: scheme.Name, label: scheme.Name,
+			unsupported: reason,
+		})
+		if selected[scheme.Name] {
+			cursor = index
+		}
+	}
+	m.selector = &capabilitySelector{
+		kind: "signatures", title: "TLS signature schemes", choices: choices, selected: selected,
+		mode: mode, initialized: m.signatureInitialized || len(selected) > 0,
+		cursor: cursor,
+	}
+}
+
+func (m ControlPaneModel) signatureCategoryStatus() string {
+	if m.signatureMode != "explicit" {
+		return ""
+	}
+	versions, err := (testconfig.TLSSettings{
+		Minimum: m.tlsInputs[0].Value(), Maximum: m.tlsInputs[1].Value(),
+		VersionMode: m.versionMode, Versions: m.versionSelections,
+	}).ActiveVersions()
+	if err == nil && m.configOperation == testconfig.DiscoveryOperation &&
+		m.versionMode == "" && m.tlsInputs[7].Value() != "" {
+		versions, err = parseDiscoveryVersions(m.tlsInputs[7].Value())
+	}
+	if err != nil {
+		return "Validate TLS versions before activating these selections."
+	}
+	active := false
+	for _, version := range versions {
+		if version >= tls.VersionTLS12 {
+			active = true
+			break
+		}
+	}
+	if !active {
+		return "Inactive for TLS 1.0/1.1; selection retained."
+	}
+	schemes, _, err := httpscheck.ParseSignatureSchemes(m.signatureSelections)
+	if err != nil {
+		return err.Error()
+	}
+	if len(schemes) == 0 {
+		return "Select at least one signature scheme before starting."
+	}
+	if httpscheck.SelectedBackend(m.backend) == httpscheck.BackendOpenSSL {
+		return "OpenSSL backend is unavailable; selection is retained."
+	}
+	selected := make(map[uint16]bool, len(schemes))
+	for _, id := range schemes {
+		selected[id] = true
+	}
+	for _, scheme := range httpscheck.SignatureSchemeCatalog() {
+		if selected[scheme.ID] && !scheme.GoSupported {
+			return fmt.Sprintf("%s is unsupported by Go crypto/tls.", scheme.Name)
+		}
+	}
+	return "Go crypto/tls cannot constrain the advertised signature_algorithms offer."
+}
+
 func (m ControlPaneModel) versionCategoryStatus() string {
 	if httpscheck.SelectedBackend(m.backend) == httpscheck.BackendOpenSSL {
 		return "OpenSSL is unavailable; these selections cannot be used."
@@ -282,7 +363,9 @@ func (m *ControlPaneModel) updateSelector(message tea.KeyPressMsg) {
 		s.mode = "explicit"
 		if !s.initialized {
 			s.initialized = true
-			if httpscheck.SelectedBackend(m.backend) == httpscheck.BackendGo {
+			if s.kind == "signatures" {
+				s.message = "Backend signature defaults are not exposed; choose schemes explicitly."
+			} else if httpscheck.SelectedBackend(m.backend) == httpscheck.BackendGo {
 				if s.kind == "tls13-cipher-suites" {
 					if defaults, known := httpscheck.DefaultTLS13CipherSuites(m.backend); known {
 						for _, id := range defaults {
@@ -342,6 +425,9 @@ func (m *ControlPaneModel) updateSelector(message tea.KeyPressMsg) {
 			m.tls13CipherSuites = strings.Join(values, ",")
 			m.tls13CipherSuiteInitialized = s.initialized
 			m.tls13CipherSuiteSnapshot = s.snapshot
+		} else if s.kind == "signatures" {
+			m.signatureMode, m.signatureSelections, m.signatureInitialized = s.mode, strings.Join(values, ","), s.initialized
+			m.tlsInputs[8].SetValue(signatureSelectorInput(m.signatureMode, m.signatureSelections))
 		} else {
 			m.versionMode, m.versionSelections, m.versionInitialized = s.mode, strings.Join(values, ","), s.initialized
 			m.versionSnapshot = s.snapshot
@@ -358,6 +444,9 @@ func (m ControlPaneModel) selectorContent() string {
 	var out strings.Builder
 	fmt.Fprintf(&out, "%s — backend %s\n", s.title, httpscheck.SelectedBackend(m.backend))
 	fmt.Fprintf(&out, "Mode: %s (d: default, e: explicit)\n", s.mode)
+	if s.kind == "signatures" {
+		out.WriteString("Explicit choices are the exact allowed set; list order is not a preference.\n")
+	}
 	if s.snapshot {
 		out.WriteString("Initially prefilled with a Go default snapshot; selections may have changed.\n")
 	}
@@ -404,9 +493,11 @@ func (m ControlPaneModel) selectorContent() string {
 			}
 		}
 		if httpscheck.SelectedBackend(m.backend) == httpscheck.BackendOpenSSL {
-			note += " (unavailable)"
+			note += " (backend unavailable)"
 		} else if s.kind == "tls13-cipher-suites" {
 			note += " (explicit active selection unsupported by Go)"
+		} else if choice.unsupported != "" {
+			note += " (" + choice.unsupported + ")"
 		}
 		fmt.Fprintf(&out, "%s [%s] %s%s\n", cursor, mark, choice.label, note)
 	}

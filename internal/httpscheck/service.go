@@ -191,6 +191,10 @@ func (s *Service) Run(ctx context.Context, config Config) Result {
 	if minVersion >= tls.VersionTLS13 {
 		options.CipherSuites = nil
 	}
+	if err := options.validateSignatureSchemes(maxVersion); err != nil {
+		result.Failure = &Failure{Stage: StageInput, Message: err.Error()}
+		return result
+	}
 	groups, suites, err := options.keyExchangeSettings(maxVersion)
 	if err != nil {
 		result.Failure = &Failure{Stage: StageInput, Message: err.Error()}

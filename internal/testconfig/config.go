@@ -86,6 +86,9 @@ type TLSSettings struct {
 	TLS13CipherSuites           string `json:"tls13_cipher_suites,omitempty"`
 	TLS13CipherSuiteInitialized bool   `json:"tls13_cipher_suite_initialized,omitempty"`
 	TLS13CipherSuiteSnapshot    bool   `json:"tls13_cipher_suite_snapshot,omitempty"`
+	SignatureMode               string `json:"signature_mode,omitempty"`
+	SignatureSchemes            string `json:"signature_schemes,omitempty"`
+	SignatureInitialized        bool   `json:"signature_initialized,omitempty"`
 	AllowLegacy                 string `json:"allow_legacy"`
 	AllowInsecure               string `json:"allow_insecure"`
 	Groups                      string `json:"groups"`
@@ -373,6 +376,21 @@ func validateCAPEM(data []byte) error {
 }
 
 func (settings TLSSettings) validate(backend httpscheck.Backend, operation Operation) error {
+	if settings.SignatureMode != "" && settings.SignatureMode != "default" && settings.SignatureMode != "explicit" {
+		return fmt.Errorf("unsupported TLS signature-scheme mode %q", settings.SignatureMode)
+	}
+	if settings.SignatureMode == "" && (settings.SignatureSchemes != "" || settings.SignatureInitialized) {
+		return fmt.Errorf("TLS signature-scheme selections require an explicit mode")
+	}
+	if settings.SignatureSchemes != "" {
+		schemes, explicit, err := httpscheck.ParseSignatureSchemes(settings.SignatureSchemes)
+		if err != nil {
+			return err
+		}
+		if !explicit || len(schemes) == 0 {
+			return fmt.Errorf("saved TLS signature schemes must be named selections")
+		}
+	}
 	versions, err := settings.ActiveVersions()
 	if err != nil {
 		return err

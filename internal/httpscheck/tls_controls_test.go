@@ -3,6 +3,7 @@ package httpscheck
 import (
 	"context"
 	"crypto/tls"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -87,6 +88,31 @@ func TestCipherSelectionValidation(t *testing.T) {
 				t.Fatalf("expected warning containing %q: %+v", tt.warning, result)
 			}
 		})
+	}
+}
+
+func TestExplicitSignatureSchemesAreRejectedBeforeNetworkingWhenGoCannotConstrainThem(t *testing.T) {
+	connections := 0
+	server := httptest.NewUnstartedServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	server.Config.ConnState = func(_ net.Conn, state http.ConnState) {
+		if state == http.StateNew {
+			connections++
+		}
+	}
+	server.StartTLS()
+	defer server.Close()
+
+	result := NewService().Run(context.Background(), Config{
+		URL: server.URL,
+		TLS: TLSOptions{SignatureSchemes: []uint16{0x0401, 0x0807}},
+	})
+	if result.Failure == nil || result.Failure.Stage != StageInput ||
+		!strings.Contains(result.Failure.Message, "signature scheme") ||
+		!strings.Contains(result.Failure.Message, "Go") {
+		t.Fatalf("explicit signature selection should be rejected as a local input limitation: %+v failure=%+v", result, result.Failure)
+	}
+	if connections != 0 {
+		t.Fatalf("unsupported explicit signatures opened %d connections", connections)
 	}
 }
 

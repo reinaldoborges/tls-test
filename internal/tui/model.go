@@ -59,6 +59,9 @@ type Model struct {
 	configOperation             testconfig.Operation
 	embeddedCAPEM               []byte
 	hasEmbeddedCA               bool
+	signatureMode               string
+	signatureSelections         string
+	signatureInitialized        bool
 }
 
 type resultMsg httpscheck.Result

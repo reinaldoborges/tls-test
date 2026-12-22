@@ -12,7 +12,7 @@ import (
 )
 
 func newTLSInputs() []textinput.Model {
-	labels := []string{"Min TLS (default 1.2): ", "Max TLS (default 1.3): ", "TLS 1.0–1.2 Cipher suites (default/none/names): ", "Allow legacy TLS 1.0/1.1? (yes/no): ", "Allow insecure suites? (yes/no): ", "Groups (default/none/names): ", "Disable hybrid groups? (yes/no): ", "Discovery versions (e.g. 1.2,1.3): "}
+	labels := []string{"Min TLS (default 1.2): ", "Max TLS (default 1.3): ", "TLS 1.0–1.2 Cipher suites (default/none/names): ", "Allow legacy TLS 1.0/1.1? (yes/no): ", "Allow insecure suites? (yes/no): ", "Groups (default/none/names): ", "Disable hybrid groups? (yes/no): ", "Discovery versions (e.g. 1.2,1.3): ", "TLS signature schemes (default/none/names): "}
 	inputs := make([]textinput.Model, len(labels))
 	for i, label := range labels {
 		inputs[i] = textinput.New()
@@ -53,11 +53,21 @@ func parseTLSInputsWithoutCiphers(inputs []textinput.Model) (httpscheck.TLSOptio
 	if options.Groups, _, err = testconfig.ParseGroups(inputs[5].Value()); err != nil {
 		return options, err
 	}
-	options.CipherSuites, _, err = testconfig.ParseCipherSuites(inputs[2].Value())
-	if err != nil {
+	if options.CipherSuites, _, err = testconfig.ParseCipherSuites(inputs[2].Value()); err != nil {
 		return options, err
 	}
-	return options, nil
+	options.SignatureSchemes, _, err = httpscheck.ParseSignatureSchemes(inputs[8].Value())
+	return options, err
+}
+
+func signatureSelectorInput(mode, selections string) string {
+	if mode != "explicit" {
+		return "default"
+	}
+	if strings.TrimSpace(selections) == "" {
+		return "none"
+	}
+	return selections
 }
 
 func (m Model) tlsOptions() (httpscheck.TLSOptions, error) {
@@ -137,6 +147,7 @@ func writeTLSControls(content *strings.Builder, inputs []textinput.Model, catalo
 	content.WriteString("Enter comma-separated TLS 1.0–1.2 suite names; Ctrl+L toggles the suite catalog.\n")
 	content.WriteString("Groups: X25519, CurveP256, CurveP384, CurveP521, X25519MLKEM768, SecP256r1MLKEM768, SecP384r1MLKEM1024, MLKEM1024 (pure PQC, explicit only).\n")
 	content.WriteString("Use comma-separated names, default, or none; hybrid exchange is not hybrid authentication.\n")
+	content.WriteString("Signature schemes: IANA names; explicit Go offers are unavailable because crypto/tls has no client offer control.\n")
 	if !catalog {
 		return
 	}

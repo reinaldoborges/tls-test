@@ -30,8 +30,8 @@ func TestInputSnapshotProjectsReusableConfiguration(t *testing.T) {
 		AdditionalCAPEM: []byte("resolved CA PEM"),
 		TLS: testconfig.TLSSettings{
 			Minimum: "1.2", Maximum: "1.3", CipherSuites: "TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256",
-			TLS13CipherSuiteMode: "default",
-			AllowLegacy:          "true", AllowInsecure: "false", Groups: "X25519", DisableHybrid: "true",
+			TLS13CipherSuiteMode: "default", SignatureMode: "default",
+			AllowLegacy: "true", AllowInsecure: "false", Groups: "X25519", DisableHybrid: "true",
 		},
 		DiscoveryVersions: "1.2,1.3",
 	}
@@ -58,6 +58,7 @@ func TestTLS13CipherSuiteSelectionSurvivesInputSnapshots(t *testing.T) {
 		TLS13CipherSuites:           "TLS_AES_128_GCM_SHA256,TLS_CHACHA20_POLY1305_SHA256",
 		TLS13CipherSuiteInitialized: true,
 		TLS13CipherSuiteSnapshot:    true,
+		SignatureMode:               "default",
 	}
 	if !reflect.DeepEqual(config.TLS, want) {
 		t.Fatalf("snapshot settings = %#v; want %#v", config.TLS, want)
@@ -111,6 +112,7 @@ func TestReusableConfigurationProjectsEditableInputs(t *testing.T) {
 			}
 			got := model.inputSnapshot(httpscheck.TLSOptions{}).testConfig(model.embeddedCAPEM)
 			config.AdditionalCAPEM = tc.ca
+			config.TLS.SignatureMode = "default"
 			if !reflect.DeepEqual(got, config) {
 				t.Fatalf("round trip = %#v; want %#v", got, config)
 			}
