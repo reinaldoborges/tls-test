@@ -85,7 +85,7 @@ func (s *Service) Discover(ctx context.Context, config DiscoveryConfig) Discover
 		result.Stopped = err.Error()
 		return result
 	}
-	minVersion, maxVersion, warnings, err := config.Config.TLS.versionRange()
+	minVersion, maxVersion, warnings, err := config.Config.TLS.versionBounds()
 	if err != nil {
 		result.Stopped = err.Error()
 		return result
@@ -103,9 +103,23 @@ func (s *Service) Discover(ctx context.Context, config DiscoveryConfig) Discover
 		result.Stopped = "select at least one TLS version"
 		return result
 	}
+	selected := make(map[uint16]bool, len(config.Config.TLS.Versions))
+	for _, v := range config.Config.TLS.Versions {
+		selected[v] = true
+	}
+	seen := make(map[uint16]bool, len(config.Versions))
 	for _, v := range config.Versions {
 		if v < minVersion || v > maxVersion || v < tls.VersionTLS10 || v > tls.VersionTLS13 {
 			result.Stopped = "selected version is outside the configured TLS range"
+			return result
+		}
+		if config.Config.TLS.Versions != nil && seen[v] {
+			result.Stopped = "duplicate selected TLS version"
+			return result
+		}
+		seen[v] = true
+		if config.Config.TLS.Versions != nil && !selected[v] {
+			result.Stopped = "selected version is outside the configured TLS selection"
 			return result
 		}
 	}
@@ -145,7 +159,8 @@ func (s *Service) Discover(ctx context.Context, config DiscoveryConfig) Discover
 				}
 				observation := DiscoveryObservation{Version: version, CipherSuite: suite, Group: group}
 				options := config.Config.TLS
-				options.MinVersion, options.MaxVersion = version, version
+				options.MinVersion, options.MaxVersion = 0, 0
+				options.Versions = []uint16{version}
 				if suite != 0 {
 					options.CipherSuites = []uint16{suite}
 				}

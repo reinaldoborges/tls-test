@@ -8,8 +8,13 @@ import (
 
 // TLSOptions controls the versions and cipher suites offered by a test.
 type TLSOptions struct {
-	MinVersion  uint16
-	MaxVersion  uint16
+	MinVersion uint16
+	MaxVersion uint16
+	// Versions is an exact selection; nil uses MinVersion and MaxVersion.
+	// Go HTTPS tests require a contiguous selection. Discovery probes each
+	// selected version separately and can therefore use noncontiguous sets.
+	// Versions cannot be combined with MinVersion or MaxVersion.
+	Versions    []uint16
 	AllowLegacy bool
 	// A nil slice uses Go's defaults; an empty slice explicitly selects none.
 	CipherSuites         []uint16
@@ -20,12 +25,44 @@ type TLSOptions struct {
 }
 
 func (o TLSOptions) versionRange() (uint16, uint16, []string, error) {
-	min, max := o.MinVersion, o.MaxVersion
-	if min == 0 {
-		min = tls.VersionTLS12
+	min, max, warnings, err := o.versionBounds()
+	if err != nil {
+		return 0, 0, nil, err
 	}
-	if max == 0 {
-		max = tls.VersionTLS13
+	if o.Versions != nil && int(max-min)+1 != len(o.Versions) {
+		return 0, 0, nil, fmt.Errorf("selected TLS versions cannot be represented as a contiguous Go TLS range")
+	}
+	return min, max, warnings, nil
+}
+
+func (o TLSOptions) versionBounds() (uint16, uint16, []string, error) {
+	min, max := o.MinVersion, o.MaxVersion
+	if o.Versions != nil {
+		if min != 0 || max != 0 {
+			return 0, 0, nil, fmt.Errorf("TLS version range and exact selection cannot both be set")
+		}
+		if len(o.Versions) == 0 {
+			return 0, 0, nil, fmt.Errorf("select at least one TLS version")
+		}
+		seen := make(map[uint16]bool, len(o.Versions))
+		min, max = tls.VersionTLS13, tls.VersionTLS10
+		for _, version := range o.Versions {
+			if version < tls.VersionTLS10 || version > tls.VersionTLS13 {
+				return 0, 0, nil, fmt.Errorf("unsupported TLS version %s; SSL is unsupported", tls.VersionName(version))
+			}
+			if seen[version] {
+				return 0, 0, nil, fmt.Errorf("duplicate TLS version %s", tls.VersionName(version))
+			}
+			seen[version] = true
+			min, max = minTLSVersion(min, version), maxTLSVersion(max, version)
+		}
+	} else {
+		if min == 0 {
+			min = tls.VersionTLS12
+		}
+		if max == 0 {
+			max = tls.VersionTLS13
+		}
 	}
 	if min < tls.VersionTLS10 || min > tls.VersionTLS13 ||
 		max < tls.VersionTLS10 || max > tls.VersionTLS13 || min > max {
@@ -38,6 +75,20 @@ func (o TLSOptions) versionRange() (uint16, uint16, []string, error) {
 		return min, max, []string{"Warning: TLS 1.0 and TLS 1.1 are obsolete and insecure."}, nil
 	}
 	return min, max, nil, nil
+}
+
+func minTLSVersion(a, b uint16) uint16 {
+	if a < b {
+		return a
+	}
+	return b
+}
+
+func maxTLSVersion(a, b uint16) uint16 {
+	if a > b {
+		return a
+	}
+	return b
 }
 
 func (o TLSOptions) validateCiphers(min, max uint16) ([]string, error) {
