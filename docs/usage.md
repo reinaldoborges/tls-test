@@ -58,9 +58,14 @@ and confirms overwrites; loading restores the saved operation and inputs but
 never starts a connection. Embedded CA certificates remain reusable and
 private keys are rejected. Discovery can be cancelled with Ctrl+X, including
 below the minimum terminal size; HTTPS cancellation is not available in the
-pane. The Report area begins with an outcome summary and provides scrollable
-HTTPS details or discovery observations. Use Tab to focus Export report and
-Enter to open the guarded export workflow.
+pane. The Report area begins with an outcome summary. Left/Right selects a
+TLS, certificate, HTTP, discovery, or individual attempt section; Space or
+Enter expands or collapses it. Up/Down and Ctrl+U/D scroll. Press `/`, type
+text and press Enter to search section and attempt details, including collapsed
+ones; `n` finds the next matching section. Escape cancels search. The selected
+section is marked with `›` and its expansion state with `[+]` or `[-]`.
+Use Tab to focus Export report and Enter to open the guarded export workflow.
+Export includes the complete report regardless of collapsed sections.
 
 Certificate and hostname verification use system roots by default. Press
 Ctrl+T to cycle through system roots, system plus custom CAs, custom CAs only,
