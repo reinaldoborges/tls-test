@@ -17,7 +17,9 @@ type TLSOptions struct {
 	Versions    []uint16
 	AllowLegacy bool
 	// A nil slice uses Go's defaults; an empty slice explicitly selects none.
-	CipherSuites         []uint16
+	CipherSuites []uint16
+	// AllowInsecureCiphers is retained for compatibility; AllowLegacy is the
+	// shared opt-in required for insecure suites.
 	AllowInsecureCiphers bool
 	// Groups nil uses Go defaults; an empty selection is invalid.
 	Groups        []tls.CurveID
@@ -117,7 +119,12 @@ func (o TLSOptions) validateCiphers(min, max uint16) ([]string, error) {
 	}
 	suites := append(tls.CipherSuites(), tls.InsecureCipherSuites()...)
 	var warnings []string
+	seen := make(map[uint16]bool, len(o.CipherSuites))
 	for _, id := range o.CipherSuites {
+		if seen[id] {
+			return nil, fmt.Errorf("duplicate cipher suite %s", tls.CipherSuiteName(id))
+		}
+		seen[id] = true
 		var suite *tls.CipherSuite
 		for _, candidate := range suites {
 			if candidate.ID == id {
@@ -135,7 +142,14 @@ func (o TLSOptions) validateCiphers(min, max uint16) ([]string, error) {
 		}
 		compatible := false
 		for _, version := range suite.SupportedVersions {
-			if version >= min && version <= max {
+			active := version >= min && version <= max
+			if o.Versions != nil {
+				active = false
+				for _, selected := range o.Versions {
+					active = active || version == selected
+				}
+			}
+			if active {
 				compatible = true
 			}
 		}
@@ -143,7 +157,7 @@ func (o TLSOptions) validateCiphers(min, max uint16) ([]string, error) {
 			return nil, fmt.Errorf("cipher suite %s is incompatible with the selected TLS range", suite.Name)
 		}
 		if suite.Insecure {
-			if !o.AllowInsecureCiphers {
+			if !o.AllowLegacy {
 				return nil, fmt.Errorf("insecure cipher suite %s requires explicit opt-in", suite.Name)
 			}
 			warnings = append(warnings, fmt.Sprintf("Warning: cipher suite %s is insecure.", suite.Name))

@@ -135,8 +135,23 @@ func (s *Service) Discover(ctx context.Context, config DiscoveryConfig) Discover
 		result.Stopped = "discovery versions do not include the entire configured TLS selection"
 		return result
 	}
+	olderActive := config.DefaultVersions && minVersion < tls.VersionTLS13
+	for _, version := range config.Versions {
+		olderActive = olderActive || version < tls.VersionTLS13
+	}
+	if !olderActive {
+		config.Config.TLS.CipherSuites = nil
+	}
 	if config.Config.TLS.CipherSuites != nil && len(config.Config.TLS.CipherSuites) == 0 {
 		result.Stopped = "empty cipher suite selection is invalid for discovery"
+		return result
+	}
+	validationOptions := config.Config.TLS
+	if !config.DefaultVersions {
+		validationOptions.Versions = config.Versions
+	}
+	if _, err := validationOptions.validateCiphers(minVersion, maxVersion); err != nil {
+		result.Stopped = err.Error()
 		return result
 	}
 	if config.Config.TLS.Groups != nil && len(config.Config.TLS.Groups) == 0 {
@@ -163,7 +178,11 @@ func (s *Service) Discover(ctx context.Context, config DiscoveryConfig) Discover
 		versions = []uint16{0}
 	}
 	for _, version := range versions {
-		for _, suite := range suites {
+		versionSuites := suites
+		if version == tls.VersionTLS13 {
+			versionSuites = []uint16{0}
+		}
+		for _, suite := range versionSuites {
 			for _, group := range groups {
 				if err := ctx.Err(); err != nil {
 					result.Stopped = err.Error()
@@ -178,6 +197,9 @@ func (s *Service) Discover(ctx context.Context, config DiscoveryConfig) Discover
 				if version != 0 {
 					options.MinVersion, options.MaxVersion = 0, 0
 					options.Versions = []uint16{version}
+				}
+				if version == tls.VersionTLS13 {
+					options.CipherSuites = nil
 				}
 				if suite != 0 {
 					options.CipherSuites = []uint16{suite}
@@ -247,6 +269,11 @@ func discoverHandshake(ctx context.Context, address, hostname string, roots *x50
 	}
 	if err != nil {
 		observation.Outcome, observation.Detail = discoveryError(err), err.Error()
+		return observation
+	}
+	if observation.CipherSuite != 0 && state.Version == tls.VersionTLS13 {
+		observation.Outcome = DiscoveryInconclusive
+		observation.Detail = "TLS 1.3 negotiated; the requested older cipher suite was not tested"
 		return observation
 	}
 	if (observation.Version != 0 && state.Version != observation.Version) ||

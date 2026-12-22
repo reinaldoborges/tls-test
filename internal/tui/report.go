@@ -49,6 +49,7 @@ func (m Model) inputSnapshot(options httpscheck.TLSOptions) inputSnapshot {
 		settings: testconfig.TLSSettings{
 			Minimum: m.tlsInputs[0].Value(), Maximum: m.tlsInputs[1].Value(),
 			VersionMode: m.versionMode, Versions: m.versionSelections, VersionInitialized: m.versionInitialized, VersionSnapshot: m.versionSnapshot,
+			CipherMode: m.cipherMode, CipherInitialized: m.cipherInitialized,
 			CipherSuites: m.tlsInputs[2].Value(), AllowLegacy: m.tlsInputs[3].Value(),
 			AllowInsecure: m.tlsInputs[4].Value(), Groups: m.tlsInputs[5].Value(),
 			DisableHybrid: m.tlsInputs[6].Value(),

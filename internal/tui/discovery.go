@@ -100,20 +100,33 @@ func parseDiscoveryVersions(value string) ([]uint16, error) {
 
 func (m Model) discoveryCombinationCount() (int, bool) {
 	versions := 1
+	tls13Versions := 0
 	if m.versionMode == "explicit" {
 		selected, err := parseDiscoveryVersions(m.versionSelections)
 		if err != nil || len(selected) == 0 {
 			return 0, false
 		}
 		versions = len(selected)
+		for _, version := range selected {
+			if version == tls.VersionTLS13 {
+				tls13Versions++
+			}
+		}
 	} else if m.versionMode == "" && m.tlsInputs[7].Value() != "" {
 		selected, err := parseDiscoveryVersions(m.tlsInputs[7].Value())
 		if err != nil || len(selected) == 0 {
 			return 0, false
 		}
 		versions = len(selected)
+		for _, version := range selected {
+			if version == tls.VersionTLS13 {
+				tls13Versions++
+			}
+		}
 	}
-	suites, explicitSuites, err := testconfig.ParseCipherSuites(m.tlsInputs[2].Value())
+	options, err := m.tlsOptions()
+	suites := options.CipherSuites
+	explicitSuites := suites != nil
 	if err != nil || explicitSuites && len(suites) == 0 {
 		return 0, false
 	}
@@ -128,7 +141,7 @@ func (m Model) discoveryCombinationCount() (int, bool) {
 	if explicitGroups {
 		groupCount = len(groups)
 	}
-	return versions * suiteCount * groupCount, true
+	return ((versions-tls13Versions)*suiteCount + tls13Versions) * groupCount, true
 }
 
 func writeDiscovery(content *strings.Builder, result httpscheck.DiscoveryResult) {

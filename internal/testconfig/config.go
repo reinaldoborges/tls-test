@@ -79,6 +79,8 @@ type TLSSettings struct {
 	Versions           string `json:"versions,omitempty"`
 	VersionInitialized bool   `json:"version_initialized,omitempty"`
 	VersionSnapshot    bool   `json:"version_snapshot,omitempty"`
+	CipherMode         string `json:"cipher_mode,omitempty"`
+	CipherInitialized  bool   `json:"cipher_initialized,omitempty"`
 	CipherSuites       string `json:"cipher_suites"`
 	AllowLegacy        string `json:"allow_legacy"`
 	AllowInsecure      string `json:"allow_insecure"`
@@ -384,7 +386,7 @@ func (settings TLSSettings) validate() error {
 	if err != nil {
 		return err
 	}
-	allowInsecure, err := ParseOptIn(settings.AllowInsecure)
+	_, err = ParseOptIn(settings.AllowInsecure)
 	if err != nil {
 		return err
 	}
@@ -395,7 +397,22 @@ func (settings TLSSettings) validate() error {
 	if min < tls.VersionTLS12 && !allowLegacy {
 		return fmt.Errorf("TLS 1.0 and 1.1 require explicit legacy opt-in")
 	}
-	suites, explicitSuites, err := ParseCipherSuites(settings.CipherSuites)
+	var suites []uint16
+	var explicitSuites bool
+	switch settings.CipherMode {
+	case "":
+		suites, explicitSuites, err = ParseCipherSuites(settings.CipherSuites)
+	case "default":
+	case "explicit":
+		if min < tls.VersionTLS13 {
+			suites, explicitSuites, err = ParseCipherSuites(settings.CipherSuites)
+			if err == nil && !explicitSuites {
+				suites, explicitSuites = []uint16{}, true
+			}
+		}
+	default:
+		return fmt.Errorf("unsupported cipher suite mode %q", settings.CipherMode)
+	}
 	if err != nil {
 		return err
 	}
@@ -430,7 +447,7 @@ func (settings TLSSettings) validate() error {
 		if !compatible {
 			return fmt.Errorf("cipher suite %s is incompatible with the selected TLS range", selected.Name)
 		}
-		if selected.Insecure && !allowInsecure {
+		if selected.Insecure && !allowLegacy {
 			return fmt.Errorf("insecure cipher suite %s requires explicit opt-in", selected.Name)
 		}
 	}
@@ -559,11 +576,16 @@ func ParseCipherSuites(value string) ([]uint16, bool, error) {
 		return []uint16{}, true, nil
 	}
 	selected := []uint16{}
+	seen := make(map[uint16]bool)
 	for _, name := range strings.Split(value, ",") {
 		name = strings.TrimSpace(name)
 		found := false
 		for _, suite := range append(tls.CipherSuites(), tls.InsecureCipherSuites()...) {
 			if name == suite.Name {
+				if seen[suite.ID] {
+					return selected, true, fmt.Errorf("duplicate cipher suite %q", name)
+				}
+				seen[suite.ID] = true
 				selected = append(selected, suite.ID)
 				found = true
 				break

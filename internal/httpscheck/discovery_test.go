@@ -132,8 +132,9 @@ func TestDiscoveryTrustAndLocalLimits(t *testing.T) {
 	config.Config = httpscheck.Config{URL: server.URL, SkipVerification: true, TLS: httpscheck.TLSOptions{CipherSuites: []uint16{tls.TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256}}}
 	config.Versions = []uint16{tls.VersionTLS13}
 	result = httpscheck.NewService().Discover(context.Background(), config)
-	if len(result.Observations) != 1 || result.Observations[0].Outcome != httpscheck.DiscoveryLocalLimit {
-		t.Fatalf("unenforceable TLS 1.3 suite was not reported: %+v", result)
+	if len(result.Observations) != 1 || result.Observations[0].Outcome != httpscheck.DiscoveryAccepted ||
+		result.Observations[0].CipherSuite != 0 {
+		t.Fatalf("older suite should be inactive for TLS 1.3: %+v", result)
 	}
 	config.MaxDuration = 31 * time.Second
 	result = httpscheck.NewService().Discover(context.Background(), config)

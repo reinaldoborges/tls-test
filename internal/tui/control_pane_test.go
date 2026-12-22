@@ -422,7 +422,7 @@ func TestControlPaneRequiresFocusedStartAndReportsResult(t *testing.T) {
 func TestControlPaneExposesHTTPSConfigurationControls(t *testing.T) {
 	model := NewControlPaneModel(&controlPaneTestService{})
 	view := model.View().Content
-	for _, expected := range []string{"TLS versions", "Cipher suites", "Allow legacy", "Allow insecure"} {
+	for _, expected := range []string{"TLS versions", "Cipher suites", "Allow legacy"} {
 		if !strings.Contains(view, expected) {
 			t.Errorf("configuration omitted %q: %s", expected, view)
 		}
