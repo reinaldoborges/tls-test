@@ -124,3 +124,19 @@ func TestReportSummaryIncludesOtherObservedParameters(t *testing.T) {
 		}
 	}
 }
+
+func TestReportExportFocusIsVisibleAfterScrolling(t *testing.T) {
+	model := NewControlPaneModel(&controlPaneTestService{result: httpscheck.Result{
+		TLS: httpscheck.TLSResult{PeerCertificates: []httpscheck.CertificateInfo{{Subject: strings.Repeat("long ", 40)}}},
+	}})
+	model.input.SetValue("https://example.test/")
+	model = focusControlPaneStart(t, model)
+	model, command := pressControlPaneKey(t, model, tea.KeyEnter)
+	model, _ = applyControlPaneCommand(t, model, command)
+	model, _ = pressControlPaneKey(t, model, tea.KeyPressMsg{Code: '3', Mod: tea.ModAlt})
+	model, _ = pressControlPaneKey(t, model, tea.KeyRight)
+	model, _ = pressControlPaneKey(t, model, tea.KeyTab)
+	if !strings.Contains(model.View().Content, "› [ Export report ]") {
+		t.Fatalf("focused export action is not visible: %s", model.View().Content)
+	}
+}

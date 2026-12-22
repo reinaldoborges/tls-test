@@ -293,6 +293,16 @@ func (m ControlPaneModel) updateKey(message tea.KeyPressMsg) (tea.Model, tea.Cmd
 			return m, nil
 		}
 		m.reportExportFocused = !m.reportExportFocused
+		if m.reportExportFocused {
+			for i, line := range m.reportLines() {
+				if strings.Contains(ansi.Strip(line), "[ Export report ]") {
+					m.reportScroll = max(0, i-max(8, m.height-10)+1)
+					break
+				}
+			}
+		} else if sections := m.reportSections(); len(sections) > 0 {
+			m.scrollToReportText(sections[m.reportSection].title, "")
+		}
 		return m, nil
 	}
 	if message.Code == tea.KeyTab {
