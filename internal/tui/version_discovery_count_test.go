@@ -32,4 +32,16 @@ func TestDiscoveryCombinationCountKeepsSuiteCategoriesIndependent(t *testing.T) 
 	if !ok || count != 8 {
 		t.Fatalf("requested combinations = %d, known = %t; want applicable and inapplicable offers for each suite category", count, ok)
 	}
+
+}
+
+func TestDiscoveryCombinationCountIncludesInactiveSignatures(t *testing.T) {
+	model := NewControlPaneModel(&controlPaneTestService{})
+	model.configOperation = testconfig.DiscoveryOperation
+	model.versionMode, model.versionSelections = "explicit", "1.1"
+	model.signatureMode, model.signatureSelections = "explicit", "ed25519,rsa_pss_rsae_sha256"
+	count, ok := model.discoveryCombinationCount()
+	if !ok || count != 3 {
+		t.Fatalf("requested combinations = %d, known = %t; want one offer and two inapplicable signatures", count, ok)
+	}
 }
