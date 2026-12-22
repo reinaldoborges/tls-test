@@ -12,7 +12,7 @@ import (
 )
 
 func newTLSInputs() []textinput.Model {
-	labels := []string{"Min TLS (default 1.2): ", "Max TLS (default 1.3): ", "Cipher suites (default/none/names): ", "Allow legacy TLS 1.0/1.1? (yes/no): ", "Allow insecure suites? (yes/no): ", "Groups (default/none/names): ", "Disable hybrid groups? (yes/no): ", "Discovery versions (e.g. 1.2,1.3): "}
+	labels := []string{"Min TLS (default 1.2): ", "Max TLS (default 1.3): ", "TLS 1.0–1.2 Cipher suites (default/none/names): ", "Allow legacy TLS 1.0/1.1? (yes/no): ", "Allow insecure suites? (yes/no): ", "Groups (default/none/names): ", "Disable hybrid groups? (yes/no): ", "Discovery versions (e.g. 1.2,1.3): "}
 	inputs := make([]textinput.Model, len(labels))
 	for i, label := range labels {
 		inputs[i] = textinput.New()
@@ -51,6 +51,10 @@ func parseTLSInputsWithoutCiphers(inputs []textinput.Model) (httpscheck.TLSOptio
 		return options, err
 	}
 	if options.Groups, _, err = testconfig.ParseGroups(inputs[5].Value()); err != nil {
+		return options, err
+	}
+	options.CipherSuites, _, err = testconfig.ParseCipherSuites(inputs[2].Value())
+	if err != nil {
 		return options, err
 	}
 	return options, nil
@@ -95,6 +99,17 @@ func (m Model) tlsOptions() (httpscheck.TLSOptions, error) {
 	} else if m.cipherMode != "default" {
 		return options, fmt.Errorf("unsupported cipher suite mode %q", m.cipherMode)
 	}
+	if err == nil {
+		var suites []uint16
+		var explicit bool
+		suites, explicit, err = testconfig.ParseTLS13CipherSuites(m.tls13CipherSuites)
+		if err == nil && m.tls13CipherSuiteMode == "explicit" {
+			if !explicit {
+				suites = []uint16{}
+			}
+			options.TLS13CipherSuites = suites
+		}
+	}
 	return options, err
 }
 
@@ -118,8 +133,8 @@ func writeTLSControls(content *strings.Builder, inputs []textinput.Model, catalo
 	}
 	content.WriteString("Versions form a contiguous range; intermediate versions cannot be excluded. SSL is unsupported.\n")
 	content.WriteString("Warning: TLS 1.0/1.1 and insecure suites are unsafe; opt in only for authorized diagnostics.\n")
-	content.WriteString("Older-suite restrictions do not constrain TLS 1.3; individual TLS 1.3 suite selection is unsupported.\n")
-	content.WriteString("Enter comma-separated suite names; Ctrl+L toggles the suite catalog.\n")
+	content.WriteString("TLS 1.0–1.2 suites are independent of TLS 1.3 suites. Go cannot enforce explicit TLS 1.3 suite selections; OpenSSL is unavailable.\n")
+	content.WriteString("Enter comma-separated TLS 1.0–1.2 suite names; Ctrl+L toggles the suite catalog.\n")
 	content.WriteString("Groups: X25519, CurveP256, CurveP384, CurveP521, X25519MLKEM768, SecP256r1MLKEM768, SecP384r1MLKEM1024, MLKEM1024 (pure PQC, explicit only).\n")
 	content.WriteString("Use comma-separated names, default, or none; hybrid exchange is not hybrid authentication.\n")
 	if !catalog {

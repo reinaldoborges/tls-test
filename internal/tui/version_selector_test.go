@@ -189,3 +189,148 @@ func TestCipherSelectorRetainsFilteredChoicesAndDefaultMode(t *testing.T) {
 		t.Fatalf("cipher selection not retained: %+v", saved.TLS)
 	}
 }
+
+func TestTLS13CipherSuiteSelectorFiltersRetainedChoicesAndRejectsGoWhenActive(t *testing.T) {
+	service := &controlPaneTestService{}
+	model := NewControlPaneModel(service)
+	model.input.SetValue("https://example.test/")
+	defaults, known := httpscheck.DefaultTLS13CipherSuites(httpscheck.BackendGo)
+	if !known {
+		t.Fatal("Go defaults should be known")
+	}
+	for model.focus != controlPaneTLS13CipherFocus {
+		model, _ = pressControlPaneKey(t, model, tea.KeyTab)
+	}
+	model, _ = pressControlPaneKey(t, model, tea.KeyEnter)
+	model, _ = pressControlPaneKey(t, model, 'e')
+	if !strings.Contains(model.View().Content, "Go crypto/tls cannot enforce") ||
+		!strings.Contains(model.View().Content, "snapshot") {
+		t.Fatalf("known Go defaults were not shown as an unsupported snapshot: %s", model.View().Content)
+	}
+
+	model, _ = pressControlPaneKey(t, model, '/')
+	model, _ = pasteControlPaneText(t, model, "TLS_AES_128_GCM_SHA256")
+	model, _ = pressControlPaneKey(t, model, tea.KeyEscape)
+	model, _ = pressControlPaneKey(t, model, ' ')
+	model, _ = pressControlPaneKey(t, model, tea.KeyEnter)
+	if service.calls != 0 || strings.Contains(model.tls13CipherSuites, "TLS_AES_128_GCM_SHA256") {
+		t.Fatalf("filtering changed hidden selections or selector started networking: %q, calls=%d",
+			model.tls13CipherSuites, service.calls)
+	}
+	for _, id := range defaults {
+		if id == tls.TLS_AES_128_GCM_SHA256 {
+			continue
+		}
+		if !strings.Contains(model.tls13CipherSuites, httpscheck.TLS13CipherSuiteName(id)) {
+			t.Fatalf("filtering dropped hidden default %s: %q", httpscheck.TLS13CipherSuiteName(id), model.tls13CipherSuites)
+		}
+	}
+	selected := model.tls13CipherSuites
+	model, _ = pressControlPaneKey(t, model, tea.KeyEnter)
+	model, _ = pressControlPaneKey(t, model, 'd')
+	model, _ = pressControlPaneKey(t, model, tea.KeyEnter)
+	if model.tls13CipherSuiteMode != "default" || model.tls13CipherSuites != selected {
+		t.Fatalf("switching to defaults discarded the exact suite list: mode=%q suites=%q",
+			model.tls13CipherSuiteMode, model.tls13CipherSuites)
+	}
+	model, _ = pressControlPaneKey(t, model, tea.KeyEnter)
+	model, _ = pressControlPaneKey(t, model, 'e')
+	model, _ = pressControlPaneKey(t, model, tea.KeyEnter)
+	if model.tls13CipherSuiteMode != "explicit" || model.tls13CipherSuites != selected {
+		t.Fatalf("switching back to explicit mode lost retained suites: mode=%q suites=%q",
+			model.tls13CipherSuiteMode, model.tls13CipherSuites)
+	}
+
+	model = focusControlPaneStart(t, model)
+	model, command := pressControlPaneKey(t, model, tea.KeyEnter)
+	if command != nil || service.calls != 0 ||
+		!strings.Contains(model.validation, "Go crypto/tls cannot enforce an explicit TLS 1.3 cipher suite selection") &&
+			!strings.Contains(model.validation, "local FIPS policy") {
+		t.Fatalf("active unsupported TLS 1.3 suite was not blocked at Start: %q", model.validation)
+	}
+}
+
+func TestTLS13CipherSuiteSelectionIsInactiveOutsideTLS13(t *testing.T) {
+	service := &controlPaneTestService{}
+	model := NewControlPaneModel(service)
+	model.input.SetValue("https://example.test/")
+	model.versionMode, model.versionSelections, model.versionInitialized = "explicit", "1.2", true
+	model.tls13CipherSuiteMode = "explicit"
+	model.tls13CipherSuites = "TLS_AES_128_GCM_SHA256"
+	if got := model.tls13CipherSuiteCategoryStatus(); got != "" {
+		t.Fatalf("inactive TLS 1.3 selection was flagged: %q", got)
+	}
+	model = focusControlPaneStart(t, model)
+	model, command := pressControlPaneKey(t, model, tea.KeyEnter)
+	if command == nil {
+		t.Fatalf("inactive selection prevented an HTTPS test: %q", model.validation)
+	}
+	model, _ = applyControlPaneCommand(t, model, command)
+	if len(service.config.TLS.TLS13CipherSuites) != 1 ||
+		service.config.TLS.TLS13CipherSuites[0] != 0x1301 {
+		t.Fatalf("inactive selection was not retained: %+v", service.config.TLS)
+	}
+}
+
+func TestTLS13CipherSuiteSelectorFlagsUnavailableOpenSSLAndRequiresChoices(t *testing.T) {
+	service := &controlPaneTestService{}
+	model := NewControlPaneModel(service)
+	model.backend = httpscheck.BackendOpenSSL
+	for model.focus != controlPaneTLS13CipherFocus {
+		model, _ = pressControlPaneKey(t, model, tea.KeyTab)
+	}
+	model, _ = pressControlPaneKey(t, model, tea.KeyEnter)
+	model, _ = pressControlPaneKey(t, model, 'e')
+	if !strings.Contains(model.View().Content, "Backend defaults are unknown") ||
+		!strings.Contains(model.View().Content, "OpenSSL unavailable") ||
+		strings.Contains(model.View().Content, "snapshot") {
+		t.Fatalf("unknown OpenSSL defaults were presented as a snapshot: %s", model.View().Content)
+	}
+	model, _ = pressControlPaneKey(t, model, '/')
+	model, _ = pasteControlPaneText(t, model, "TLS_AES_128_GCM_SHA256")
+	model, _ = pressControlPaneKey(t, model, tea.KeyEscape)
+	model, _ = pressControlPaneKey(t, model, ' ')
+	model, _ = pressControlPaneKey(t, model, tea.KeyEnter)
+	if model.tls13CipherSuiteMode != "explicit" ||
+		model.tls13CipherSuites != "TLS_AES_128_GCM_SHA256" ||
+		!strings.Contains(model.tls13CipherSuiteCategoryStatus(), "OpenSSL is unavailable") {
+		t.Fatalf("OpenSSL choice was not retained and flagged: mode=%q suites=%q status=%q",
+			model.tls13CipherSuiteMode, model.tls13CipherSuites, model.tls13CipherSuiteCategoryStatus())
+	}
+}
+
+func TestTLS13CipherSuiteSelectionReachesDiscoveryStart(t *testing.T) {
+	service := &controlPaneDiscoveryService{
+		discoveryResult: httpscheck.DiscoveryResult{
+			Observations: []httpscheck.DiscoveryObservation{{
+				Version: tls.VersionTLS13, TLS13CipherSuite: 0x1301,
+				Outcome: httpscheck.DiscoveryLocalLimit,
+				Detail:  "Go crypto/tls cannot enforce an explicit TLS 1.3 cipher suite selection",
+			}},
+		},
+	}
+	model := NewControlPaneModel(service)
+	model.input.SetValue("https://example.test/")
+	model.configOperation = testconfig.DiscoveryOperation
+	model.versionMode, model.versionSelections, model.versionInitialized = "explicit", "1.2,1.3", true
+	model.tls13CipherSuiteMode = "explicit"
+	model.tls13CipherSuites = "TLS_AES_128_GCM_SHA256"
+	model.tls13CipherSuiteInitialized = true
+	model = focusControlPaneStart(t, model)
+	model, command := pressControlPaneKey(t, model, tea.KeyEnter)
+	if command == nil || service.discoveryCalls != 0 {
+		t.Fatalf("discovery did not wait for explicit Start: %q", model.validation)
+	}
+	model, _ = applyControlPaneCommand(t, model, command)
+	if service.discoveryCalls != 1 ||
+		len(service.discoveryConfig.Config.TLS.TLS13CipherSuites) != 1 ||
+		service.discoveryConfig.Config.TLS.TLS13CipherSuites[0] != 0x1301 ||
+		len(service.discoveryConfig.Versions) != 2 ||
+		service.discoveryConfig.Versions[1] != tls.VersionTLS13 {
+		t.Fatalf("discovery did not receive the exact TLS 1.3 suite selection: %+v", service.discoveryConfig)
+	}
+	if model.discovery == nil || len(model.discovery.Observations) != 1 ||
+		model.discovery.Observations[0].Outcome != httpscheck.DiscoveryLocalLimit {
+		t.Fatalf("discovery local limitation was not retained: %+v", model.discovery)
+	}
+}

@@ -21,7 +21,7 @@ type capabilityChoice struct {
 
 // capabilitySelector is a draft: applying it is the only way to change inputs.
 type capabilitySelector struct {
-	cipher      bool
+	kind        string
 	title       string
 	choices     []capabilityChoice
 	selected    map[string]bool
@@ -66,7 +66,7 @@ func (m *ControlPaneModel) openCipherSelector() {
 		}
 	}
 	m.selector = &capabilitySelector{
-		cipher: true, title: "TLS 1.0–1.2 cipher suites", choices: choices, selected: selected,
+		kind: "cipher", title: "TLS 1.0–1.2 cipher suites", choices: choices, selected: selected,
 		mode: mode, initialized: m.cipherInitialized || mode == "explicit" || len(selected) != 0,
 	}
 }
@@ -108,6 +108,15 @@ var versionChoices = []capabilityChoice{
 	{id: "1.3", label: "TLS 1.3"},
 }
 
+var tls13CipherSuiteChoices = func() []capabilityChoice {
+	suites := httpscheck.TLS13CipherSuiteCatalog()
+	choices := make([]capabilityChoice, 0, len(suites))
+	for _, suite := range suites {
+		choices = append(choices, capabilityChoice{id: suite.Name, label: suite.Name})
+	}
+	return choices
+}()
+
 func (s capabilitySelector) visible() []capabilityChoice {
 	var visible []capabilityChoice
 	for _, choice := range s.choices {
@@ -144,8 +153,28 @@ func (m *ControlPaneModel) openVersionSelector() {
 		mode = "default"
 	}
 	m.selector = &capabilitySelector{
-		title: "TLS versions", choices: versionChoices, selected: selected,
+		kind: "versions", title: "TLS versions", choices: versionChoices, selected: selected,
 		mode: mode, initialized: initialized || mode == "explicit", snapshot: m.versionSnapshot,
+	}
+}
+
+func (m *ControlPaneModel) openTLS13CipherSuiteSelector() {
+	selected := make(map[string]bool)
+	for _, suite := range strings.Split(m.tls13CipherSuites, ",") {
+		suite = strings.TrimSpace(suite)
+		if suite != "" {
+			selected[suite] = true
+		}
+	}
+	mode := m.tls13CipherSuiteMode
+	if mode == "" {
+		mode = "default"
+	}
+	m.selector = &capabilitySelector{
+		kind: "tls13-cipher-suites", title: "TLS 1.3 cipher suites",
+		choices: tls13CipherSuiteChoices, selected: selected, mode: mode,
+		initialized: m.tls13CipherSuiteInitialized || len(selected) > 0,
+		snapshot:    m.tls13CipherSuiteSnapshot,
 	}
 }
 
@@ -172,6 +201,53 @@ func (m ControlPaneModel) versionCategoryStatus() string {
 		return err.Error()
 	}
 	return ""
+}
+
+func (m ControlPaneModel) tls13CipherSuiteCategoryStatus() string {
+	suites, explicit, err := testconfig.ParseTLS13CipherSuites(m.tls13CipherSuites)
+	if err != nil {
+		return err.Error()
+	}
+	if m.tls13CipherSuiteMode != "explicit" {
+		return ""
+	}
+	if !explicit {
+		suites = []uint16{}
+	}
+	versions, err := m.activeVersionsForTLS13Suites()
+	if err != nil {
+		return err.Error()
+	}
+	active := false
+	for _, version := range versions {
+		if version == tls.VersionTLS13 {
+			active = true
+			break
+		}
+	}
+	if !active {
+		return ""
+	}
+	options := httpscheck.TLSOptions{TLS13CipherSuites: suites}
+	if err := options.ValidateTLS13CipherSuites(m.backend, versions); err != nil {
+		return err.Error()
+	}
+	if httpscheck.SelectedBackend(m.backend) == httpscheck.BackendOpenSSL {
+		return "OpenSSL is unavailable; this selection cannot be applied."
+	}
+	return ""
+}
+
+func (m ControlPaneModel) activeVersionsForTLS13Suites() ([]uint16, error) {
+	settings := testconfig.TLSSettings{
+		Minimum: m.tlsInputs[0].Value(), Maximum: m.tlsInputs[1].Value(),
+		VersionMode: m.versionMode, Versions: m.versionSelections,
+	}
+	if m.configOperation == testconfig.DiscoveryOperation &&
+		m.versionMode == "" && strings.TrimSpace(m.tlsInputs[7].Value()) != "" {
+		return parseDiscoveryVersions(m.tlsInputs[7].Value())
+	}
+	return settings.ActiveVersions()
 }
 
 func (m *ControlPaneModel) updateSelector(message tea.KeyPressMsg) {
@@ -206,9 +282,22 @@ func (m *ControlPaneModel) updateSelector(message tea.KeyPressMsg) {
 		s.mode = "explicit"
 		if !s.initialized {
 			s.initialized = true
-			if !s.cipher && httpscheck.SelectedBackend(m.backend) == httpscheck.BackendGo {
-				s.selected["1.2"], s.selected["1.3"] = true, true
-				s.snapshot = true
+			if httpscheck.SelectedBackend(m.backend) == httpscheck.BackendGo {
+				if s.kind == "tls13-cipher-suites" {
+					if defaults, known := httpscheck.DefaultTLS13CipherSuites(m.backend); known {
+						for _, id := range defaults {
+							s.selected[httpscheck.TLS13CipherSuiteName(id)] = true
+						}
+						s.snapshot = true
+					} else {
+						s.message = "Backend defaults are unknown; choices are required."
+					}
+				} else if s.kind == "versions" {
+					s.selected["1.2"], s.selected["1.3"] = true, true
+					s.snapshot = true
+				} else if s.kind == "cipher" {
+					s.message = "Backend defaults are unknown; choices are required."
+				}
 			} else {
 				s.message = "Backend defaults are unknown; choices are required."
 			}
@@ -245,9 +334,14 @@ func (m *ControlPaneModel) updateSelector(message tea.KeyPressMsg) {
 				values = append(values, choice.id)
 			}
 		}
-		if s.cipher {
+		if s.kind == "cipher" {
 			m.cipherMode, m.cipherInitialized = s.mode, s.initialized
 			m.tlsInputs[2].SetValue(strings.Join(values, ","))
+		} else if s.kind == "tls13-cipher-suites" {
+			m.tls13CipherSuiteMode = s.mode
+			m.tls13CipherSuites = strings.Join(values, ",")
+			m.tls13CipherSuiteInitialized = s.initialized
+			m.tls13CipherSuiteSnapshot = s.snapshot
 		} else {
 			m.versionMode, m.versionSelections, m.versionInitialized = s.mode, strings.Join(values, ","), s.initialized
 			m.versionSnapshot = s.snapshot
@@ -269,6 +363,9 @@ func (m ControlPaneModel) selectorContent() string {
 	}
 	if httpscheck.SelectedBackend(m.backend) == httpscheck.BackendOpenSSL {
 		out.WriteString("OpenSSL unavailable; supported choices and defaults are unknown.\n")
+	}
+	if s.kind == "tls13-cipher-suites" && httpscheck.SelectedBackend(m.backend) == httpscheck.BackendGo {
+		out.WriteString("Go crypto/tls cannot enforce an explicit TLS 1.3 cipher suite selection.\n")
 	}
 	count := 0
 	for _, selected := range s.selected {
@@ -308,6 +405,8 @@ func (m ControlPaneModel) selectorContent() string {
 		}
 		if httpscheck.SelectedBackend(m.backend) == httpscheck.BackendOpenSSL {
 			note += " (unavailable)"
+		} else if s.kind == "tls13-cipher-suites" {
+			note += " (explicit active selection unsupported by Go)"
 		}
 		fmt.Fprintf(&out, "%s [%s] %s%s\n", cursor, mark, choice.label, note)
 	}

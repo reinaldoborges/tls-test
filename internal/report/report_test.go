@@ -54,3 +54,17 @@ func TestHTTPSExportStartsWithOutcomeSummaryAndUnverifiedWarning(t *testing.T) {
 		t.Fatalf("unverified result was not prominent in the summary: %s", output)
 	}
 }
+
+func TestHTTPSExportIncludesRequestedTLS13CipherSuites(t *testing.T) {
+	output, err := report.HTTPS(httpscheck.Config{
+		URL: "https://example.test/",
+		TLS: httpscheck.TLSOptions{TLS13CipherSuites: []uint16{0x1301, 0x1303}},
+	}, httpscheck.Result{}, report.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(output, `"TLS13CipherSuites": [`) ||
+		!strings.Contains(output, "4865") || !strings.Contains(output, "4867") {
+		t.Fatalf("report omitted the exact TLS 1.3 suite selection: %s", output)
+	}
+}

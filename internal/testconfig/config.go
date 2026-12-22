@@ -73,19 +73,23 @@ type Config struct {
 // TLSSettings retains the exact editable values used by the TUI, including
 // blank/default selections, rather than substituting local defaults.
 type TLSSettings struct {
-	Minimum            string `json:"minimum"`
-	Maximum            string `json:"maximum"`
-	VersionMode        string `json:"version_mode,omitempty"`
-	Versions           string `json:"versions,omitempty"`
-	VersionInitialized bool   `json:"version_initialized,omitempty"`
-	VersionSnapshot    bool   `json:"version_snapshot,omitempty"`
-	CipherMode         string `json:"cipher_mode,omitempty"`
-	CipherInitialized  bool   `json:"cipher_initialized,omitempty"`
-	CipherSuites       string `json:"cipher_suites"`
-	AllowLegacy        string `json:"allow_legacy"`
-	AllowInsecure      string `json:"allow_insecure"`
-	Groups             string `json:"groups"`
-	DisableHybrid      string `json:"disable_hybrid"`
+	Minimum                     string `json:"minimum"`
+	Maximum                     string `json:"maximum"`
+	VersionMode                 string `json:"version_mode,omitempty"`
+	Versions                    string `json:"versions,omitempty"`
+	VersionInitialized          bool   `json:"version_initialized,omitempty"`
+	VersionSnapshot             bool   `json:"version_snapshot,omitempty"`
+	CipherMode                  string `json:"cipher_mode,omitempty"`
+	CipherInitialized           bool   `json:"cipher_initialized,omitempty"`
+	CipherSuites                string `json:"cipher_suites"`
+	TLS13CipherSuiteMode        string `json:"tls13_cipher_suite_mode,omitempty"`
+	TLS13CipherSuites           string `json:"tls13_cipher_suites,omitempty"`
+	TLS13CipherSuiteInitialized bool   `json:"tls13_cipher_suite_initialized,omitempty"`
+	TLS13CipherSuiteSnapshot    bool   `json:"tls13_cipher_suite_snapshot,omitempty"`
+	AllowLegacy                 string `json:"allow_legacy"`
+	AllowInsecure               string `json:"allow_insecure"`
+	Groups                      string `json:"groups"`
+	DisableHybrid               string `json:"disable_hybrid"`
 }
 
 // Marshal validates and encodes a configuration as indented JSON.
@@ -282,7 +286,7 @@ func (config Config) Validate() error {
 	default:
 		return fmt.Errorf("unsupported trust policy %q", config.TrustPolicy)
 	}
-	if err := config.TLS.validate(); err != nil {
+	if err := config.TLS.validate(httpscheck.SelectedBackend(config.Backend), config.Operation); err != nil {
 		return err
 	}
 	if config.TLS.VersionMode != "" {
@@ -368,7 +372,7 @@ func validateCAPEM(data []byte) error {
 	return nil
 }
 
-func (settings TLSSettings) validate() error {
+func (settings TLSSettings) validate(backend httpscheck.Backend, operation Operation) error {
 	versions, err := settings.ActiveVersions()
 	if err != nil {
 		return err
@@ -380,6 +384,13 @@ func (settings TLSSettings) validate() error {
 		}
 		if version > max {
 			max = version
+		}
+	}
+	legacySuitesActive := false
+	for _, version := range versions {
+		if version <= tls.VersionTLS12 {
+			legacySuitesActive = true
+			break
 		}
 	}
 	allowLegacy, err := ParseOptIn(settings.AllowLegacy)
@@ -416,10 +427,10 @@ func (settings TLSSettings) validate() error {
 	if err != nil {
 		return err
 	}
-	if fips140.Enabled() && (min < tls.VersionTLS12 || explicitSuites) {
+	if fips140.Enabled() && (min < tls.VersionTLS12 || explicitSuites && legacySuitesActive) {
 		return fmt.Errorf("explicit legacy versions or cipher suites are unavailable under local FIPS policy")
 	}
-	if explicitSuites && len(suites) == 0 && min < tls.VersionTLS13 {
+	if explicitSuites && len(suites) == 0 && legacySuitesActive {
 		return fmt.Errorf("empty cipher suite selection is invalid when TLS 1.0–1.2 is enabled")
 	}
 	for _, id := range suites {
@@ -432,6 +443,9 @@ func (settings TLSSettings) validate() error {
 		}
 		if selected == nil {
 			return fmt.Errorf("cipher suite %#04x is unsupported or locally unavailable", id)
+		}
+		if !legacySuitesActive {
+			continue
 		}
 		compatible := false
 		for _, version := range selected.SupportedVersions {
@@ -449,6 +463,35 @@ func (settings TLSSettings) validate() error {
 		}
 		if selected.Insecure && !allowLegacy {
 			return fmt.Errorf("insecure cipher suite %s requires explicit opt-in", selected.Name)
+		}
+	}
+	tls13Suites, tls13Explicit, err := ParseTLS13CipherSuites(settings.TLS13CipherSuites)
+	if err != nil {
+		return err
+	}
+	switch settings.TLS13CipherSuiteMode {
+	case "", "default", "explicit":
+	default:
+		return fmt.Errorf("unsupported TLS 1.3 cipher suite mode %q", settings.TLS13CipherSuiteMode)
+	}
+	if settings.TLS13CipherSuiteMode == "" &&
+		(settings.TLS13CipherSuiteInitialized || settings.TLS13CipherSuiteSnapshot) {
+		return fmt.Errorf("TLS 1.3 cipher suite selections require an explicit mode")
+	}
+	if settings.TLS13CipherSuiteMode == "" && tls13Explicit {
+		return fmt.Errorf("TLS 1.3 cipher suite selections require an explicit mode")
+	}
+	if settings.TLS13CipherSuiteMode == "explicit" {
+		if !tls13Explicit {
+			tls13Suites = []uint16{}
+		}
+		options := httpscheck.TLSOptions{TLS13CipherSuites: tls13Suites}
+		validationBackend := backend
+		if operation == DiscoveryOperation && backend == httpscheck.BackendGo {
+			validationBackend = httpscheck.BackendOpenSSL
+		}
+		if err := options.ValidateTLS13CipherSuites(validationBackend, versions); err != nil {
+			return err
 		}
 	}
 	groups, explicitGroups, err := ParseGroups(settings.Groups)
@@ -476,7 +519,7 @@ func (settings TLSSettings) validate() error {
 			return fmt.Errorf("group %s requires TLS 1.3", group)
 		}
 		for _, id := range suites {
-			if strings.HasPrefix(tls.CipherSuiteName(id), "TLS_RSA_WITH_") {
+			if legacySuitesActive && strings.HasPrefix(tls.CipherSuiteName(id), "TLS_RSA_WITH_") {
 				return fmt.Errorf("RSA key exchange suite %s conflicts with group restrictions", tls.CipherSuiteName(id))
 			}
 		}
@@ -594,6 +637,40 @@ func ParseCipherSuites(value string) ([]uint16, bool, error) {
 		if !found {
 			return selected, true, fmt.Errorf("cipher suite %q is unsupported or locally unavailable", name)
 		}
+	}
+	return selected, true, nil
+}
+
+// ParseTLS13CipherSuites parses a default, empty, or comma-separated TLS 1.3
+// cipher-suite selection. The boolean reports whether the selection is
+// explicit.
+func ParseTLS13CipherSuites(value string) ([]uint16, bool, error) {
+	value = strings.TrimSpace(value)
+	if value == "" || strings.EqualFold(value, "default") {
+		return nil, false, nil
+	}
+	if strings.EqualFold(value, "none") {
+		return []uint16{}, true, nil
+	}
+	selected := []uint16{}
+	seen := make(map[uint16]bool)
+	for _, name := range strings.Split(value, ",") {
+		name = strings.TrimSpace(name)
+		var id uint16
+		for _, suite := range httpscheck.TLS13CipherSuiteCatalog() {
+			if name == suite.Name {
+				id = suite.ID
+				break
+			}
+		}
+		if id == 0 {
+			return selected, true, fmt.Errorf("TLS 1.3 cipher suite %q is unsupported or locally unavailable", name)
+		}
+		if seen[id] {
+			return selected, true, fmt.Errorf("duplicate TLS 1.3 cipher suite %s", name)
+		}
+		seen[id] = true
+		selected = append(selected, id)
 	}
 	return selected, true, nil
 }

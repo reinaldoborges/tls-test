@@ -33,8 +33,8 @@ const (
 	DiscoveryLocalLimit DiscoveryOutcome = "local limitation"
 )
 
-// DiscoveryConfig tests each selected version against the selected older
-// suites and groups. Nil suite or group selections use Go's defaults.
+// DiscoveryConfig tests selected versions against the selected suite
+// categories and groups. Nil suite or group selections use backend defaults.
 type DiscoveryConfig struct {
 	Config   Config
 	Versions []uint16
@@ -45,14 +45,16 @@ type DiscoveryConfig struct {
 	MaxDuration     time.Duration
 }
 
-// DiscoveryObservation records one attempted TLS parameter combination.
+// DiscoveryObservation records one attempted or locally inapplicable TLS
+// parameter combination.
 type DiscoveryObservation struct {
-	Version     uint16
-	CipherSuite uint16
-	Group       tls.CurveID
-	Actual      TLSResult
-	Outcome     DiscoveryOutcome
-	Detail      string
+	Version          uint16
+	CipherSuite      uint16
+	TLS13CipherSuite uint16
+	Group            tls.CurveID
+	Actual           TLSResult
+	Outcome          DiscoveryOutcome
+	Detail           string
 }
 
 // DiscoveryResult contains the observations and limits for a discovery run.
@@ -139,28 +141,37 @@ func (s *Service) Discover(ctx context.Context, config DiscoveryConfig) Discover
 	for _, version := range config.Versions {
 		olderActive = olderActive || version < tls.VersionTLS13
 	}
-	if !olderActive {
-		config.Config.TLS.CipherSuites = nil
-	}
-	if config.Config.TLS.CipherSuites != nil && len(config.Config.TLS.CipherSuites) == 0 {
+	if olderActive && config.Config.TLS.CipherSuites != nil && len(config.Config.TLS.CipherSuites) == 0 {
 		result.Stopped = "empty cipher suite selection is invalid for discovery"
 		return result
 	}
-	validationOptions := config.Config.TLS
-	if !config.DefaultVersions {
-		validationOptions.Versions = config.Versions
-	}
-	if _, err := validationOptions.validateCiphers(minVersion, maxVersion); err != nil {
-		result.Stopped = err.Error()
-		return result
+	if olderActive {
+		validationOptions := config.Config.TLS
+		if !config.DefaultVersions {
+			validationOptions.Versions = config.Versions
+		}
+		cipherWarnings, err := validationOptions.validateCiphers(minVersion, maxVersion)
+		if err != nil {
+			result.Stopped = err.Error()
+			return result
+		}
+		for _, warning := range cipherWarnings {
+			if !containsWarning(result.Warnings, warning) {
+				result.Warnings = append(result.Warnings, warning)
+			}
+		}
 	}
 	if config.Config.TLS.Groups != nil && len(config.Config.TLS.Groups) == 0 {
 		result.Stopped = "empty group selection is invalid for discovery"
 		return result
 	}
 	suites := config.Config.TLS.CipherSuites
-	if suites == nil {
+	if suites == nil || len(suites) == 0 {
 		suites = []uint16{0}
+	}
+	tls13Suites := config.Config.TLS.TLS13CipherSuites
+	if tls13Suites == nil || len(tls13Suites) == 0 {
+		tls13Suites = []uint16{0}
 	}
 	groups := config.Config.TLS.Groups
 	if groups == nil {
@@ -178,66 +189,127 @@ func (s *Service) Discover(ctx context.Context, config DiscoveryConfig) Discover
 		versions = []uint16{0}
 	}
 	for _, version := range versions {
-		versionSuites := suites
-		if version == tls.VersionTLS13 {
-			versionSuites = []uint16{0}
+		legacyCandidates, tls13Candidates := suites, tls13Suites
+		switch version {
+		case tls.VersionTLS13:
+			legacyCandidates = []uint16{0}
+		case tls.VersionTLS10, tls.VersionTLS11, tls.VersionTLS12:
+			tls13Candidates = []uint16{0}
 		}
-		for _, suite := range versionSuites {
-			for _, group := range groups {
-				if err := ctx.Err(); err != nil {
-					result.Stopped = err.Error()
-					return result
-				}
-				if len(result.Observations) >= result.MaxAttempts {
-					result.Stopped = "attempt limit reached; remaining combinations were not tested"
-					return result
-				}
-				observation := DiscoveryObservation{Version: version, CipherSuite: suite, Group: group}
-				options := config.Config.TLS
-				if version != 0 {
-					options.MinVersion, options.MaxVersion = 0, 0
-					options.Versions = []uint16{version}
-				}
-				if version == tls.VersionTLS13 {
-					options.CipherSuites = nil
-				}
-				if suite != 0 {
-					options.CipherSuites = []uint16{suite}
-				}
-				if group != 0 {
-					options.Groups = []tls.CurveID{group}
-				}
-				min, max, _, err := options.versionRange()
-				if err == nil {
-					var cipherWarnings []string
-					cipherWarnings, err = options.validateCiphers(min, max)
-					for _, warning := range cipherWarnings {
-						if !containsWarning(result.Warnings, warning) {
-							result.Warnings = append(result.Warnings, warning)
+		for _, legacySuite := range legacyCandidates {
+			for _, tls13Suite := range tls13Candidates {
+				for _, group := range groups {
+					if err := ctx.Err(); err != nil {
+						result.Stopped = err.Error()
+						return result
+					}
+					if len(result.Observations) >= result.MaxAttempts {
+						result.Stopped = "attempt limit reached; remaining combinations were not tested"
+						return result
+					}
+					observation := DiscoveryObservation{
+						Version: version, CipherSuite: legacySuite,
+						TLS13CipherSuite: tls13Suite, Group: group,
+					}
+					options := config.Config.TLS
+					if version != 0 {
+						options.MinVersion, options.MaxVersion = 0, 0
+						options.Versions = []uint16{version}
+					}
+					if version == tls.VersionTLS13 {
+						options.CipherSuites = nil
+					}
+					if legacySuite != 0 {
+						options.CipherSuites = []uint16{legacySuite}
+					}
+					if tls13Suite != 0 {
+						options.TLS13CipherSuites = []uint16{tls13Suite}
+					}
+					if group != 0 {
+						options.Groups = []tls.CurveID{group}
+					}
+					min, max, _, err := options.versionRange()
+					if err == nil {
+						var cipherWarnings []string
+						cipherWarnings, err = options.validateCiphers(min, max)
+						for _, warning := range cipherWarnings {
+							if !containsWarning(result.Warnings, warning) {
+								result.Warnings = append(result.Warnings, warning)
+							}
 						}
 					}
+					if err == nil {
+						activeVersions := []uint16{version}
+						if version == 0 {
+							activeVersions = make([]uint16, 0, int(max-min)+1)
+							for active := min; active <= max; active++ {
+								activeVersions = append(activeVersions, active)
+							}
+						}
+						err = options.ValidateTLS13CipherSuites(config.Config.Backend, activeVersions)
+					}
+					var curves []tls.CurveID
+					var ciphers []uint16
+					if err == nil {
+						curves, ciphers, err = options.keyExchangeSettings(max)
+					}
+					if err != nil {
+						observation.Outcome, observation.Detail = DiscoveryLocalLimit, err.Error()
+					} else {
+						attemptCtx, attemptCancel := context.WithTimeout(ctx, DiscoveryAttemptTimeout)
+						observation = discoverHandshake(attemptCtx, address, target.Hostname(), roots, config.Config.SkipVerification, curves, ciphers, min, max, observation)
+						attemptCancel()
+					}
+					result.Observations = append(result.Observations, observation)
+					if err := ctx.Err(); err != nil {
+						result.Stopped = err.Error()
+						return result
+					}
 				}
-				var curves []tls.CurveID
-				var ciphers []uint16
-				if err == nil {
-					curves, ciphers, err = options.keyExchangeSettings(max)
+			}
+		}
+		if version == tls.VersionTLS13 && config.Config.TLS.CipherSuites != nil {
+			for _, legacySuite := range suites {
+				for _, group := range groups {
+					observation := DiscoveryObservation{
+						Version: version, CipherSuite: legacySuite, Group: group,
+					}
+					if !recordLocalLimit(ctx, &result, observation,
+						"TLS 1.0–1.2 cipher suite is not applicable to TLS 1.3") {
+						return result
+					}
 				}
-				if err != nil {
-					observation.Outcome, observation.Detail = DiscoveryLocalLimit, err.Error()
-				} else {
-					attemptCtx, attemptCancel := context.WithTimeout(ctx, DiscoveryAttemptTimeout)
-					observation = discoverHandshake(attemptCtx, address, target.Hostname(), roots, config.Config.SkipVerification, curves, ciphers, min, max, observation)
-					attemptCancel()
-				}
-				result.Observations = append(result.Observations, observation)
-				if err := ctx.Err(); err != nil {
-					result.Stopped = err.Error()
-					return result
+			}
+		} else if version != 0 && version != tls.VersionTLS13 &&
+			config.Config.TLS.TLS13CipherSuites != nil {
+			for _, tls13Suite := range tls13Suites {
+				for _, group := range groups {
+					observation := DiscoveryObservation{
+						Version: version, TLS13CipherSuite: tls13Suite, Group: group,
+					}
+					if !recordLocalLimit(ctx, &result, observation,
+						"TLS 1.3 cipher suite is not applicable to the selected TLS version") {
+						return result
+					}
 				}
 			}
 		}
 	}
 	return result
+}
+
+func recordLocalLimit(ctx context.Context, result *DiscoveryResult, observation DiscoveryObservation, detail string) bool {
+	if err := ctx.Err(); err != nil {
+		result.Stopped = err.Error()
+		return false
+	}
+	if len(result.Observations) >= result.MaxAttempts {
+		result.Stopped = "attempt limit reached; remaining combinations were not tested"
+		return false
+	}
+	observation.Outcome, observation.Detail = DiscoveryLocalLimit, detail
+	result.Observations = append(result.Observations, observation)
+	return true
 }
 
 func containsWarning(warnings []string, warning string) bool {
@@ -278,6 +350,7 @@ func discoverHandshake(ctx context.Context, address, hostname string, roots *x50
 	}
 	if (observation.Version != 0 && state.Version != observation.Version) ||
 		(observation.CipherSuite != 0 && state.CipherSuite != observation.CipherSuite) ||
+		(observation.TLS13CipherSuite != 0 && state.CipherSuite != observation.TLS13CipherSuite) ||
 		(observation.Group != 0 && state.CurveID != observation.Group) {
 		observation.Outcome = DiscoveryInconclusive
 		observation.Detail = "negotiated parameters did not exactly match the request"

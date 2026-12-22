@@ -20,41 +20,45 @@ type Service interface {
 
 // Model is the state of the TLS test terminal interface.
 type Model struct {
-	service            Service
-	input              textinput.Model
-	caInput            textinput.Model
-	trust              trustMode
-	backend            httpscheck.Backend
-	tlsInputs          []textinput.Model
-	versionMode        string
-	versionSelections  string
-	versionInitialized bool
-	versionSnapshot    bool
-	cipherMode         string
-	cipherInitialized  bool
-	focused            int
-	catalog            bool
-	catalogPage        int
-	width              int
-	height             int
-	scroll             int
-	result             *httpscheck.Result
-	discovery          *httpscheck.DiscoveryResult
-	cancelDiscovery    context.CancelFunc
-	running            bool
-	focusCmd           tea.Cmd
-	reportConfig       httpscheck.Config
-	discoveryConfig    httpscheck.DiscoveryConfig
-	exportInput        textinput.Model
-	exporting          bool
-	exportConfirm      bool
-	exportHeaders      bool
-	exportQueries      bool
-	exportMessage      string
-	persistence        persistencePrompt
-	configOperation    testconfig.Operation
-	embeddedCAPEM      []byte
-	hasEmbeddedCA      bool
+	service                     Service
+	input                       textinput.Model
+	caInput                     textinput.Model
+	trust                       trustMode
+	backend                     httpscheck.Backend
+	tlsInputs                   []textinput.Model
+	versionMode                 string
+	versionSelections           string
+	versionInitialized          bool
+	versionSnapshot             bool
+	cipherMode                  string
+	cipherInitialized           bool
+	tls13CipherSuiteMode        string
+	tls13CipherSuites           string
+	tls13CipherSuiteInitialized bool
+	tls13CipherSuiteSnapshot    bool
+	focused                     int
+	catalog                     bool
+	catalogPage                 int
+	width                       int
+	height                      int
+	scroll                      int
+	result                      *httpscheck.Result
+	discovery                   *httpscheck.DiscoveryResult
+	cancelDiscovery             context.CancelFunc
+	running                     bool
+	focusCmd                    tea.Cmd
+	reportConfig                httpscheck.Config
+	discoveryConfig             httpscheck.DiscoveryConfig
+	exportInput                 textinput.Model
+	exporting                   bool
+	exportConfirm               bool
+	exportHeaders               bool
+	exportQueries               bool
+	exportMessage               string
+	persistence                 persistencePrompt
+	configOperation             testconfig.Operation
+	embeddedCAPEM               []byte
+	hasEmbeddedCA               bool
 }
 
 type resultMsg httpscheck.Result
@@ -262,7 +266,7 @@ func (m Model) content() string {
 	content.WriteString("Server capability discovery is available from Configuration using its focused Start action; Ctrl+X cancels it.\n")
 	content.WriteString("Ctrl+E exports the most recent result as a Markdown report.\n")
 	content.WriteString("Ctrl+O saves a configuration; Ctrl+R loads one into editable inputs without a request.\n")
-	fmt.Fprintf(&content, "Discovery limits: %d attempts, %s total, %s per attempt. TLS 1.3 suite enumeration is unsupported.\n",
+	fmt.Fprintf(&content, "Discovery limits: %d attempts, %s total, %s per attempt. Go cannot enforce explicit TLS 1.3 suites; unsupported combinations are retained as local limits.\n",
 		httpscheck.DiscoveryMaxAttempts, httpscheck.DiscoveryMaxDuration, httpscheck.DiscoveryAttemptTimeout)
 	if m.running {
 		if m.cancelDiscovery != nil {

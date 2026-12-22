@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -132,14 +133,60 @@ func TestDiscoveryTrustAndLocalLimits(t *testing.T) {
 	config.Config = httpscheck.Config{URL: server.URL, SkipVerification: true, TLS: httpscheck.TLSOptions{CipherSuites: []uint16{tls.TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256}}}
 	config.Versions = []uint16{tls.VersionTLS13}
 	result = httpscheck.NewService().Discover(context.Background(), config)
-	if len(result.Observations) != 1 || result.Observations[0].Outcome != httpscheck.DiscoveryAccepted ||
-		result.Observations[0].CipherSuite != 0 {
-		t.Fatalf("older suite should be inactive for TLS 1.3: %+v", result)
+	if len(result.Observations) != 2 ||
+		result.Observations[0].Outcome != httpscheck.DiscoveryAccepted ||
+		result.Observations[1].Outcome != httpscheck.DiscoveryLocalLimit ||
+		!strings.Contains(result.Observations[1].Detail, "not applicable") {
+		t.Fatalf("inapplicable older suite was not reported separately from the TLS 1.3 default offer: %+v", result)
 	}
 	config.MaxDuration = 31 * time.Second
 	result = httpscheck.NewService().Discover(context.Background(), config)
 	if result.Stopped == "" || len(result.Observations) != 0 {
 		t.Fatalf("invalid time limit was accepted: %+v", result)
+	}
+}
+
+func TestDiscoveryReportsExplicitTLS13SuiteAsLocalLimitOnGo(t *testing.T) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	defer server.Close()
+
+	result := httpscheck.NewService().Discover(context.Background(), httpscheck.DiscoveryConfig{
+		Config: httpscheck.Config{
+			URL:              server.URL,
+			SkipVerification: true,
+			TLS:              httpscheck.TLSOptions{TLS13CipherSuites: []uint16{0x1301}},
+		},
+		Versions: []uint16{tls.VersionTLS13},
+	})
+	if len(result.Observations) != 1 ||
+		result.Observations[0].Outcome != httpscheck.DiscoveryLocalLimit ||
+		result.Observations[0].TLS13CipherSuite != 0x1301 ||
+		!strings.Contains(result.Observations[0].Detail, "Go crypto/tls cannot enforce") {
+		t.Fatalf("unsupported explicit TLS 1.3 suite was not retained as a local-limit observation: %+v", result)
+	}
+}
+
+func TestDiscoveryContinuesWithApplicableVersionsAroundTLS13LocalLimit(t *testing.T) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	defer server.Close()
+
+	result := httpscheck.NewService().Discover(context.Background(), httpscheck.DiscoveryConfig{
+		Config: httpscheck.Config{
+			URL:              server.URL,
+			SkipVerification: true,
+			TLS:              httpscheck.TLSOptions{TLS13CipherSuites: []uint16{0x1301}},
+		},
+		Versions: []uint16{tls.VersionTLS12, tls.VersionTLS13},
+	})
+	if len(result.Observations) != 3 ||
+		result.Observations[0].Outcome != httpscheck.DiscoveryAccepted ||
+		result.Observations[1].Outcome != httpscheck.DiscoveryLocalLimit ||
+		result.Observations[1].Version != tls.VersionTLS12 ||
+		result.Observations[1].TLS13CipherSuite != 0x1301 ||
+		result.Observations[2].Outcome != httpscheck.DiscoveryLocalLimit ||
+		result.Observations[2].Version != tls.VersionTLS13 ||
+		result.Observations[2].TLS13CipherSuite != 0x1301 {
+		t.Fatalf("discovery did not continue around the TLS 1.3 local limit: %+v", result)
 	}
 }
 

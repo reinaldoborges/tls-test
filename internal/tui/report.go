@@ -51,7 +51,10 @@ func (m Model) inputSnapshot(options httpscheck.TLSOptions) inputSnapshot {
 			VersionMode: m.versionMode, Versions: m.versionSelections, VersionInitialized: m.versionInitialized, VersionSnapshot: m.versionSnapshot,
 			CipherMode: m.cipherMode, CipherInitialized: m.cipherInitialized,
 			CipherSuites: m.tlsInputs[2].Value(), AllowLegacy: m.tlsInputs[3].Value(),
-			AllowInsecure: m.tlsInputs[4].Value(), Groups: m.tlsInputs[5].Value(),
+			TLS13CipherSuiteMode: m.tls13CipherSuiteMode, TLS13CipherSuites: m.tls13CipherSuites,
+			TLS13CipherSuiteInitialized: m.tls13CipherSuiteInitialized,
+			TLS13CipherSuiteSnapshot:    m.tls13CipherSuiteSnapshot,
+			AllowInsecure:               m.tlsInputs[4].Value(), Groups: m.tlsInputs[5].Value(),
 			DisableHybrid: m.tlsInputs[6].Value(),
 		},
 		operation: m.configOperation, discoveryVersions: m.tlsInputs[7].Value(),
@@ -59,6 +62,9 @@ func (m Model) inputSnapshot(options httpscheck.TLSOptions) inputSnapshot {
 	if snapshot.settings.VersionMode == "" && snapshot.settings.Minimum == "" &&
 		snapshot.settings.Maximum == "" && snapshot.discoveryVersions == "" {
 		snapshot.settings.VersionMode = "default"
+	}
+	if snapshot.settings.TLS13CipherSuiteMode == "" && snapshot.settings.TLS13CipherSuites == "" {
+		snapshot.settings.TLS13CipherSuiteMode = "default"
 	}
 	return snapshot
 }

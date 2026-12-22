@@ -99,64 +99,81 @@ func parseDiscoveryVersions(value string) ([]uint16, error) {
 }
 
 func (m Model) discoveryCombinationCount() (int, bool) {
-	versions := 1
-	tls13Versions := 0
+	versions := []uint16{0}
 	if m.versionMode == "explicit" {
 		selected, err := parseDiscoveryVersions(m.versionSelections)
 		if err != nil || len(selected) == 0 {
 			return 0, false
 		}
-		versions = len(selected)
-		for _, version := range selected {
-			if version == tls.VersionTLS13 {
-				tls13Versions++
-			}
-		}
+		versions = selected
 	} else if m.versionMode == "" && m.tlsInputs[7].Value() != "" {
 		selected, err := parseDiscoveryVersions(m.tlsInputs[7].Value())
 		if err != nil || len(selected) == 0 {
 			return 0, false
 		}
-		versions = len(selected)
-		for _, version := range selected {
-			if version == tls.VersionTLS13 {
-				tls13Versions++
-			}
-		}
+		versions = selected
 	}
-	options, err := m.tlsOptions()
-	suites := options.CipherSuites
-	explicitSuites := suites != nil
-	if err != nil || explicitSuites && len(suites) == 0 {
+	legacySuites, explicitLegacySuites, err := testconfig.ParseCipherSuites(m.tlsInputs[2].Value())
+	if err != nil {
+		return 0, false
+	}
+	tls13Suites, _, err := testconfig.ParseTLS13CipherSuites(m.tls13CipherSuites)
+	if err != nil {
 		return 0, false
 	}
 	groups, explicitGroups, err := testconfig.ParseGroups(m.tlsInputs[5].Value())
 	if err != nil || explicitGroups && len(groups) == 0 {
 		return 0, false
 	}
-	suiteCount, groupCount := 1, 1
-	if explicitSuites {
-		suiteCount = len(suites)
+	legacySuiteCount, tls13SuiteCount, groupCount := 1, 1, 1
+	if explicitLegacySuites {
+		legacySuiteCount = max(1, len(legacySuites))
+	}
+	if m.tls13CipherSuiteMode == "explicit" {
+		tls13SuiteCount = max(1, len(tls13Suites))
 	}
 	if explicitGroups {
 		groupCount = len(groups)
 	}
-	return ((versions-tls13Versions)*suiteCount + tls13Versions) * groupCount, true
+	combinations := 0
+	for _, version := range versions {
+		switch version {
+		case 0:
+			combinations += legacySuiteCount * tls13SuiteCount
+		case tls.VersionTLS13:
+			combinations += tls13SuiteCount
+			if explicitLegacySuites {
+				combinations += legacySuiteCount
+			}
+		default:
+			combinations += legacySuiteCount
+			if m.tls13CipherSuiteMode == "explicit" {
+				combinations += tls13SuiteCount
+			}
+		}
+	}
+	return combinations * groupCount, true
 }
 
 func writeDiscovery(content *strings.Builder, result httpscheck.DiscoveryResult) {
 	fmt.Fprintf(content, "\nDiscovery: max %d attempts, %s total, %s per attempt.\n", result.MaxAttempts, result.MaxDuration, httpscheck.DiscoveryAttemptTimeout)
-	content.WriteString("Only selected combinations are tested; TLS 1.3 cipher enumeration is unsupported. A rejection is not server-wide non-support.\n")
+	content.WriteString("Only selected combinations are tested. Go cannot enforce explicit TLS 1.3 cipher suites; those combinations are reported as local limitations. A rejection is not server-wide non-support.\n")
 	for _, warning := range result.Warnings {
 		fmt.Fprintln(content, warning)
 	}
 	for _, observation := range result.Observations {
-		suite, group := "default (subject to restrictions)", "default"
+		legacySuite, tls13Suite, group := "default (subject to restrictions)", "default", "default"
 		if result.DisableHybrid {
 			group = "classical only (hybrids disabled)"
 		}
 		if observation.CipherSuite != 0 {
-			suite = tls.CipherSuiteName(observation.CipherSuite)
+			legacySuite = tls.CipherSuiteName(observation.CipherSuite)
+		}
+		if observation.TLS13CipherSuite != 0 {
+			tls13Suite = httpscheck.TLS13CipherSuiteName(observation.TLS13CipherSuite)
+		} else if observation.CipherSuite&0xff00 == 0x1300 {
+			tls13Suite = httpscheck.TLS13CipherSuiteName(observation.CipherSuite)
+			legacySuite = "not applicable"
 		}
 		if observation.Group != 0 {
 			group = observation.Group.String()
@@ -173,7 +190,8 @@ func writeDiscovery(content *strings.Builder, result httpscheck.DiscoveryResult)
 			version = tls.VersionName(observation.Version)
 		}
 		fmt.Fprintf(content, "Requested TLS version: %s\n", version)
-		fmt.Fprintf(content, "Requested cipher suite: %s\n", suite)
+		fmt.Fprintf(content, "Requested TLS 1.0–1.2 cipher suite: %s\n", legacySuite)
+		fmt.Fprintf(content, "Requested TLS 1.3 cipher suite: %s\n", tls13Suite)
 		fmt.Fprintf(content, "Requested key exchange group: %s\n", group)
 		fmt.Fprintf(content, "Actual TLS version: %s\n", availableOrUnavailable(observation.Actual.Version))
 		fmt.Fprintf(content, "Actual cipher suite: %s\n", availableOrUnavailable(observation.Actual.CipherSuite))
