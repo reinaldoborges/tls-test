@@ -62,6 +62,8 @@ type Model struct {
 	signatureMode               string
 	signatureSelections         string
 	signatureInitialized        bool
+	groupMode                   string
+	groupSelections             string
 }
 
 type resultMsg httpscheck.Result

@@ -234,6 +234,49 @@ func TestDiscoveryConfigurationVersionValidation(t *testing.T) {
 	}
 }
 
+func TestKeyExchangeGroupsAreAnExactSet(t *testing.T) {
+	for _, selection := range []string{
+		"X25519,X25519",
+		"X25519,CurveP256,X25519",
+	} {
+		config := validConfig(HTTPSOperation)
+		config.TLS.Groups = selection
+		if err := config.Validate(); err == nil || !strings.Contains(err.Error(), "duplicate") {
+			t.Errorf("duplicate group selection %q was accepted or unclear: %v", selection, err)
+		}
+	}
+}
+
+func TestKeyExchangeGroupModeCannotDisagreeWithActiveSet(t *testing.T) {
+	tests := []TLSSettings{
+		{Groups: "X25519", GroupMode: "explicit", GroupSelections: "CurveP256"},
+		{Groups: "CurveP256", GroupMode: "default", GroupSelections: "CurveP256"},
+	}
+	for _, settings := range tests {
+		config := validConfig(HTTPSOperation)
+		config.TLS = settings
+		if err := config.Validate(); err == nil || !strings.Contains(err.Error(), "key exchange group") {
+			t.Errorf("inconsistent group settings were accepted: %+v; err=%v", settings, err)
+		}
+	}
+}
+
+func TestExplicitGroupSelectionLoadsWhenLocalPolicyDisallowsIt(t *testing.T) {
+	config := validConfig(HTTPSOperation)
+	config.TLS.Groups = "X25519"
+	config.TLS.GroupMode = "explicit"
+	config.TLS.GroupSelections = "X25519"
+	data, err := Marshal(config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GODEBUG", "tlskex=pq")
+	loaded, err := Unmarshal(data)
+	if err != nil || loaded.TLS.GroupSelections != "X25519" {
+		t.Fatalf("local policy prevented retaining the explicit selection: %+v, %v", loaded.TLS, err)
+	}
+}
+
 func TestSavedConfigurationCarriesCABytesWithoutSourceFile(t *testing.T) {
 	ca := testCA(t)
 	source := filepath.Join(t.TempDir(), "ca.pem")

@@ -58,6 +58,7 @@ func (m Model) inputSnapshot(options httpscheck.TLSOptions) inputSnapshot {
 			DisableHybrid: m.tlsInputs[6].Value(),
 			SignatureMode: m.signatureMode, SignatureSchemes: m.signatureSelections,
 			SignatureInitialized: m.signatureInitialized,
+			GroupMode:            m.groupMode, GroupSelections: m.groupSelections,
 		},
 		operation: m.configOperation, discoveryVersions: m.tlsInputs[7].Value(),
 	}

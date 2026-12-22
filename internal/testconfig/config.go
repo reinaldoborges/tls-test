@@ -92,6 +92,8 @@ type TLSSettings struct {
 	AllowLegacy                 string `json:"allow_legacy"`
 	AllowInsecure               string `json:"allow_insecure"`
 	Groups                      string `json:"groups"`
+	GroupMode                   string `json:"group_mode,omitempty"`
+	GroupSelections             string `json:"group_selections,omitempty"`
 	DisableHybrid               string `json:"disable_hybrid"`
 }
 
@@ -512,21 +514,44 @@ func (settings TLSSettings) validate(backend httpscheck.Backend, operation Opera
 			return err
 		}
 	}
-	groups, explicitGroups, err := ParseGroups(settings.Groups)
+	groupMode := settings.GroupMode
+	groupSelections := settings.GroupSelections
+	if groupMode == "" {
+		groupMode = "default"
+		if strings.TrimSpace(settings.Groups) != "" &&
+			!strings.EqualFold(strings.TrimSpace(settings.Groups), "default") {
+			groupMode = "explicit"
+			groupSelections = settings.Groups
+		}
+	}
+	if groupMode != "default" && groupMode != "explicit" {
+		return fmt.Errorf("unsupported key exchange group mode %q", groupMode)
+	}
+	if settings.GroupMode == "default" && strings.TrimSpace(settings.Groups) != "" &&
+		!strings.EqualFold(strings.TrimSpace(settings.Groups), "default") {
+		return fmt.Errorf("default key exchange group mode cannot have an active explicit selection")
+	}
+	if groupSelections == "" && groupMode == "explicit" {
+		groupSelections = settings.Groups
+	}
+	groups, explicitGroups, err := ParseGroups(groupSelections)
 	if err != nil {
 		return err
 	}
-	if fips140.Enabled() && (explicitGroups || disableHybrid) {
-		return fmt.Errorf("explicit key exchange groups are unavailable under local FIPS policy")
+	activeGroups := groupMode == "explicit"
+	if settings.GroupMode == "" && explicitGroups {
+		activeGroups = true
 	}
-	if explicitGroups || disableHybrid {
-		for _, setting := range strings.Split(os.Getenv("GODEBUG"), ",") {
-			if strings.HasPrefix(setting, "tlskex=") && setting != "tlskex=all" && setting != "tlskex=" {
-				return fmt.Errorf("explicit key exchange groups are unavailable under local %s policy", setting)
-			}
+	if settings.GroupMode == "explicit" {
+		activeSelection, _, err := ParseGroups(settings.Groups)
+		if err != nil {
+			return err
+		}
+		if !sameGroupSet(activeSelection, groups) {
+			return fmt.Errorf("key exchange group mode and active selection disagree")
 		}
 	}
-	if explicitGroups && len(groups) == 0 {
+	if activeGroups && len(groups) == 0 {
 		return fmt.Errorf("empty key exchange group selection is invalid")
 	}
 	for _, group := range groups {
@@ -693,6 +718,14 @@ func ParseTLS13CipherSuites(value string) ([]uint16, bool, error) {
 	return selected, true, nil
 }
 
+func isClassicalGroup(group tls.CurveID) bool {
+	return group == tls.X25519 || group == tls.CurveP256 || group == tls.CurveP384 || group == tls.CurveP521
+}
+
+func isHybridGroup(group tls.CurveID) bool {
+	return group == tls.X25519MLKEM768 || group == tls.SecP256r1MLKEM768 || group == tls.SecP384r1MLKEM1024
+}
+
 // ParseGroups parses a default, empty, or comma-separated group selection.
 // The boolean reports whether the selection was explicit. On error, the slice
 // contains the selections parsed before the invalid entry.
@@ -709,11 +742,16 @@ func ParseGroups(value string) ([]tls.CurveID, bool, error) {
 		tls.X25519MLKEM768, tls.SecP256r1MLKEM768, tls.SecP384r1MLKEM1024, tls.MLKEM1024,
 	}
 	selected := []tls.CurveID{}
+	seen := make(map[tls.CurveID]bool, len(strings.Split(value, ",")))
 	for _, name := range strings.Split(value, ",") {
 		name = strings.TrimSpace(name)
 		found := false
 		for _, id := range available {
 			if name == id.String() {
+				if seen[id] {
+					return selected, true, fmt.Errorf("duplicate key exchange group %s", name)
+				}
+				seen[id] = true
 				selected = append(selected, id)
 				found = true
 				break
@@ -757,10 +795,18 @@ func selectedRange(settings TLSSettings) (uint16, uint16) {
 	return minimum, maximum
 }
 
-func isClassicalGroup(group tls.CurveID) bool {
-	return group == tls.X25519 || group == tls.CurveP256 || group == tls.CurveP384 || group == tls.CurveP521
-}
-
-func isHybridGroup(group tls.CurveID) bool {
-	return group == tls.X25519MLKEM768 || group == tls.SecP256r1MLKEM768 || group == tls.SecP384r1MLKEM1024
+func sameGroupSet(left, right []tls.CurveID) bool {
+	if len(left) != len(right) {
+		return false
+	}
+	selected := make(map[tls.CurveID]bool, len(left))
+	for _, group := range left {
+		selected[group] = true
+	}
+	for _, group := range right {
+		if !selected[group] {
+			return false
+		}
+	}
+	return true
 }

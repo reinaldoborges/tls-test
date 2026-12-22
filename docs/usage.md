@@ -43,9 +43,11 @@ navigation, and configuration loading never start a request. Activating Start
 does not add a per-run confirmation prompt. Use Tab/Shift+Tab or Up/Down to
 navigate controls, Alt+1/2/3 to switch areas, Left/Right to edit text, and
 Ctrl+C to quit. The boxed navigation rail and area help remain readable
-without color. The group multi-select uses Space to toggle and keeps Default
-exclusive of explicit selections; list order does not determine Go's
-negotiation preference. Ctrl+T cycles trust modes. Verification-disabled
+without color. The key-exchange group selector supports backend defaults or an
+exact multi-selection, search, and Apply/Cancel. Filtering preserves hidden
+choices; switching to defaults retains the prior explicit list. Backend or
+local-policy limitations are shown without discarding selections. Ctrl+T cycles
+trust modes. Verification-disabled
 operations are warned about before start, marked throughout execution and
 reporting, and reset the editable trust setting to system roots after start.
 The application starts on Configuration and makes no network request until
@@ -130,18 +132,21 @@ AES-256-GCM, ChaCha20-Poly1305, AES-128-CCM, and AES-128-CCM-8.
 
 Use Ctrl+D and Ctrl+U to scroll through the controls and results.
 
-The group field accepts comma-separated Go group names: `X25519`, `CurveP256`,
-`CurveP384`, `CurveP521`, `X25519MLKEM768`, `SecP256r1MLKEM768`,
-`SecP384r1MLKEM1024`, and `MLKEM1024`. Use `default` for Go's defaults or
-`none` to explicitly select no groups (an error). Pure ML-KEM-1024 requires
-explicit selection. The hybrid-disable control uses classical groups unless
-an explicit selection is supplied; hybrid entries then conflict. Go chooses
-its own preference order and PQ groups require TLS 1.3. Group restrictions
-exclude RSA key-exchange suites; explicit conflicting suites are rejected.
-To avoid silently filtered selections, explicit group controls are rejected
-under FIPS mode or a restrictive `GODEBUG=tlskex` policy. Other local policies
-and peer capabilities may still prevent a handshake; failure is not proof of
-server non-support.
+The key-exchange group selector offers backend defaults or an exact allowed
+group set. It includes classical X25519 and NIST curves, hybrid
+X25519/P-256/P-384 with ML-KEM, and pure ML-KEM-1024. Hybrid groups combine key
+exchange mechanisms, not certificate signatures. PQ groups require TLS 1.3;
+when TLS 1.3 is inactive they remain visible and retained, but are marked
+inactive. Go chooses its own negotiation preference order, not the selector
+list order. TLS 1.3 allowed groups are distinct from initial key shares, so an
+allowed group can be negotiated after a HelloRetryRequest. The hybrid-disable
+control is retained for default mode; explicitly selecting a hybrid group while
+hybrid exchange is disabled is rejected. Group restrictions exclude RSA
+key-exchange suites; explicit conflicting suites are rejected. Duplicate,
+empty, unknown, locally unavailable, or policy-filtered active groups fail
+before networking where detectable, including under FIPS mode or a restrictive
+`GODEBUG=tlskex` policy. Other peer limitations can still prevent a handshake;
+failure is not proof of server non-support.
 
 ## Server capability discovery
 

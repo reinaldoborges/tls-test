@@ -433,28 +433,25 @@ func TestControlPaneExposesHTTPSConfigurationControls(t *testing.T) {
 	for model.focus != controlPaneGroupsFocus {
 		model, _ = pressControlPaneKey(t, model, tea.KeyTab)
 	}
+	model, _ = pressControlPaneKey(t, model, tea.KeyEnter)
 	view = model.View().Content
 	assertControlPaneFitsMinimumTerminal(t, model)
-	for _, expected := range append(controlPaneGroupNames, "Default (Go-managed group preference)") {
+	for _, expected := range controlPaneGroupNames {
 		if !strings.Contains(view, expected) {
 			t.Errorf("group multi-select omitted %q: %s", expected, view)
 		}
 	}
+	model, _ = pressControlPaneKey(t, model, 'e')
 	model, _ = pressControlPaneKey(t, model, ' ')
+	model, _ = pressControlPaneKey(t, model, tea.KeyEnter)
 	if model.defaultGroupSelected || !model.selectedGroups[0] || model.tlsInputs[5].Value() != "X25519" {
 		t.Fatal("selecting a group did not replace the exclusive default selection")
 	}
-	model, _ = pressControlPaneKey(t, model, ' ')
-	if !model.selectedGroups[0] || model.validation == "" {
-		t.Fatal("empty explicit group selection was not rejected")
-	}
-	for range len(controlPaneGroupNames) {
-		model, _ = pressControlPaneKey(t, model, tea.KeyDown)
-	}
-	model, _ = pressControlPaneKey(t, model, ' ')
-	if !model.defaultGroupSelected || anySelected(model.selectedGroups) ||
-		model.tlsInputs[5].Value() != "default" {
-		t.Fatal("selecting Default did not clear the explicit groups")
+	model, _ = pressControlPaneKey(t, model, tea.KeyEnter)
+	model, _ = pressControlPaneKey(t, model, 'd')
+	model, _ = pressControlPaneKey(t, model, tea.KeyEnter)
+	if !model.defaultGroupSelected || !model.selectedGroups[0] || model.tlsInputs[5].Value() != "default" {
+		t.Fatal("switching to defaults did not retain the prior explicit group")
 	}
 	for model.focus != controlPaneTrustFocus {
 		model, _ = pressControlPaneKey(t, model, tea.KeyTab)
