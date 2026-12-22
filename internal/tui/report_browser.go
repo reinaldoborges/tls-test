@@ -117,14 +117,14 @@ func writeCipherAndGroupDetails(out *strings.Builder, result httpscheck.TLSResul
 
 func exchangeReportValue(result httpscheck.TLSResult, value string) string {
 	observation := result.NegotiatedGroup
-	if result.ExchangeClass == "RSA key exchange" {
-		observation = result.CipherSuiteObservation
-	}
 	if value == "" {
 		if observation.State == httpscheck.ObservationNegotiated || observation.State == httpscheck.ObservationObserved {
 			return "unavailable"
 		}
 		return observedReportValue(observation)
+	}
+	if result.ExchangeClass == "RSA key exchange" {
+		observation = result.CipherSuiteObservation
 	}
 	observation.Value, observation.Available = value, true
 	return observedReportValue(observation)

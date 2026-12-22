@@ -258,6 +258,20 @@ func TestHTTPSPartialGroupClassificationIsNotClaimedNegotiated(t *testing.T) {
 	}
 }
 
+func TestHTTPSRSAExchangeComponentsAreInapplicable(t *testing.T) {
+	model := NewControlPaneModel(&controlPaneTestService{})
+	model.result = &httpscheck.Result{TLS: httpscheck.TLSResult{
+		CipherSuiteObservation: httpscheck.ObservedValue{State: httpscheck.ObservationNegotiated, Value: "TLS_RSA_WITH_AES_128_GCM_SHA256", Available: true},
+		NegotiatedGroup:        httpscheck.ObservedValue{State: httpscheck.ObservationInapplicable, Reason: "RSA key exchange has no negotiated group"},
+		ExchangeClass:          "RSA key exchange",
+	}}
+	body := model.reportSections()[0].body
+	if !strings.Contains(body, "Key exchange classification: RSA key exchange") ||
+		!strings.Contains(body, "Key exchange components: inapplicable (RSA key exchange has no negotiated group)") {
+		t.Fatalf("RSA exchange details: %s", body)
+	}
+}
+
 func TestControlPaneCanExportFailedHTTPSReport(t *testing.T) {
 	service := &controlPaneTestService{result: httpscheck.Result{
 		Failure: &httpscheck.Failure{Stage: httpscheck.StageConnection, Message: "fixture connection failure"},
