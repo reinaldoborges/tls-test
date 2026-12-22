@@ -64,14 +64,18 @@ func TestPostQuantumGroupNegotiation(t *testing.T) {
 		group      tls.CurveID
 		class      string
 		components string
+		details    string
 	}{
-		{tls.X25519MLKEM768, "hybrid", "X25519, ML-KEM-768"},
-		{tls.SecP256r1MLKEM768, "hybrid", "P-256, ML-KEM-768"},
-		{tls.SecP384r1MLKEM1024, "hybrid", "P-384, ML-KEM-1024"},
-		{tls.MLKEM1024, "pure-PQC", "ML-KEM-1024"},
+		{tls.X25519MLKEM768, "hybrid", "X25519, ML-KEM-768", "X25519 (255-bit field); ML-KEM-768 (parameter set)"},
+		{tls.SecP256r1MLKEM768, "hybrid", "P-256, ML-KEM-768", "P-256 (256-bit curve); ML-KEM-768 (parameter set)"},
+		{tls.SecP384r1MLKEM1024, "hybrid", "P-384, ML-KEM-1024", "P-384 (384-bit curve); ML-KEM-1024 (parameter set)"},
+		{tls.MLKEM1024, "pure-PQC", "ML-KEM-1024", "ML-KEM-1024 (parameter set)"},
 	} {
 		t.Run(tt.group.String(), func(t *testing.T) {
-			server := httptest.NewUnstartedServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+			peer := make(chan tls.ConnectionState, 1)
+			server := httptest.NewUnstartedServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+				peer <- *r.TLS
+			}))
 			server.TLS = &tls.Config{MinVersion: tls.VersionTLS13, CurvePreferences: []tls.CurveID{tt.group}}
 			server.StartTLS()
 			defer server.Close()
@@ -79,6 +83,10 @@ func TestPostQuantumGroupNegotiation(t *testing.T) {
 			if result.Failure != nil || result.TLS.NegotiatedGroup.Value != tt.group.String() ||
 				result.TLS.ExchangeClass != tt.class || strings.Join(result.TLS.ExchangeComponents, ", ") != tt.components {
 				t.Fatalf("unexpected exchange: %+v", result)
+			}
+			state := <-peer
+			if state.CurveID != tt.group || result.TLS.GroupDetails.State != ObservationNegotiated || result.TLS.GroupDetails.Value != tt.details {
+				t.Fatalf("peer group %s; report details %+v", state.CurveID, result.TLS.GroupDetails)
 			}
 		})
 	}
@@ -95,6 +103,7 @@ func TestRSAExchangeCannotBypassGroupRestrictions(t *testing.T) {
 	result := NewService().Run(context.Background(), config)
 	if result.Failure != nil || result.TLS.NegotiatedGroup.Available ||
 		result.TLS.NegotiatedGroup.State != ObservationInapplicable || result.TLS.ExchangeClass != "RSA key exchange" ||
+		result.TLS.GroupDetails.State != ObservationInapplicable ||
 		!strings.Contains(result.TLS.NegotiatedGroup.Reason, "no negotiated group") {
 		t.Fatalf("RSA exchange: %+v", result)
 	}

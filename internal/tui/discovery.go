@@ -252,7 +252,7 @@ func writeDiscovery(content *strings.Builder, result httpscheck.DiscoveryResult)
 		fmt.Fprintf(content, "Requested TLS signature scheme: %s\n", signature)
 		fmt.Fprintf(content, "Actual TLS version: %s\n", observedReportValueOrLegacy(observation.Actual.VersionObservation, observation.Actual.Version))
 		fmt.Fprintf(content, "Actual cipher suite: %s\n", observedReportValueOrLegacy(observation.Actual.CipherSuiteObservation, observation.Actual.CipherSuite))
-		fmt.Fprintf(content, "Actual negotiated group: %s\n", actualGroup)
+		fmt.Fprintf(content, "Actual key exchange group: %s\n", actualGroup)
 		fmt.Fprintf(content, "Verification: %s\n", reportValue(string(observation.Verification.Status)))
 		if observation.FailureStage != "" {
 			fmt.Fprintf(content, "Failure stage: %s\n", observation.FailureStage)
@@ -298,8 +298,9 @@ func discoverySuite(suite uint16) string {
 
 func writeDiscoveryTLSDetails(content *strings.Builder, result httpscheck.TLSResult) {
 	fmt.Fprintf(content, "  Actual TLS status: %s\n", reportValue(string(result.Status)))
-	fmt.Fprintf(content, "  Key exchange classification: %s\n", availableOrUnavailable(result.ExchangeClass))
-	fmt.Fprintf(content, "  Key exchange components: %s\n", availableOrUnavailable(strings.Join(result.ExchangeComponents, ", ")))
+	writeCipherAndGroupDetails(content, result, "  ")
+	fmt.Fprintf(content, "  Key exchange classification: %s\n", exchangeReportValue(result, result.ExchangeClass))
+	fmt.Fprintf(content, "  Key exchange components: %s\n", exchangeReportValue(result, strings.Join(result.ExchangeComponents, ", ")))
 	fmt.Fprintf(content, "  Signature scheme: %s\n", observedReportValue(result.HandshakeSignature))
 	fmt.Fprintf(content, "  ALPN: %s\n", observedReportValueOrLegacy(result.ALPNObservation, result.ALPN))
 	fmt.Fprintf(content, "  Session resumption: %s\n", observedReportValue(result.Resumption))

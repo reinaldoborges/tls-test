@@ -24,6 +24,8 @@ func TestUnavailableBackendDoesNotConnect(t *testing.T) {
 	}
 	for name, observation := range map[string]ObservedValue{
 		"version": result.TLS.VersionObservation, "suite": result.TLS.CipherSuiteObservation,
+		"cipher algorithm": result.TLS.CipherAlgorithm, "key length": result.TLS.CipherKeyLength,
+		"mode": result.TLS.CipherMode, "suite hash": result.TLS.SuiteHash, "group details": result.TLS.GroupDetails,
 		"group": result.TLS.NegotiatedGroup, "signature": result.TLS.HandshakeSignature,
 		"ALPN": result.TLS.ALPNObservation, "resumption": result.TLS.Resumption,
 	} {

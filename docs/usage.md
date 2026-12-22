@@ -94,6 +94,18 @@ handshake completion, or the later HTTP response fails. Go's TLS API does not
 expose the peer handshake signature scheme, so that value is explicitly
 unavailable with Go; selecting OpenSSL still fails locally because its backend
 is not implemented.
+
+For recognized observed suites, reports also identify the record cipher,
+its key length, mode or AEAD, and the suite hash with its protocol role.
+For TLS 1.3 the hash is used by HKDF and the handshake transcript; for
+TLS 1.2 it identifies the PRF, while CBC and stream suites also identify
+their separate record MAC. TLS 1.0/1.1 use the MD5/SHA-1 PRF. These
+are not the certificate or handshake signature algorithms. Group details
+describe classical curve sizes and identify ML-KEM parameter sets separately;
+parameter-set numbers are not security bits, and hybrid components have no
+invented combined size. Unknown suites and groups are not guessed. The
+same qualified details appear for each discovery attempt and in exports.
+
 Use Tab to focus TLS versions and Enter to open the selector. Press `d` for
 backend defaults or `e` for an explicit set, Up/Down to move, Space to toggle,
 `/` to filter, Enter to apply, and Esc to cancel. Enter or Esc ends filtering

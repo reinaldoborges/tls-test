@@ -42,6 +42,11 @@ func TestControlPaneDiscoveryReportIncludesCompleteObservations(t *testing.T) {
 					CipherSuiteObservation: httpscheck.ObservedValue{
 						State: httpscheck.ObservationNegotiated, Value: "TLS_AES_128_GCM_SHA256", Available: true,
 					},
+					CipherAlgorithm: httpscheck.ObservedValue{State: httpscheck.ObservationNegotiated, Value: "AES", Available: true},
+					CipherKeyLength: httpscheck.ObservedValue{State: httpscheck.ObservationNegotiated, Value: "128 bits", Available: true},
+					CipherMode:      httpscheck.ObservedValue{State: httpscheck.ObservationNegotiated, Value: "GCM (AEAD)", Available: true},
+					SuiteHash:       httpscheck.ObservedValue{State: httpscheck.ObservationNegotiated, Value: "SHA-256 (TLS 1.3 HKDF and transcript)", Available: true},
+					GroupDetails:    httpscheck.ObservedValue{State: httpscheck.ObservationNegotiated, Value: "X25519 (255-bit field)", Available: true},
 					NegotiatedGroup: httpscheck.ObservedValue{Available: true, Value: "X25519"},
 					ExchangeClass:   "classical", ExchangeComponents: []string{"X25519"},
 					HandshakeSignature: httpscheck.ObservedValue{Available: true, Value: "rsa_pss_rsae_sha256"},
@@ -83,9 +88,15 @@ func TestControlPaneDiscoveryReportIncludesCompleteObservations(t *testing.T) {
 		"attempt limit reached", "accepted", "TLS_AES_128_GCM_SHA256",
 		"rsa_pss_rsae_sha256", "discovery.example", "fixture CA",
 		"X25519", "h2", "Session resumption: not resumed", "Backend: go", "rejection", "non-support",
+		"Cipher algorithm: AES", "Cipher key length: 128 bits", "Cipher mode: GCM (AEAD)",
+		"Suite hash: SHA-256", "Group details: X25519 (255-bit field)",
 	} {
 		if !strings.Contains(view, expected) {
 			t.Errorf("discovery report omitted %q: %s", expected, view)
+		}
+		sections := model.reportSections()
+		if len(sections) < 2 || !strings.Contains(sections[1].body, "Suite hash: SHA-256 (TLS 1.3 HKDF and transcript)") {
+			t.Fatalf("discovery attempt omitted suite hash role: %+v", sections)
 		}
 	}
 }
@@ -189,6 +200,11 @@ func TestHTTPSReportShowsQualifiedTLSValuesAndHTTPFailureStage(t *testing.T) {
 			CipherSuite: "TLS_AES_128_GCM_SHA256", CipherSuiteObservation: httpscheck.ObservedValue{
 				State: httpscheck.ObservationNegotiated, Value: "TLS_AES_128_GCM_SHA256", Available: true,
 			},
+			CipherAlgorithm: httpscheck.ObservedValue{State: httpscheck.ObservationObserved, Value: "AES", Available: true},
+			CipherKeyLength: httpscheck.ObservedValue{State: httpscheck.ObservationObserved, Value: "128 bits", Available: true},
+			CipherMode:      httpscheck.ObservedValue{State: httpscheck.ObservationObserved, Value: "GCM (AEAD)", Available: true},
+			SuiteHash:       httpscheck.ObservedValue{State: httpscheck.ObservationObserved, Value: "SHA-256 (TLS 1.3 HKDF and transcript)", Available: true},
+			GroupDetails:    httpscheck.ObservedValue{State: httpscheck.ObservationUnavailable, Reason: "not exposed"},
 			NegotiatedGroup: httpscheck.ObservedValue{
 				State: httpscheck.ObservationNegotiated, Value: "X25519", Available: true,
 			},
@@ -210,11 +226,32 @@ func TestHTTPSReportShowsQualifiedTLSValuesAndHTTPFailureStage(t *testing.T) {
 	}
 	for _, expected := range []string{
 		"Selected backend: go", "TLS version: TLS 1.3", "TLS_AES_128_GCM_SHA256",
-		"Negotiated group: X25519", "Go crypto/tls does not expose",
+		"Key exchange group: X25519", "Go crypto/tls does not expose",
 		"ALPN: h2", "Session resumption: not resumed", "Failure stage: response",
+		"Cipher algorithm: observed, not confirmed negotiated: AES", "Cipher key length: observed, not confirmed negotiated: 128 bits",
+		"Cipher mode: observed, not confirmed negotiated: GCM (AEAD)",
+		"Suite hash: observed, not confirmed negotiated: SHA-256 (TLS 1.3 HKDF and transcript)",
+		"Group details: unavailable (not exposed)",
 	} {
 		if !strings.Contains(sections.String(), expected) {
 			t.Errorf("HTTPS report omitted %q: %s", expected, sections.String())
+		}
+	}
+}
+
+func TestHTTPSPartialGroupClassificationIsNotClaimedNegotiated(t *testing.T) {
+	model := NewControlPaneModel(&controlPaneTestService{})
+	model.result = &httpscheck.Result{TLS: httpscheck.TLSResult{
+		NegotiatedGroup: httpscheck.ObservedValue{State: httpscheck.ObservationObserved, Value: "X25519MLKEM768", Available: true},
+		ExchangeClass:   "hybrid", ExchangeComponents: []string{"X25519", "ML-KEM-768"},
+	}}
+	body := model.reportSections()[0].body
+	for _, want := range []string{
+		"Key exchange classification: observed, not confirmed negotiated: hybrid",
+		"Key exchange components: observed, not confirmed negotiated: X25519, ML-KEM-768",
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("missing %q: %s", want, body)
 		}
 	}
 }

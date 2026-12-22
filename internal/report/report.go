@@ -132,6 +132,12 @@ func httpsSummary(config httpscheck.Config, result httpscheck.Result) string {
 		observedValue(result.TLS.HandshakeSignature, ""),
 		observedValue(result.TLS.ALPNObservation, result.TLS.ALPN),
 		observedValue(result.TLS.Resumption, ""))
+	fmt.Fprintf(&summary, "\nCipher algorithm: %s\nCipher key length: %s\nCipher mode: %s\nSuite hash: %s\nGroup details: %s",
+		observedValue(result.TLS.CipherAlgorithm, ""),
+		observedValue(result.TLS.CipherKeyLength, ""),
+		observedValue(result.TLS.CipherMode, ""),
+		observedValue(result.TLS.SuiteHash, ""),
+		observedValue(result.TLS.GroupDetails, ""))
 	if config.SkipVerification || result.Verification.Status == httpscheck.StatusUnverified {
 		summary.WriteString("\nWARNING: UNVERIFIED — certificate and hostname verification were disabled.")
 	}

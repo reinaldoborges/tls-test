@@ -57,9 +57,10 @@ func (m ControlPaneModel) reportSections() []reportSection {
 		observedReportValueOrLegacy(result.TLS.VersionObservation, result.TLS.Version),
 		observedReportValueOrLegacy(result.TLS.CipherSuiteObservation, result.TLS.CipherSuite))
 	group := result.TLS.NegotiatedGroup
-	fmt.Fprintf(&tlsBody, "Negotiated group: %s\n", observedReportValue(group))
+	writeCipherAndGroupDetails(&tlsBody, result.TLS, "")
+	fmt.Fprintf(&tlsBody, "Key exchange group: %s\n", observedReportValue(group))
 	fmt.Fprintf(&tlsBody, "Key exchange classification: %s\nKey exchange components: %s\n",
-		availableOrUnavailable(result.TLS.ExchangeClass), availableOrUnavailable(strings.Join(result.TLS.ExchangeComponents, ", ")))
+		exchangeReportValue(result.TLS, result.TLS.ExchangeClass), exchangeReportValue(result.TLS, strings.Join(result.TLS.ExchangeComponents, ", ")))
 	tlsBody.WriteString("ML-KEM numbers denote parameter sets, not security bits; exchange is separate from authentication.\n")
 	fmt.Fprintf(&tlsBody, "TLS handshake signature scheme: %s\nALPN: %s\nSession resumption: %s\n",
 		observedReportValue(result.TLS.HandshakeSignature),
@@ -100,6 +101,30 @@ func (m ControlPaneModel) reportSections() []reportSection {
 	}
 	httpBody.WriteString("Redirects are reported without following them; response content is bounded to 64 KiB.")
 	return []reportSection{{"TLS", tlsBody.String()}, {"Certificate / verification", certificate.String()}, {"HTTP", httpBody.String()}}
+}
+
+func writeCipherAndGroupDetails(out *strings.Builder, result httpscheck.TLSResult, indent string) {
+	fmt.Fprintf(out, "%sCipher algorithm: %s\n%sCipher key length: %s\n%sCipher mode: %s\n%sSuite hash: %s\n%sGroup details: %s\n",
+		indent, observedReportValue(result.CipherAlgorithm),
+		indent, observedReportValue(result.CipherKeyLength),
+		indent, observedReportValue(result.CipherMode),
+		indent, observedReportValue(result.SuiteHash),
+		indent, observedReportValue(result.GroupDetails))
+}
+
+func exchangeReportValue(result httpscheck.TLSResult, value string) string {
+	observation := result.NegotiatedGroup
+	if result.ExchangeClass == "RSA key exchange" {
+		observation = result.CipherSuiteObservation
+	}
+	if value == "" {
+		if observation.State == httpscheck.ObservationNegotiated || observation.State == httpscheck.ObservationObserved {
+			return "unavailable"
+		}
+		return observedReportValue(observation)
+	}
+	observation.Value, observation.Available = value, true
+	return observedReportValue(observation)
 }
 
 func observedReportValue(value httpscheck.ObservedValue) string {
