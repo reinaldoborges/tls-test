@@ -83,8 +83,14 @@ invalid, expired, or non-CA material is reported as an error.
 
 Disabling verification is dangerous: the endpoint's identity is not checked.
 The screen warns before the test and marks its outcome unverified. The choice
-resets to system trust after starting that test. Peer certificates and verified chains are reported separately. Verification
-does not check revocation. Reports include the selected backend, negotiated
+resets to system trust after starting that test. Reports distinguish certificates
+sent by the peer from chains built by verification, which may include roots the
+peer did not send. They show each certificate's public key and issuer-signature
+algorithm separately from the TLS handshake signature scheme. RSA sizes are
+modulus bits, EC sizes are curve bits, and Ed25519 size is the encoded public
+key size; these are not security-strength estimates. Verification failures
+retain the peer certificates and include the reason when available.
+Verification does not check revocation. Reports include the selected backend, negotiated
 TLS version, cipher suite,
 key-exchange group, ALPN and session-resumption result when the backend exposes
 them. Values unavailable from a backend, inapplicable to the negotiated

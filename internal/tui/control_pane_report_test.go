@@ -34,7 +34,8 @@ func TestControlPaneDiscoveryReportIncludesCompleteObservations(t *testing.T) {
 			Stopped:  "attempt limit reached; remaining combinations were not tested",
 			Observations: []httpscheck.DiscoveryObservation{{
 				Version: tls.VersionTLS13, CipherSuite: tls.TLS_AES_128_GCM_SHA256, Group: tls.X25519,
-				Outcome: httpscheck.DiscoveryAccepted,
+				Outcome:      httpscheck.DiscoveryAccepted,
+				Verification: httpscheck.VerificationResult{Status: httpscheck.StatusSucceeded, Reason: "fixture verification detail"},
 				Actual: httpscheck.TLSResult{
 					Status: httpscheck.StatusSucceeded, Version: "TLS 1.3",
 					VersionObservation: httpscheck.ObservedValue{State: httpscheck.ObservationNegotiated, Value: "TLS 1.3", Available: true},
@@ -62,7 +63,7 @@ func TestControlPaneDiscoveryReportIncludesCompleteObservations(t *testing.T) {
 					}},
 					VerifiedChains: [][]httpscheck.CertificateInfo{{
 						{Subject: "CN=discovery.example"},
-						{Subject: "CN=fixture CA"},
+						{Subject: "CN=fixture CA", PublicKey: "RSA (3072-bit modulus)", Signature: "SHA384-RSA"},
 					}},
 				},
 			}},
@@ -90,14 +91,15 @@ func TestControlPaneDiscoveryReportIncludesCompleteObservations(t *testing.T) {
 		"X25519", "h2", "Session resumption: not resumed", "Backend: go", "rejection", "non-support",
 		"Cipher algorithm: AES", "Cipher key length: 128 bits", "Cipher mode: GCM (AEAD)",
 		"Suite hash: SHA-256", "Group details: X25519 (255-bit field)",
+		"fixture verification detail", "issuer signature", "3072-bit", "SHA384-",
 	} {
 		if !strings.Contains(view, expected) {
 			t.Errorf("discovery report omitted %q: %s", expected, view)
 		}
-		sections := model.reportSections()
-		if len(sections) < 2 || !strings.Contains(sections[1].body, "Suite hash: SHA-256 (TLS 1.3 HKDF and transcript)") {
-			t.Fatalf("discovery attempt omitted suite hash role: %+v", sections)
-		}
+	}
+	sections := model.reportSections()
+	if len(sections) < 2 || !strings.Contains(sections[1].body, "Suite hash: SHA-256 (TLS 1.3 HKDF and transcript)") {
+		t.Fatalf("discovery attempt omitted suite hash role: %+v", sections)
 	}
 }
 

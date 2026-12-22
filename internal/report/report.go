@@ -41,6 +41,7 @@ func HTTPS(config httpscheck.Config, result httpscheck.Result, options Options) 
 	result.HTTP.Body = nil
 	redact := newRedactor(headers, options, config.URL)
 	return document("HTTPS test", httpsSummary(config, result), redact, options, []section{
+		{"Certificate terminology", certificateTerminology, false},
 		{"Outcome and observations", result, false},
 		{"Inputs", testInputs(config), false},
 		{"Response body", fmt.Sprintf("%d bytes retained; truncated: %t; contents omitted", bodyBytes, truncated), false},
@@ -52,6 +53,7 @@ func HTTPS(config httpscheck.Config, result httpscheck.Result, options Options) 
 func Discovery(config httpscheck.DiscoveryConfig, result httpscheck.DiscoveryResult, options Options) (string, error) {
 	redact := newRedactor(nil, options, config.Config.URL)
 	return document("Server capability discovery", discoverySummary(config, result), redact, options, []section{
+		{"Certificate terminology", certificateTerminology, false},
 		{"Outcome and observations (not a complete inventory)", result, false},
 		{"Inputs", struct {
 			HTTPS           inputs
@@ -68,6 +70,8 @@ type section struct {
 	value     any
 	sanitized bool
 }
+
+const certificateTerminology = "PeerCertificates are sent by the peer; VerifiedChains are built by certificate verification. PublicKey describes the certificate public key; Signature is the certificate issuer signature algorithm, not the TLS handshake signature scheme. RevocationChecked reports whether revocation was checked."
 
 func document(title, summary string, redact redactor, options Options, sections []section) (string, error) {
 	var out strings.Builder
@@ -125,6 +129,14 @@ func httpsSummary(config httpscheck.Config, result httpscheck.Result) string {
 		summary.WriteByte('\n')
 	}
 	fmt.Fprintf(&summary, "Backend: %s\nTLS: %s; verification: %s", httpscheck.SelectedBackend(config.Backend), result.TLS.Status, result.Verification.Status)
+	if result.Verification.Reason != "" {
+		fmt.Fprintf(&summary, "\nVerification reason: %s", result.Verification.Reason)
+	}
+	if result.TLS.RevocationChecked {
+		summary.WriteString("\nCertificate revocation: checked")
+	} else {
+		summary.WriteString("\nCertificate revocation: not checked")
+	}
 	fmt.Fprintf(&summary, "\nTLS version: %s\nCipher suite: %s\nKey exchange group: %s\nHandshake signature: %s\nALPN: %s\nSession resumption: %s",
 		observedValue(result.TLS.VersionObservation, result.TLS.Version),
 		observedValue(result.TLS.CipherSuiteObservation, result.TLS.CipherSuite),

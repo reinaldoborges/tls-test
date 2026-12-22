@@ -70,6 +70,9 @@ func (m ControlPaneModel) reportSections() []reportSection {
 		fmt.Fprintf(&tlsBody, "Failure stage: %s\n", result.Failure.Stage)
 	}
 	fmt.Fprintf(&certificate, "Trust policy: %s\nCertificate verification: %s\n", trustForConfig(m.requestedConfig), reportValue(string(result.Verification.Status)))
+	if result.Verification.Reason != "" {
+		fmt.Fprintf(&certificate, "Verification reason: %s\n", result.Verification.Reason)
+	}
 	if result.Verification.Status == httpscheck.StatusUnverified {
 		certificate.WriteString("WARNING: certificate and hostname verification were disabled; this connection is unverified.\n")
 	}

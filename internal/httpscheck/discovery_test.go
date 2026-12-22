@@ -77,6 +77,42 @@ func TestDiscoveryRetainsPartialTLSObservationsOnVerificationFailure(t *testing.
 		observation.Actual.SuiteHash.State != httpscheck.ObservationObserved {
 		t.Fatalf("verification failure lost unconfirmed cipher details: %+v", observation.Actual)
 	}
+	if observation.Verification.Status != httpscheck.StatusFailed || observation.Verification.Reason == "" ||
+		len(observation.Actual.PeerCertificates) == 0 || len(observation.Actual.VerifiedChains) != 0 {
+		t.Fatalf("verification failure lost reason or peer: %+v", observation)
+	}
+}
+
+func TestDiscoveryReportsVerifiedAndUnverifiedCertificates(t *testing.T) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		t.Error("discovery sent an HTTP request")
+	}))
+	defer server.Close()
+	ca := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: server.Certificate().Raw})
+	for _, tt := range []struct {
+		name   string
+		config httpscheck.Config
+		status httpscheck.Status
+		chain  httpscheck.ObservationState
+	}{
+		{"custom trust", httpscheck.Config{URL: server.URL, AdditionalCAPEM: ca, TrustOnlyCustomRoots: true}, httpscheck.StatusSucceeded, httpscheck.ObservationPresent},
+		{"verification disabled", httpscheck.Config{URL: server.URL, SkipVerification: true}, httpscheck.StatusUnverified, httpscheck.ObservationInapplicable},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			result := httpscheck.NewService().Discover(context.Background(), httpscheck.DiscoveryConfig{
+				Config: tt.config, Versions: []uint16{tls.VersionTLS13}, MaxAttempts: 1,
+			})
+			if len(result.Observations) != 1 {
+				t.Fatalf("observations: %+v", result)
+			}
+			got := result.Observations[0]
+			if got.Verification.Status != tt.status || len(got.Actual.PeerCertificates) == 0 ||
+				got.Actual.PeerCertificatesObservation.State != httpscheck.ObservationPresent ||
+				got.Actual.VerifiedChainsObservation.State != tt.chain || got.Actual.RevocationChecked {
+				t.Fatalf("certificate observation: %+v", got)
+			}
+		})
+	}
 }
 
 func TestDiscoveryReportsSelectedCombinationsAndLimits(t *testing.T) {

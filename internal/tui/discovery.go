@@ -254,6 +254,9 @@ func writeDiscovery(content *strings.Builder, result httpscheck.DiscoveryResult)
 		fmt.Fprintf(content, "Actual cipher suite: %s\n", observedReportValueOrLegacy(observation.Actual.CipherSuiteObservation, observation.Actual.CipherSuite))
 		fmt.Fprintf(content, "Actual key exchange group: %s\n", actualGroup)
 		fmt.Fprintf(content, "Verification: %s\n", reportValue(string(observation.Verification.Status)))
+		if observation.Verification.Reason != "" {
+			fmt.Fprintf(content, "Verification reason: %s\n", observation.Verification.Reason)
+		}
 		if observation.FailureStage != "" {
 			fmt.Fprintf(content, "Failure stage: %s\n", observation.FailureStage)
 		}
@@ -301,7 +304,7 @@ func writeDiscoveryTLSDetails(content *strings.Builder, result httpscheck.TLSRes
 	writeCipherAndGroupDetails(content, result, "  ")
 	fmt.Fprintf(content, "  Key exchange classification: %s\n", exchangeReportValue(result, result.ExchangeClass))
 	fmt.Fprintf(content, "  Key exchange components: %s\n", exchangeReportValue(result, strings.Join(result.ExchangeComponents, ", ")))
-	fmt.Fprintf(content, "  Signature scheme: %s\n", observedReportValue(result.HandshakeSignature))
+	fmt.Fprintf(content, "  TLS handshake signature scheme: %s\n", observedReportValue(result.HandshakeSignature))
 	fmt.Fprintf(content, "  ALPN: %s\n", observedReportValueOrLegacy(result.ALPNObservation, result.ALPN))
 	fmt.Fprintf(content, "  Session resumption: %s\n", observedReportValue(result.Resumption))
 	if result.RevocationChecked {

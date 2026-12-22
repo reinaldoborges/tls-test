@@ -20,6 +20,7 @@ func TestRunGETReportsNegotiatedHTTPAndBoundsBody(t *testing.T) {
 		if r.Method != http.MethodGet || r.URL.Path != "/health" || r.URL.RawQuery != "check=1" {
 			t.Errorf("request = %s %s?%s", r.Method, r.URL.Path, r.URL.RawQuery)
 		}
+
 		w.Header().Set("X-Endpoint", "controlled")
 		w.WriteHeader(http.StatusAccepted)
 		_, _ = w.Write([]byte(body))
@@ -58,6 +59,20 @@ func TestRunGETReportsNegotiatedHTTPAndBoundsBody(t *testing.T) {
 	}
 	if !result.TLS.NegotiatedGroup.Available || result.TLS.HandshakeSignature.Available || result.TLS.HandshakeSignature.Reason == "" {
 		t.Fatalf("negotiated group or unavailable signature scheme: %+v", result.TLS)
+	}
+}
+
+func TestRunReportsVerificationReasonAndRetainsRejectedPeer(t *testing.T) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	defer server.Close()
+
+	result := NewService().Run(context.Background(), Config{URL: server.URL})
+	if result.Failure == nil || result.Failure.Stage != StageVerification ||
+		result.Verification.Status != StatusFailed || result.Verification.Reason == "" {
+		t.Fatalf("verification failure and reason = %+v, %+v", result.Failure, result.Verification)
+	}
+	if len(result.TLS.PeerCertificates) == 0 || len(result.TLS.VerifiedChains) != 0 {
+		t.Fatalf("rejected peer and verified chains = %+v", result.TLS)
 	}
 }
 
