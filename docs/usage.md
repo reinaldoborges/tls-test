@@ -53,6 +53,11 @@ Start is activated.
 
 The interface can save and load HTTPS or discovery configurations. Switching
 operations retains shared TLS/trust settings and discovery-specific versions.
+The Backend control selects Go (the default) or OpenSSL for either operation.
+OpenSSL is not implemented yet: selecting it produces a local error before
+networking, with no automatic fallback. Select Go to run a test. The selected
+backend is saved and restored; files missing a backend or containing an
+unknown backend are rejected.
 Saving warns about sensitive URLs and queries, uses owner-only file permissions,
 and confirms overwrites; loading restores the saved operation and inputs but
 never starts a connection. Embedded CA certificates remain reusable and

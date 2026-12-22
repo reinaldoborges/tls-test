@@ -8,6 +8,7 @@ import (
 	"charm.land/bubbles/v2/textinput"
 	tea "charm.land/bubbletea/v2"
 
+	"github.com/reinaldoborges/tls-test/internal/httpscheck"
 	"github.com/reinaldoborges/tls-test/internal/testconfig"
 )
 
@@ -132,6 +133,7 @@ func (m Model) configurationForSave() (testconfig.Config, error) {
 
 func (m *Model) applyInputSnapshot(snapshot inputSnapshot) {
 	m.input.SetValue(snapshot.url)
+	m.backend = httpscheck.SelectedBackend(snapshot.backend)
 	m.trust = snapshot.trust
 	m.tlsInputs[0].SetValue(snapshot.settings.Minimum)
 	m.tlsInputs[1].SetValue(snapshot.settings.Maximum)

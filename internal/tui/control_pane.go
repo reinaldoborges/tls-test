@@ -41,6 +41,7 @@ const (
 	controlPaneOperationFocus
 	controlPaneDiscoveryVersionsFocus
 	controlPaneTrustFocus
+	controlPaneBackendFocus
 	controlPaneStartFocus
 	controlPaneSaveFocus
 	controlPaneLoadFocus
@@ -82,6 +83,14 @@ func (m *ControlPaneModel) toggleOperation() {
 		m.configOperation = testconfig.HTTPSOperation
 	}
 	m.validation = ""
+}
+
+func (m *Model) toggleBackend() {
+	if httpscheck.SelectedBackend(m.backend) == httpscheck.BackendGo {
+		m.backend = httpscheck.BackendOpenSSL
+	} else {
+		m.backend = httpscheck.BackendGo
+	}
 }
 
 var controlPaneStyles = struct {
@@ -311,6 +320,10 @@ func (m ControlPaneModel) updateKey(message tea.KeyPressMsg) (tea.Model, tea.Cmd
 		case controlPaneOperationFocus:
 			m.toggleOperation()
 			return m, nil
+		case controlPaneBackendFocus:
+			m.toggleBackend()
+			m.validation = ""
+			return m, nil
 		case controlPaneStartFocus:
 			return m.start()
 		case controlPaneSaveFocus:
@@ -330,6 +343,10 @@ func (m ControlPaneModel) updateKey(message tea.KeyPressMsg) (tea.Model, tea.Cmd
 	case m.focus == controlPaneOperationFocus &&
 		(message.Code == tea.KeyLeft || message.Code == tea.KeyRight):
 		m.toggleOperation()
+		return m, nil
+	case m.focus == controlPaneBackendFocus && (message.Code == tea.KeyLeft || message.Code == tea.KeyRight):
+		m.toggleBackend()
+		m.validation = ""
 		return m, nil
 	case m.focus == controlPaneTrustFocus && (message.Code == tea.KeyLeft || message.Code == tea.KeyRight):
 		direction := 1
@@ -418,7 +435,7 @@ func (m ControlPaneModel) focusOrder() []int {
 	if m.trust.usesCA() {
 		fields = append(fields, controlPaneCAFocus)
 	}
-	fields = append(fields, controlPaneOperationFocus)
+	fields = append(fields, controlPaneBackendFocus, controlPaneOperationFocus)
 	if m.configOperation == testconfig.DiscoveryOperation {
 		fields = append(fields, controlPaneDiscoveryVersionsFocus)
 	}
@@ -839,6 +856,11 @@ func (m ControlPaneModel) configurationContent() string {
 	fmt.Fprintf(&out, "%s\n", controlPaneStyles.title.Render("Configuration — "+controlPaneOperationName(m.configOperation)))
 	writeControlField(&out, m.focus == controlPaneOperationFocus,
 		"Operation: "+controlPaneOperationName(m.configOperation)+" (←/→ or Enter to change)")
+	writeControlField(&out, m.focus == controlPaneBackendFocus,
+		"Backend: "+string(httpscheck.SelectedBackend(m.backend))+" (←/→ or Enter to change)")
+	if m.backend == httpscheck.BackendOpenSSL {
+		out.WriteString("OpenSSL is unavailable; select Go to run a test.\n")
+	}
 	out.WriteString("\n\n")
 	if m.persistence.status != "" && m.persistence.mode == persistenceInactive {
 		fmt.Fprintf(&out, "%s\n\n", m.persistence.status)
@@ -978,6 +1000,7 @@ func (m ControlPaneModel) executionContent() string {
 	}
 	if m.reportURL != "" {
 		fmt.Fprintf(&out, "Target: %s\n", m.reportURL)
+		fmt.Fprintf(&out, "Backend: %s\n", httpscheck.SelectedBackend(m.requestedConfig.Backend))
 	}
 	if m.running {
 		out.WriteString("\nConfiguration is read-only while the request runs. Area navigation remains available.")
@@ -994,8 +1017,8 @@ func (m ControlPaneModel) reportContent() string {
 	}
 	out.WriteString("\n\n")
 	if m.discovery != nil {
-		fmt.Fprintf(&out, "Outcome: %s\nTarget: %s\n", controlPaneDiscoveryStatus(*m.discovery), m.reportURL)
-		out.WriteString("Backend: Go\nTest type: Server capability discovery\n")
+		fmt.Fprintf(&out, "Outcome: %s\nTarget: %s\nBackend: %s\nTest type: Server capability discovery\n",
+			controlPaneDiscoveryStatus(*m.discovery), m.reportURL, httpscheck.SelectedBackend(m.discoveryConfig.Config.Backend))
 		if m.runUnverified || m.discoveryConfig.Config.SkipVerification {
 			out.WriteString(controlPaneStyles.warning.Render("!!! UNVERIFIED: certificate and hostname verification were disabled !!!\n"))
 		}
@@ -1044,8 +1067,8 @@ func (m ControlPaneModel) reportContent() string {
 		}
 		out.WriteByte('\n')
 	}
-	fmt.Fprintf(&out, "Target: %s\n", m.reportURL)
-	fmt.Fprintf(&out, "Backend: Go\nTest type: HTTPS test\nTLS version: %s\nCipher suite: %s\nVerification: %s\n",
+	fmt.Fprintf(&out, "Target: %s\nBackend: %s\nTest type: HTTPS test\nTLS version: %s\nCipher suite: %s\nVerification: %s\n",
+		m.reportURL, httpscheck.SelectedBackend(m.requestedConfig.Backend),
 		availableOrUnavailable(m.result.TLS.Version), availableOrUnavailable(m.result.TLS.CipherSuite),
 		reportValue(string(m.result.Verification.Status)))
 	if m.result.TLS.NegotiatedGroup.Available {
@@ -1089,14 +1112,14 @@ func (m ControlPaneModel) startControlPaneExport() (tea.Model, tea.Cmd) {
 
 func defaultValue(value uint16) string {
 	if value == 0 {
-		return "Go default"
+		return "backend default"
 	}
 	return tls.VersionName(value)
 }
 
 func requestedCipherSuites(suites []uint16) string {
 	if suites == nil {
-		return "Go default"
+		return "backend default"
 	}
 	if len(suites) == 0 {
 		return "none (invalid for TLS 1.0–1.2)"
@@ -1110,7 +1133,7 @@ func requestedCipherSuites(suites []uint16) string {
 
 func requestedGroups(groups []tls.CurveID) string {
 	if groups == nil {
-		return "Go default"
+		return "backend default"
 	}
 	if len(groups) == 0 {
 		return "none (invalid)"

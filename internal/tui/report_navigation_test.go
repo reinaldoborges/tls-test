@@ -22,7 +22,7 @@ func TestReportSummaryShowsObservedConnection(t *testing.T) {
 	model, _ = applyControlPaneCommand(t, model, command)
 	model, _ = pressControlPaneKey(t, model, tea.KeyPressMsg{Code: '3', Mod: tea.ModAlt})
 	view := model.View().Content
-	for _, want := range []string{"Outcome:", "summary.example", "Backend: Go", "Test type: HTTPS test", "TLS 1.3", "fixture-suite", "Verification: succeeded"} {
+	for _, want := range []string{"Outcome:", "summary.example", "Backend: go", "Test type: HTTPS test", "TLS 1.3", "fixture-suite", "Verification: succeeded"} {
 		if !strings.Contains(view, want) {
 			t.Errorf("summary missing %q:\n%s", want, view)
 		}

@@ -57,7 +57,9 @@ func (m ControlPaneModel) reportSections() []reportSection {
 		availableOrUnavailable(result.TLS.ExchangeClass), availableOrUnavailable(strings.Join(result.TLS.ExchangeComponents, ", ")))
 	tlsBody.WriteString("ML-KEM numbers denote parameter sets, not security bits; exchange is separate from authentication.\n")
 	alpn := availableOrUnavailable(result.TLS.ALPN)
-	if result.TLS.Status == httpscheck.StatusSucceeded {
+	if result.TLS.ALPN == "" && result.TLS.Status == httpscheck.StatusNotAttempted {
+		alpn = "not attempted"
+	} else if result.TLS.Status == httpscheck.StatusSucceeded {
 		alpn = availableOrNone(result.TLS.ALPN)
 	}
 	fmt.Fprintf(&tlsBody, "TLS handshake signature scheme: %s\nALPN: %s\n",

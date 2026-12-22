@@ -15,7 +15,50 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/reinaldoborges/tls-test/internal/httpscheck"
 )
+
+func TestBackendPersistence(t *testing.T) {
+	for _, operation := range []Operation{HTTPSOperation, DiscoveryOperation} {
+		for _, backend := range []httpscheck.Backend{httpscheck.BackendGo, httpscheck.BackendOpenSSL} {
+			config := validConfig(operation)
+			config.Backend = backend
+			if operation == DiscoveryOperation {
+				config.DiscoveryVersions = "1.2,1.3"
+			}
+			data, err := Marshal(config)
+			if err != nil {
+				t.Fatal(err)
+			}
+			loaded, err := Unmarshal(data)
+			if err != nil || loaded.Backend != backend {
+				t.Fatalf("round trip backend = %q, err = %v", loaded.Backend, err)
+			}
+		}
+	}
+	config := validConfig(HTTPSOperation)
+	config.Backend = ""
+	data, err := Marshal(config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := Unmarshal(data)
+	if err != nil || loaded.Backend != httpscheck.BackendGo {
+		t.Fatalf("default backend = %q, err = %v", loaded.Backend, err)
+	}
+	for _, invalid := range []string{
+		strings.Replace(string(data), `"backend": "go",`, "", 1),
+		strings.Replace(string(data), `"backend": "go"`, `"backend": ""`, 1),
+		strings.Replace(string(data), `"backend": "go"`, `"backend": "unknown"`, 1),
+		strings.Replace(string(data), `"backend": "go"`, `"backend": "go", "backend": "openssl"`, 1),
+		strings.Replace(string(data), `"backend": "go"`, `"backend": "go", "Backend": "openssl"`, 1),
+	} {
+		if _, err := Unmarshal([]byte(invalid)); err == nil || !strings.Contains(err.Error(), "backend") {
+			t.Fatalf("invalid backend accepted or unclear error: %v", err)
+		}
+	}
+}
 
 func TestHTTPSConfigurationRoundTrip(t *testing.T) {
 	config := validConfig(HTTPSOperation)
@@ -196,6 +239,7 @@ func validConfig(operation Operation) Config {
 	return Config{
 		FormatVersion:     CurrentFormatVersion,
 		Operation:         operation,
+		Backend:           httpscheck.BackendGo,
 		URL:               "https://example.test/path?token=keep-me",
 		TrustPolicy:       TrustSystem,
 		TLS:               TLSSettings{},

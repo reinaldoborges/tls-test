@@ -64,6 +64,7 @@ const (
 // Config contains the inputs for an HTTPS test.
 type Config struct {
 	URL                  string
+	Backend              Backend
 	AdditionalCAPEM      []byte
 	CustomCARequested    bool
 	TrustOnlyCustomRoots bool
@@ -79,6 +80,7 @@ type Service struct {
 
 // Result contains the observations and outcome of an HTTPS test.
 type Result struct {
+	Backend      Backend
 	TLS          TLSResult
 	Verification VerificationResult
 	HTTP         HTTPResult
@@ -147,6 +149,7 @@ func NewService() *Service {
 // Run performs one HTTPS request and reports its TLS, verification, and HTTP results.
 func (s *Service) Run(ctx context.Context, config Config) Result {
 	result := Result{
+		Backend: SelectedBackend(config.Backend),
 		TLS: TLSResult{
 			Status: StatusNotAttempted,
 			NegotiatedGroup: ObservedValue{
@@ -159,6 +162,11 @@ func (s *Service) Run(ctx context.Context, config Config) Result {
 		HTTP:         HTTPResult{Status: StatusNotAttempted},
 	}
 
+	if err := validateBackend(config.Backend); err != nil {
+		result.TLS.HandshakeSignature.Reason = "no handshake attempted"
+		result.Failure = &Failure{Stage: StageInput, Message: err.Error()}
+		return result
+	}
 	target, err := validateURL(config.URL)
 	if err != nil {
 		result.Failure = &Failure{Stage: StageInput, Message: err.Error()}

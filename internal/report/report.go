@@ -20,6 +20,7 @@ type Options struct {
 
 type inputs struct {
 	URL                  string
+	Backend              httpscheck.Backend
 	CustomCARequested    bool
 	TrustOnlyCustomRoots bool
 	SkipVerification     bool
@@ -28,7 +29,7 @@ type inputs struct {
 }
 
 func testInputs(c httpscheck.Config) inputs {
-	return inputs{c.URL, c.CustomCARequested || len(c.AdditionalCAPEM) > 0, c.TrustOnlyCustomRoots, c.SkipVerification, c.MaxResponseBytes, c.TLS}
+	return inputs{c.URL, httpscheck.SelectedBackend(c.Backend), c.CustomCARequested || len(c.AdditionalCAPEM) > 0, c.TrustOnlyCustomRoots, c.SkipVerification, c.MaxResponseBytes, c.TLS}
 }
 
 // HTTPS omits response body contents, which may contain arbitrary secrets.
@@ -121,7 +122,7 @@ func httpsSummary(config httpscheck.Config, result httpscheck.Result) string {
 		}
 		summary.WriteByte('\n')
 	}
-	fmt.Fprintf(&summary, "TLS: %s; verification: %s", result.TLS.Status, result.Verification.Status)
+	fmt.Fprintf(&summary, "Backend: %s\nTLS: %s; verification: %s", httpscheck.SelectedBackend(config.Backend), result.TLS.Status, result.Verification.Status)
 	if config.SkipVerification || result.Verification.Status == httpscheck.StatusUnverified {
 		summary.WriteString("\nWARNING: UNVERIFIED — certificate and hostname verification were disabled.")
 	}
@@ -138,7 +139,7 @@ func discoverySummary(config httpscheck.DiscoveryConfig, result httpscheck.Disco
 	default:
 		summary.WriteString("Server capability discovery stopped.")
 	}
-	fmt.Fprintf(&summary, "\nCompleted observations: %d", len(result.Observations))
+	fmt.Fprintf(&summary, "\nBackend: %s\nCompleted observations: %d", httpscheck.SelectedBackend(config.Config.Backend), len(result.Observations))
 	if result.Stopped != "" {
 		fmt.Fprintf(&summary, "\nStop reason: %s", result.Stopped)
 		if len(result.Observations) > 0 {
