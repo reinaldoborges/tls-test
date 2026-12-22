@@ -44,9 +44,11 @@ func (m ControlPaneModel) reportSections() []reportSection {
 	for _, warning := range result.Warnings {
 		fmt.Fprintf(&tlsBody, "WARNING: %s\n", warning)
 	}
-	fmt.Fprintf(&tlsBody, "Requested TLS: %s; ciphers: %s\nRequested groups: %s; hybrid disabled: %t\n",
+	fmt.Fprintf(&tlsBody, "Requested TLS: %s; TLS 1.0–1.2 ciphers: %s; TLS 1.3 ciphers: %s\nRequested groups: %s; hybrid disabled: %t\n",
 		requestedTLSVersions(m.requestedConfig.TLS),
-		requestedCipherSuites(m.requestedConfig.TLS.CipherSuites), requestedGroups(m.requestedConfig.TLS.Groups), m.requestedConfig.TLS.DisableHybrid)
+		requestedCipherSuites(m.requestedConfig.TLS.CipherSuites),
+		requestedTLS13CipherSuites(m.requestedConfig.TLS.TLS13CipherSuites),
+		requestedGroups(m.requestedConfig.TLS.Groups), m.requestedConfig.TLS.DisableHybrid)
 	fmt.Fprintf(&tlsBody, "Legacy TLS opted in: %t; insecure cipher suites opted in: %t\n",
 		m.requestedConfig.TLS.AllowLegacy, m.requestedConfig.TLS.AllowInsecureCiphers)
 	fmt.Fprintf(&tlsBody, "TLS: %s\nTLS version: %s\nCipher suite: %s\n",

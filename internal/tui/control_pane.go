@@ -45,6 +45,7 @@ const (
 	controlPaneStartFocus
 	controlPaneSaveFocus
 	controlPaneLoadFocus
+	controlPaneTLS13CipherFocus
 )
 
 var controlPaneGroupNames = []string{
@@ -345,6 +346,9 @@ func (m ControlPaneModel) updateKey(message tea.KeyPressMsg) (tea.Model, tea.Cmd
 		case controlPaneMinimumFocus:
 			m.openVersionSelector()
 			return m, nil
+		case controlPaneTLS13CipherFocus:
+			m.openTLS13CipherSuiteSelector()
+			return m, nil
 		case controlPaneOperationFocus:
 			m.toggleOperation()
 			return m, nil
@@ -457,7 +461,8 @@ func (m ControlPaneModel) moveFocus(backward bool) (tea.Model, tea.Cmd) {
 func (m ControlPaneModel) focusOrder() []int {
 	fields := []int{
 		controlPaneURLFocus, controlPaneMinimumFocus,
-		controlPaneCipherFocus, controlPaneLegacyFocus, controlPaneInsecureFocus,
+		controlPaneCipherFocus, controlPaneTLS13CipherFocus,
+		controlPaneLegacyFocus, controlPaneInsecureFocus,
 		controlPaneGroupsFocus, controlPaneHybridFocus, controlPaneTrustFocus,
 	}
 	if m.trust.usesCA() {
@@ -742,6 +747,9 @@ func (m ControlPaneModel) View() tea.View {
 	content := controlPaneStyles.panel.Width(contentWidth).Render(m.visibleAreaContent(visibleRows, contentWidth-4))
 	body := lipgloss.JoinHorizontal(lipgloss.Top, rail, content)
 	status := m.status
+	if !m.running && m.area == controlPaneConfig {
+		status = fmt.Sprintf("%s • %s", status, controlPaneOperationName(m.configOperation))
+	}
 	if m.running {
 		if m.runUnverified {
 			status = "WARNING: Running unverified"
@@ -940,6 +948,21 @@ func (m ControlPaneModel) configurationContent() string {
 		fmt.Fprintf(&out, "  TLS versions: %s\n", problem)
 	}
 	for index := 2; index < 5; index++ {
+		if index == 3 {
+			mode := m.tls13CipherSuiteMode
+			if mode == "" {
+				mode = "default"
+			}
+			selections := m.tls13CipherSuites
+			if selections == "" {
+				selections = "no explicit selections saved"
+			}
+			writeControlField(&out, m.focus == controlPaneTLS13CipherFocus,
+				fmt.Sprintf("TLS 1.3 cipher suites: %s (%s) [Enter to select]", mode, selections))
+			if problem := m.tls13CipherSuiteCategoryStatus(); problem != "" {
+				fmt.Fprintf(&out, "  TLS 1.3 cipher suites: %s\n", problem)
+			}
+		}
 		writeControlField(&out, m.focus == controlPaneMinimumFocus+index, m.tlsInputs[index].View())
 	}
 	groups := m.tlsInputs[5].Value()
@@ -955,10 +978,9 @@ func (m ControlPaneModel) configurationContent() string {
 	if m.trust.usesCA() {
 		writeControlField(&out, m.focus == controlPaneCAFocus, m.caInput.View())
 	}
-	out.WriteString("\nGo HTTPS requires contiguous selections; discovery probes explicit versions separately. SSL is unsupported.")
-	out.WriteString("\nLegacy TLS/insecure suites require explicit opt-in; local policy and compatibility checks still apply.")
-	out.WriteString("\nCtrl+L toggles the older-suite catalog; Ctrl+N advances its page.")
-	out.WriteString("\nLeft/Right edits text fields; Tab/Shift+Tab and Up/Down move focus.")
+	out.WriteString("\nGo HTTPS requires contiguous versions; discovery probes exact versions. SSL is unsupported.")
+	out.WriteString("\nLegacy TLS/insecure suites need opt-in; local policy applies. Go cannot set exact TLS 1.3 suites.")
+	out.WriteString("\nCtrl+L/Ctrl+N page older suites; Tab/Up/Down move focus; Left/Right edits.")
 	if m.catalog {
 		writeTLSControls(&out, m.tlsInputs, true, m.catalogPage)
 	}
@@ -1088,9 +1110,10 @@ func (m ControlPaneModel) reportContent() string {
 		if m.exportMessage != "" {
 			fmt.Fprintf(&out, "%s\n", m.exportMessage)
 		}
-		fmt.Fprintf(&out, "Requested TLS: %s; ciphers: %s\n",
+		fmt.Fprintf(&out, "Requested TLS: %s; TLS 1.0–1.2 ciphers: %s; TLS 1.3 ciphers: %s\n",
 			requestedTLSVersions(m.discoveryConfig.Config.TLS),
-			requestedCipherSuites(m.discoveryConfig.Config.TLS.CipherSuites))
+			requestedCipherSuites(m.discoveryConfig.Config.TLS.CipherSuites),
+			requestedTLS13CipherSuites(m.discoveryConfig.Config.TLS.TLS13CipherSuites))
 		fmt.Fprintf(&out, "Requested groups: %s; hybrid disabled: %t\n",
 			requestedGroups(m.discoveryConfig.Config.TLS.Groups), m.discoveryConfig.Config.TLS.DisableHybrid)
 		fmt.Fprintf(&out, "Legacy TLS opted in: %t; insecure cipher suites opted in: %t\n",
@@ -1193,6 +1216,20 @@ func requestedCipherSuites(suites []uint16) string {
 	names := make([]string, 0, len(suites))
 	for _, id := range suites {
 		names = append(names, tls.CipherSuiteName(id))
+	}
+	return strings.Join(names, ", ")
+}
+
+func requestedTLS13CipherSuites(suites []uint16) string {
+	if suites == nil {
+		return "backend default"
+	}
+	if len(suites) == 0 {
+		return "none (invalid when TLS 1.3 is active)"
+	}
+	names := make([]string, 0, len(suites))
+	for _, id := range suites {
+		names = append(names, httpscheck.TLS13CipherSuiteName(id))
 	}
 	return strings.Join(names, ", ")
 }

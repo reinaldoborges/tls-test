@@ -16,12 +16,109 @@ type TLSOptions struct {
 	// Versions cannot be combined with MinVersion or MaxVersion.
 	Versions    []uint16
 	AllowLegacy bool
-	// A nil slice uses Go's defaults; an empty slice explicitly selects none.
-	CipherSuites         []uint16
+	// A nil slice uses the backend defaults; an empty slice explicitly selects none.
+	CipherSuites []uint16
+	// TLS13CipherSuites is independent of CipherSuites. Nil uses the backend
+	// default; a non-nil selection is an exact allowed set.
+	TLS13CipherSuites    []uint16
 	AllowInsecureCiphers bool
 	// Groups nil uses Go defaults; an empty selection is invalid.
 	Groups        []tls.CurveID
 	DisableHybrid bool
+}
+
+type TLS13CipherSuite struct {
+	ID   uint16
+	Name string
+}
+
+var tls13CipherSuiteCatalog = []TLS13CipherSuite{
+	{ID: 0x1301, Name: "TLS_AES_128_GCM_SHA256"},
+	{ID: 0x1302, Name: "TLS_AES_256_GCM_SHA384"},
+	{ID: 0x1303, Name: "TLS_CHACHA20_POLY1305_SHA256"},
+	{ID: 0x1304, Name: "TLS_AES_128_CCM_SHA256"},
+	{ID: 0x1305, Name: "TLS_AES_128_CCM_8_SHA256"},
+}
+
+// TLS13CipherSuiteCatalog lists the standard TLS 1.3 cipher suites understood
+// by the configuration layer, independently of backend support.
+func TLS13CipherSuiteCatalog() []TLS13CipherSuite {
+	return append([]TLS13CipherSuite(nil), tls13CipherSuiteCatalog...)
+}
+
+// TLS13CipherSuiteName returns the standard name for a TLS 1.3 cipher suite.
+func TLS13CipherSuiteName(id uint16) string {
+	for _, suite := range tls13CipherSuiteCatalog {
+		if suite.ID == id {
+			return suite.Name
+		}
+	}
+	return fmt.Sprintf("unknown TLS 1.3 cipher suite %#04x", id)
+}
+
+// DefaultTLS13CipherSuites returns a known snapshot of backend defaults when
+// the selected backend's defaults are available to this program.
+func DefaultTLS13CipherSuites(backend Backend) ([]uint16, bool) {
+	if SelectedBackend(backend) != BackendGo {
+		return nil, false
+	}
+	defaults := []uint16{
+		tls.TLS_AES_128_GCM_SHA256,
+		tls.TLS_AES_256_GCM_SHA384,
+		tls.TLS_CHACHA20_POLY1305_SHA256,
+	}
+	if fips140.Enabled() {
+		defaults = defaults[:2]
+	}
+	return defaults, true
+}
+
+// ValidateTLS13CipherSuites checks exact TLS 1.3 selections without treating
+// a retained, inactive selection as a constraint on another protocol version.
+func (o TLSOptions) ValidateTLS13CipherSuites(backend Backend, versions []uint16) error {
+	if o.TLS13CipherSuites == nil {
+		return nil
+	}
+	active := false
+	for _, version := range versions {
+		if version == tls.VersionTLS13 {
+			active = true
+		}
+	}
+	seen := make(map[uint16]bool, len(o.TLS13CipherSuites))
+	for _, id := range o.TLS13CipherSuites {
+		known := false
+		for _, suite := range tls13CipherSuiteCatalog {
+			if suite.ID == id {
+				known = true
+				break
+			}
+		}
+		if !known {
+			return fmt.Errorf("TLS 1.3 cipher suite %#04x is unsupported or locally unavailable", id)
+		}
+		if seen[id] {
+			return fmt.Errorf("duplicate TLS 1.3 cipher suite %s", TLS13CipherSuiteName(id))
+		}
+		seen[id] = true
+	}
+	if !active {
+		return nil
+	}
+	if len(o.TLS13CipherSuites) == 0 {
+		return fmt.Errorf("select at least one TLS 1.3 cipher suite")
+	}
+	if fips140.Enabled() {
+		return fmt.Errorf("explicit TLS 1.3 cipher suite selection is unavailable under local FIPS policy")
+	}
+	switch SelectedBackend(backend) {
+	case BackendGo:
+		return fmt.Errorf("Go crypto/tls cannot enforce an explicit TLS 1.3 cipher suite selection")
+	case BackendOpenSSL:
+		return nil
+	default:
+		return fmt.Errorf("unknown TLS backend %q", backend)
+	}
 }
 
 // ValidateVersions checks whether the selected versions can be offered.
@@ -106,13 +203,14 @@ func maxTLSVersion(a, b uint16) uint16 {
 }
 
 func (o TLSOptions) validateCiphers(min, max uint16) ([]string, error) {
-	if fips140.Enabled() && (min < tls.VersionTLS12 || o.CipherSuites != nil) {
+	legacyActive := min < tls.VersionTLS13
+	if fips140.Enabled() && (min < tls.VersionTLS12 || o.CipherSuites != nil && legacyActive) {
 		return nil, fmt.Errorf("explicit legacy versions or cipher suites are unavailable under local FIPS policy")
 	}
 	if o.CipherSuites == nil {
 		return nil, nil
 	}
-	if len(o.CipherSuites) == 0 && min < tls.VersionTLS13 {
+	if len(o.CipherSuites) == 0 && legacyActive {
 		return nil, fmt.Errorf("empty cipher suite selection is invalid when TLS 1.0–1.2 is enabled")
 	}
 	suites := append(tls.CipherSuites(), tls.InsecureCipherSuites()...)
@@ -127,6 +225,9 @@ func (o TLSOptions) validateCiphers(min, max uint16) ([]string, error) {
 		}
 		if suite == nil {
 			return nil, fmt.Errorf("cipher suite %#04x is unsupported or locally unavailable", id)
+		}
+		if !legacyActive {
+			continue
 		}
 		for _, version := range suite.SupportedVersions {
 			if version == tls.VersionTLS13 {

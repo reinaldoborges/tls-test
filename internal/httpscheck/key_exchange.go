@@ -40,6 +40,11 @@ func isRSASuite(id uint16) bool {
 }
 
 func (o TLSOptions) keyExchangeSettings(max uint16) ([]tls.CurveID, []uint16, error) {
+	min, _, _, err := o.versionBounds()
+	if err != nil {
+		return nil, nil, err
+	}
+	legacySuitesActive := min < tls.VersionTLS13
 	groups := o.Groups
 	if groups != nil && len(groups) == 0 {
 		return nil, nil, fmt.Errorf("empty key exchange group selection is invalid")
@@ -74,7 +79,7 @@ func (o TLSOptions) keyExchangeSettings(max uint16) ([]tls.CurveID, []uint16, er
 	suites := o.CipherSuites
 	if suites != nil {
 		for _, id := range suites {
-			if isRSASuite(id) {
+			if legacySuitesActive && isRSASuite(id) {
 				return nil, nil, fmt.Errorf("RSA key exchange suite %s conflicts with group restrictions", tls.CipherSuiteName(id))
 			}
 		}

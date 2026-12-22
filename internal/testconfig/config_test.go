@@ -76,6 +76,45 @@ func TestHTTPSConfigurationRoundTrip(t *testing.T) {
 	}
 }
 
+func TestTLS13CipherSuiteSelectionPersistsIndependently(t *testing.T) {
+	config := validConfig(HTTPSOperation)
+	config.Backend = httpscheck.BackendOpenSSL
+	config.TLS.VersionMode = "explicit"
+	config.TLS.Versions = "1.3"
+	config.TLS.TLS13CipherSuiteMode = "explicit"
+	config.TLS.TLS13CipherSuites = "TLS_AES_128_GCM_SHA256,TLS_CHACHA20_POLY1305_SHA256"
+	config.TLS.TLS13CipherSuiteInitialized = true
+	config.TLS.TLS13CipherSuiteSnapshot = true
+	data, err := Marshal(config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := Unmarshal(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !equalConfig(config, loaded) {
+		t.Fatalf("TLS 1.3 suite selection changed across persistence:\n got: %#v\nwant: %#v", loaded.TLS, config.TLS)
+	}
+}
+
+func TestDiscoveryRetainsGoTLS13SuitesAsLocalLimitCandidates(t *testing.T) {
+	config := validConfig(DiscoveryOperation)
+	config.TLS.VersionMode = "explicit"
+	config.TLS.Versions = "1.2,1.3"
+	config.TLS.TLS13CipherSuiteMode = "explicit"
+	config.TLS.TLS13CipherSuites = "TLS_AES_128_GCM_SHA256"
+	if err := config.Validate(); err != nil {
+		t.Fatalf("discovery should retain valid but inexpressible Go choices for per-combination reporting: %v", err)
+	}
+
+	config.Operation = HTTPSOperation
+	if err := config.Validate(); err == nil ||
+		!strings.Contains(err.Error(), "Go crypto/tls cannot enforce an explicit TLS 1.3 cipher suite selection") {
+		t.Fatalf("HTTPS config did not reject the inexpressible active selection: %v", err)
+	}
+}
+
 func TestDiscoveryConfigurationRoundTrip(t *testing.T) {
 	config := validConfig(DiscoveryOperation)
 	config.DiscoveryVersions = "1.2,1.3"
@@ -192,6 +231,85 @@ func TestInvalidConfigurationIsRejectedInsteadOfDefaulted(t *testing.T) {
 
 	if _, err := Unmarshal([]byte(`{"format_version":1,"operation":"https","url":"https://example.test/","trust_policy":"system"}`)); err == nil || !strings.Contains(err.Error(), `missing required field "tls"`) {
 		t.Fatalf("Unmarshal error = %v, want missing TLS settings error", err)
+	}
+}
+
+func TestTLS13CipherSuiteSelectionValidation(t *testing.T) {
+	tests := []struct {
+		name        string
+		backend     httpscheck.Backend
+		versionMode string
+		versions    string
+		suiteMode   string
+		suites      string
+		wantErr     string
+	}{
+		{
+			name: "default mode", backend: httpscheck.BackendGo,
+			versionMode: "explicit", versions: "1.3", suiteMode: "default",
+		},
+		{
+			name: "active Go selection is inexpressible", backend: httpscheck.BackendGo,
+			versionMode: "explicit", versions: "1.3", suiteMode: "explicit",
+			suites: "TLS_AES_128_GCM_SHA256", wantErr: "Go crypto/tls cannot enforce an explicit TLS 1.3 cipher suite selection",
+		},
+		{
+			name: "inactive Go selection is retained", backend: httpscheck.BackendGo,
+			versionMode: "explicit", versions: "1.2", suiteMode: "explicit",
+			suites: "TLS_AES_128_GCM_SHA256",
+		},
+		{
+			name: "OpenSSL selection is retained", backend: httpscheck.BackendOpenSSL,
+			versionMode: "explicit", versions: "1.3", suiteMode: "explicit",
+			suites: "TLS_AES_128_GCM_SHA256,TLS_CHACHA20_POLY1305_SHA256",
+		},
+		{
+			name: "empty active selection", backend: httpscheck.BackendOpenSSL,
+			versionMode: "explicit", versions: "1.3", suiteMode: "explicit", wantErr: "select at least one TLS 1.3 cipher suite",
+		},
+		{
+			name: "inactive selection is retained", backend: httpscheck.BackendOpenSSL,
+			versionMode: "explicit", versions: "1.2", suiteMode: "explicit",
+			suites: "TLS_AES_128_GCM_SHA256",
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			config := validConfig(HTTPSOperation)
+			config.Backend = test.backend
+			config.TLS.VersionMode = test.versionMode
+			config.TLS.Versions = test.versions
+			config.TLS.TLS13CipherSuiteMode = test.suiteMode
+			config.TLS.TLS13CipherSuites = test.suites
+			err := config.Validate()
+			if test.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), test.wantErr) {
+					t.Fatalf("Validate() error = %v, want substring %q", err, test.wantErr)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
+func TestParseTLS13CipherSuites(t *testing.T) {
+	suites, explicit, err := ParseTLS13CipherSuites("TLS_AES_128_GCM_SHA256, TLS_CHACHA20_POLY1305_SHA256")
+	if err != nil || !explicit || len(suites) != 2 ||
+		suites[0] != 0x1301 || suites[1] != 0x1303 {
+		t.Fatalf("parsed TLS 1.3 cipher suites = %04x, explicit = %t, err = %v", suites, explicit, err)
+	}
+
+	for _, input := range []string{
+		"TLS_AES_128_GCM_SHA256,TLS_AES_128_GCM_SHA256",
+		"TLS_NOT_A_SUITE",
+	} {
+		if _, _, err := ParseTLS13CipherSuites(input); err == nil {
+			t.Errorf("ParseTLS13CipherSuites(%q) accepted invalid input", input)
+		}
 	}
 }
 

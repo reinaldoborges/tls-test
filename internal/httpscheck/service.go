@@ -178,6 +178,14 @@ func (s *Service) Run(ctx context.Context, config Config) Result {
 		result.Failure = &Failure{Stage: StageInput, Message: err.Error()}
 		return result
 	}
+	activeVersions := make([]uint16, 0, int(maxVersion-minVersion)+1)
+	for version := minVersion; version <= maxVersion; version++ {
+		activeVersions = append(activeVersions, version)
+	}
+	if err := config.TLS.ValidateTLS13CipherSuites(config.Backend, activeVersions); err != nil {
+		result.Failure = &Failure{Stage: StageInput, Message: err.Error()}
+		return result
+	}
 	result.Warnings = warnings
 	groups, suites, err := config.TLS.keyExchangeSettings(maxVersion)
 	if err != nil {

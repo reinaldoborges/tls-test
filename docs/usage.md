@@ -101,11 +101,22 @@ legacy opt-in before selection.
 Use Ctrl+L to show the implemented TLS 1.0–1.2 cipher catalog and Ctrl+N to
 page through it. Enter comma-separated exact suite names, `default`, or `none`.
 Insecure suites (marked `*`) require a separate `yes` opt-in. An explicit empty
-selection is rejected unless the range is TLS 1.3 only. Individual TLS 1.3
-cipher selection is unsupported; older-suite restrictions do not constrain
-TLS 1.3. Unavailable, incompatible, and unsupported options fail rather than
-reverting to defaults. Explicit older-suite selections and legacy versions
-are rejected under local FIPS mode, where availability cannot be guaranteed.
+selection is rejected unless the range is TLS 1.3 only. Older-suite
+restrictions do not constrain TLS 1.3. Unavailable, incompatible, and
+unsupported options fail rather than reverting to defaults. Explicit
+older-suite selections and legacy versions are rejected under local FIPS mode,
+where availability cannot be guaranteed.
+
+Use Tab to focus TLS 1.3 cipher suites and Enter to open their independent
+default/exact selector. Search with `/`; filtering does not discard hidden
+choices. Switching to defaults retains the prior explicit list. Entering
+explicit mode snapshots the known Go defaults when available; the snapshot is
+identified in the selector. Go cannot enforce an exact TLS 1.3 suite list, so
+an active explicit selection is flagged and blocked before networking.
+OpenSSL is currently unavailable and its defaults are unknown; selections
+remain saved and are flagged rather than silently changed when switching
+backends. The five standard TLS 1.3 suites are selectable: AES-128-GCM,
+AES-256-GCM, ChaCha20-Poly1305, AES-128-CCM, and AES-128-CCM-8.
 
 Use Ctrl+D and Ctrl+U to scroll through the controls and results.
 
@@ -140,12 +151,14 @@ per handshake. Cancellation retains completed observations. Each observation
 shows requested and actual parameters; accepted means every explicitly
 requested parameter matched. A rejected combination does not establish
 server-wide non-support. Timeouts, trust failures and ambiguous errors are
-inconclusive. Local limitations are reported separately; in particular Go
-cannot enumerate or restrict individual TLS 1.3 cipher suites, so combining
-an explicit older suite with TLS 1.3 is reported as a local limitation rather
-than silently dropping the suite. Results are partial observations, not a
-complete inventory. Verification opt-out applies to one discovery run and
-is prominently marked unverified.
+inconclusive. TLS 1.0–1.2 and TLS 1.3 suite selections are independent.
+Applicable combinations are attempted; selections paired with an inapplicable
+version are retained as local-limit observations without a network attempt.
+Go cannot enforce explicit TLS 1.3 suite selections, so those attempts are
+recorded as local limitations while other applicable combinations continue.
+Results are partial observations, not a complete inventory.
+Verification opt-out applies to one discovery run and is prominently marked
+unverified.
 
 ## Exporting reports
 

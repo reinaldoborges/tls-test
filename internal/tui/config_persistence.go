@@ -141,6 +141,10 @@ func (m *Model) applyInputSnapshot(snapshot inputSnapshot) {
 	m.versionSelections = snapshot.settings.Versions
 	m.versionInitialized = snapshot.settings.VersionInitialized
 	m.versionSnapshot = snapshot.settings.VersionSnapshot
+	m.tls13CipherSuiteMode = snapshot.settings.TLS13CipherSuiteMode
+	m.tls13CipherSuites = snapshot.settings.TLS13CipherSuites
+	m.tls13CipherSuiteInitialized = snapshot.settings.TLS13CipherSuiteInitialized
+	m.tls13CipherSuiteSnapshot = snapshot.settings.TLS13CipherSuiteSnapshot
 	m.tlsInputs[2].SetValue(snapshot.settings.CipherSuites)
 	m.tlsInputs[3].SetValue(snapshot.settings.AllowLegacy)
 	m.tlsInputs[4].SetValue(snapshot.settings.AllowInsecure)
