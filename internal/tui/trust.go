@@ -48,26 +48,30 @@ func runTest(service Service, rawURL string, mode trustMode, caPath string, opti
 
 func runTestWithCAPEM(service Service, snapshot inputSnapshot, caPEM []byte) tea.Cmd {
 	return func() tea.Msg {
-		config := snapshot.httpsConfig()
-		if config.CustomCARequested {
-			if snapshot.hasEmbeddedCA {
-				config.AdditionalCAPEM = append([]byte(nil), caPEM...)
-			} else {
-				certificates, err := readCAFile(snapshot.caPath)
-				if err != nil {
-					return resultMsg(httpscheck.Result{
-						Backend:      config.Backend,
-						TLS:          httpscheck.TLSResult{Status: httpscheck.StatusNotAttempted},
-						Verification: httpscheck.VerificationResult{Status: httpscheck.StatusFailed},
-						HTTP:         httpscheck.HTTPResult{Status: httpscheck.StatusNotAttempted},
-						Failure:      &httpscheck.Failure{Stage: httpscheck.StageVerification, Message: err.Error()},
-					})
-				}
-				config.AdditionalCAPEM = certificates
-			}
-		}
-		return resultMsg(service.Run(context.Background(), config))
+		return resultMsg(runHTTPSWithCAPEM(context.Background(), service, snapshot, caPEM))
 	}
+}
+
+func runHTTPSWithCAPEM(ctx context.Context, service Service, snapshot inputSnapshot, caPEM []byte) httpscheck.Result {
+	config := snapshot.httpsConfig()
+	if config.CustomCARequested {
+		if snapshot.hasEmbeddedCA {
+			config.AdditionalCAPEM = append([]byte(nil), caPEM...)
+		} else {
+			certificates, err := readCAFile(snapshot.caPath)
+			if err != nil {
+				return httpscheck.Result{
+					Backend:      config.Backend,
+					TLS:          httpscheck.TLSResult{Status: httpscheck.StatusNotAttempted},
+					Verification: httpscheck.VerificationResult{Status: httpscheck.StatusFailed},
+					HTTP:         httpscheck.HTTPResult{Status: httpscheck.StatusNotAttempted},
+					Failure:      &httpscheck.Failure{Stage: httpscheck.StageVerification, Message: err.Error()},
+				}
+			}
+			config.AdditionalCAPEM = certificates
+		}
+	}
+	return service.Run(ctx, config)
 }
 
 func readCAFile(path string) ([]byte, error) {

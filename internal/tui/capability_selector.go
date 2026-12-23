@@ -46,6 +46,160 @@ type capabilitySelector struct {
 	message     string
 }
 
+func offerKindForFocus(focus int) (string, bool) {
+	switch focus {
+	case controlPaneMinimumFocus:
+		return "versions", true
+	case controlPaneCipherFocus:
+		return "cipher", true
+	case controlPaneTLS13CipherFocus:
+		return "tls13-cipher-suites", true
+	case controlPaneGroupsFocus:
+		return "groups", true
+	case controlPaneSignatureFocus:
+		return "signatures", true
+	default:
+		return "", false
+	}
+}
+
+func offerKindForLine(line string) (string, int, bool) {
+	switch {
+	case strings.Contains(line, "TLS versions:"):
+		return "versions", controlPaneMinimumFocus, true
+	case strings.Contains(line, "TLS 1.3 cipher suites:"):
+		return "tls13-cipher-suites", controlPaneTLS13CipherFocus, true
+	case strings.Contains(line, "Cipher suites ≤1.2:"):
+		return "cipher", controlPaneCipherFocus, true
+	case strings.Contains(line, "Key exchange groups:"):
+		return "groups", controlPaneGroupsFocus, true
+	case strings.Contains(line, "TLS signature schemes:"):
+		return "signatures", controlPaneSignatureFocus, true
+	default:
+		return "", 0, false
+	}
+}
+
+func (m ControlPaneModel) offerMode(kind string) string {
+	switch kind {
+	case "versions":
+		if m.versionMode != "" {
+			return m.versionMode
+		}
+		if m.tlsInputs[0].Value() != "" || m.tlsInputs[1].Value() != "" || m.tlsInputs[7].Value() != "" {
+			return "explicit"
+		}
+	case "cipher":
+		if m.cipherMode != "" {
+			return m.cipherMode
+		}
+		if value := strings.TrimSpace(m.tlsInputs[2].Value()); value != "" && value != "default" {
+			return "explicit"
+		}
+	case "tls13-cipher-suites":
+		if m.tls13CipherSuiteMode != "" {
+			return m.tls13CipherSuiteMode
+		}
+		if strings.TrimSpace(m.tls13CipherSuites) != "" {
+			return "explicit"
+		}
+	case "groups":
+		if m.groupMode != "" {
+			return m.groupMode
+		}
+		if value := strings.TrimSpace(m.tlsInputs[5].Value()); value != "" && !strings.EqualFold(value, "default") {
+			return "explicit"
+		}
+	case "signatures":
+		if m.signatureMode != "" {
+			return m.signatureMode
+		}
+		if value := strings.TrimSpace(m.tlsInputs[8].Value()); value != "" && !strings.EqualFold(value, "default") {
+			return "explicit"
+		}
+	}
+	return "default"
+}
+
+func (m ControlPaneModel) offerSelections(kind string) string {
+	switch kind {
+	case "versions":
+		if m.versionSelections != "" {
+			return m.versionSelections
+		}
+		if m.versionMode == "" && (m.tlsInputs[0].Value() != "" || m.tlsInputs[1].Value() != "") {
+			return m.tlsInputs[0].Value() + "–" + m.tlsInputs[1].Value()
+		}
+	case "cipher":
+		return m.tlsInputs[2].Value()
+	case "tls13-cipher-suites":
+		return m.tls13CipherSuites
+	case "groups":
+		if m.groupSelections != "" {
+			return m.groupSelections
+		}
+		return m.tlsInputs[5].Value()
+	case "signatures":
+		if m.signatureSelections != "" {
+			return m.signatureSelections
+		}
+		return m.tlsInputs[8].Value()
+	}
+	return ""
+}
+
+func offerSelectionSummary(value string) string {
+	switch value = strings.TrimSpace(value); {
+	case value == "" || strings.EqualFold(value, "default"):
+		return "no saved explicit selections"
+	case strings.EqualFold(value, "none"):
+		return "none selected"
+	default:
+		return strings.ReplaceAll(value, ",", ", ")
+	}
+}
+
+func (m ControlPaneModel) offerModeControls(mode, selections string) string {
+	if mode == "explicit" && selections == "no saved explicit selections" {
+		selections = "none selected"
+	}
+	defaultMode := "[Default]"
+	explicitMode := "[Explicit]"
+	if mode == "explicit" {
+		explicitMode += " *"
+	} else {
+		defaultMode += " *"
+	}
+	return fmt.Sprintf("%s %s • [ Edit selections ]: %s (←/→ mode)",
+		defaultMode, explicitMode, selections)
+}
+
+func (m *ControlPaneModel) changeOfferMode(kind, mode string) {
+	if m.offerMode(kind) == mode {
+		return
+	}
+	switch kind {
+	case "versions":
+		m.openVersionSelector()
+	case "cipher":
+		m.openCipherSelector()
+	case "tls13-cipher-suites":
+		m.openTLS13CipherSuiteSelector()
+	case "groups":
+		m.openGroupSelector()
+	case "signatures":
+		m.openSignatureSelector()
+	default:
+		return
+	}
+	key := 'e'
+	if mode == "default" {
+		key = 'd'
+	}
+	m.updateSelector(tea.KeyPressMsg{Code: key})
+	m.applySelector()
+}
+
 func newSelectorFilter() textinput.Model {
 	filter := textinput.New()
 	filter.Prompt = ""

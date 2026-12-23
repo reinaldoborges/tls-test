@@ -138,6 +138,22 @@ func TestControlPaneRunsDiscoveryOnlyAfterFocusedStartAndRetainsPartialReport(t 
 	case <-time.After(5 * time.Second):
 		t.Fatal("discovery service did not begin")
 	}
+	model, _ = pressControlPaneKey(t, model, tea.KeyPressMsg{Code: tea.KeyF2})
+	if !strings.Contains(ansi.Strip(model.View().Content), "Run active: config edits and Save/Load are locked") {
+		t.Fatalf("active-run configuration lock was not visible: %s", ansi.Strip(model.View().Content))
+	}
+	for model.configScroll > 0 {
+		model, _ = pressControlPaneKey(t, model, tea.KeyPgUp)
+	}
+	if model.configScroll != 0 || !strings.Contains(ansi.Strip(model.View().Content),
+		"configuration edits and Save/Load are locked") {
+		t.Fatalf("active configuration could not be inspected while locked: scroll=%d view=%s",
+			model.configScroll, ansi.Strip(model.View().Content))
+	}
+	model, _ = pressControlPaneKey(t, model, tea.KeyPgDown)
+	if model.input.Value() != "https://discovery.example/" {
+		t.Fatal("scrolling active configuration changed its draft")
+	}
 	model, _ = pressControlPaneKey(t, model, tea.KeyPressMsg{Code: tea.KeyF4})
 	next, _ = model.Update(tea.PasteMsg{Content: "https://edited.example/"})
 	model = next.(ControlPaneModel)
@@ -356,7 +372,7 @@ func TestControlPaneRequiresFocusedStartAndReportsResult(t *testing.T) {
 	}
 	view := ansi.Strip(model.View().Content)
 	for _, expected := range []string{
-		"Configuration", "Execution", "Report", "TLS versions", "Trust:",
+		"Configuration", "Execution", "Report", "Operation:", "Trust:",
 		"Tab/Shift+Tab", "Left/Right: text editing",
 	} {
 		if !strings.Contains(view, expected) {
@@ -424,11 +440,6 @@ func TestControlPaneRequiresFocusedStartAndReportsResult(t *testing.T) {
 func TestControlPaneExposesHTTPSConfigurationControls(t *testing.T) {
 	model := NewControlPaneModel(&controlPaneTestService{})
 	view := model.View().Content
-	for _, expected := range []string{"TLS versions", "Cipher suites"} {
-		if !strings.Contains(view, expected) {
-			t.Errorf("configuration omitted %q: %s", expected, view)
-		}
-	}
 	if strings.Contains(view, "unavailable") {
 		t.Fatalf("full HTTPS controls are still advertised as unavailable: %s", view)
 	}
@@ -436,13 +447,14 @@ func TestControlPaneExposesHTTPSConfigurationControls(t *testing.T) {
 		focus int
 		label string
 	}{
-		{controlPaneLegacyFocus, "Allow legacy TLS/insecure suites?"},
-		{controlPaneInsecureFocus, "Allow insecure suites?"},
-		{controlPaneHybridFocus, "Disable hybrid groups?"},
+		{controlPaneMinimumFocus, "TLS versions:"},
+		{controlPaneCipherFocus, "Cipher suites ≤1.2:"},
+		{controlPaneTLS13CipherFocus, "TLS 1.3 cipher suites:"},
+		{controlPaneLegacyFocus, "Allow legacy TLS 1.0/1.1:"},
+		{controlPaneInsecureFocus, "Allow insecure cipher suites:"},
+		{controlPaneHybridFocus, "Disable hybrid key exchange:"},
 	} {
-		for model.focus != field.focus {
-			model, _ = pressControlPaneKey(t, model, tea.KeyTab)
-		}
+		model.setFocus(field.focus)
 		if !strings.Contains(model.View().Content, field.label) {
 			t.Errorf("focusing %q did not scroll it into view: %s", field.label, model.View().Content)
 		}
@@ -889,8 +901,14 @@ func TestControlPaneAreaNavigationAndResizeDoNotCancelRun(t *testing.T) {
 	model, _ = pressControlPaneKey(t, model, tea.KeyEnter)
 	next, quit := model.Update(tea.KeyPressMsg{Code: 'c', Mod: tea.ModCtrl})
 	model = next.(ControlPaneModel)
-	if quit == nil || !model.running {
-		t.Fatal("the pane was not quittable without cancelling its active request")
+	if quit != nil || !model.running || !model.quitConfirm ||
+		!strings.Contains(ansi.Strip(model.View().Content), "Enter/Y cancels and quits after cleanup") {
+		t.Fatalf("the active operation did not require quit confirmation: cmd=%t running=%t confirm=%t view=%s",
+			quit != nil, model.running, model.quitConfirm, ansi.Strip(model.View().Content))
+	}
+	model, quit = pressControlPaneKey(t, model, tea.KeyEscape)
+	if quit != nil || !model.running || model.runCancelling {
+		t.Fatal("declining quit interrupted the active request")
 	}
 
 	model, _ = applyControlPaneCommand(t, model, command)
@@ -986,7 +1004,7 @@ func TestControlPaneResizeGuidanceFitsAndKeepsActiveRunControlsVisible(t *testin
 	view := model.View().Content
 	if !strings.Contains(view, "80 columns by 25 rows") ||
 		!strings.Contains(view, "Ctrl+C") ||
-		!strings.Contains(view, "Ctrl+X cancels discovery") {
+		!strings.Contains(view, "Ctrl+X cancels the active operation") {
 		t.Fatalf("resize guidance omitted minimum or active-run controls: %s", view)
 	}
 	for index, line := range strings.Split(view, "\n") {

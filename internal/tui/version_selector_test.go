@@ -25,6 +25,7 @@ func TestCipherSelectionRequiresSharedLegacyOptIn(t *testing.T) {
 		t.Fatalf("insecure selection bypassed shared opt-in: %s", model.validation)
 	}
 	model.tlsInputs[3].SetValue("yes")
+	model = focusControlPaneStart(t, model)
 	model, command = pressControlPaneKey(t, model, tea.KeyEnter)
 	if command == nil {
 		t.Fatalf("legacy opt-in did not enable selection: %s", model.validation)
@@ -51,6 +52,7 @@ func TestCipherSelectionStartsOnlyOnGoAndIsRetainedAcrossBackends(t *testing.T) 
 			t.Fatalf("unavailable backend started or lacked guidance: %s", model.validation)
 		}
 		model.backend = httpscheck.BackendGo
+		model = focusControlPaneStart(t, model)
 		model, command = pressControlPaneKey(t, model, tea.KeyEnter)
 		if command == nil {
 			t.Fatalf("valid cipher selection rejected: %s", model.validation)
