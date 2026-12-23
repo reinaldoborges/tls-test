@@ -81,6 +81,7 @@ func document(title, summary string, redact redactor, options Options, sections 
 		fmt.Fprintf(&out, "    %s\n", redact.text(line))
 	}
 	out.WriteByte('\n')
+	out.WriteString("WARNING: certificate and test details may still contain sensitive data.\n\n")
 	if !options.FullQueries {
 		out.WriteString("URL queries are masked as [query masked]; text after a query may also be omitted.\n\n")
 	}
