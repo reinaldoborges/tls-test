@@ -2067,8 +2067,7 @@ func (m ControlPaneModel) configurationContent() string {
 	} else {
 		writeControlButton(&out, m.focus == controlPaneStartFocus,
 			"[ Start "+controlPaneStartLabel(m.configOperation)+" ]")
-		writeControlField(&out, m.focus == controlPaneConfigPathFocus,
-			"Configuration file: "+m.persistence.path.View())
+		writeControlField(&out, m.focus == controlPaneConfigPathFocus, m.persistence.path.View())
 		if m.persistence.status != "" && m.persistence.mode == persistenceInactive {
 			fmt.Fprintf(&out, "Configuration result: %s\n", m.persistence.status)
 		}
