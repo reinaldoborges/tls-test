@@ -14,3 +14,7 @@ func validateOpenSSLBackend() error {
 func (s *Service) discoverOpenSSL(_ context.Context, _ DiscoveryConfig) DiscoveryResult {
 	return DiscoveryResult{Backend: BackendOpenSSL, Stopped: "OpenSSL backend is unavailable; no fallback to Go"}
 }
+
+func (s *Service) runOpenSSL(_ context.Context, _ Config, result Result) Result {
+	return result
+}

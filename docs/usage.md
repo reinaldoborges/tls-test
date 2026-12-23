@@ -57,9 +57,10 @@ The interface can save and load HTTPS or discovery configurations. Switching
 operations retains the shared TLS version selection and trust settings.
 The Backend control selects Go (the default) or OpenSSL for either operation.
 The standard build uses Go only. An experimental Linux cgo build may run
-OpenSSL **default-offer discovery** with system trust and hostname/IP
-verification. OpenSSL HTTPS tests, explicit TLS selections, custom trust and
-verification opt-out fail locally. There is no automatic fallback to Go. The
+OpenSSL **default-offer discovery and HTTPS GET** with system trust and hostname/IP
+verification. OpenSSL HTTPS advertises HTTP/1.1 only, not HTTP/2; this
+experimental path does not establish release readiness. Explicit TLS selections,
+custom trust and verification opt-out fail locally. There is no automatic fallback to Go. The
 selected backend is saved and restored; files missing a backend or containing
 an unknown backend are rejected.
 
@@ -81,7 +82,7 @@ configuration, runtime or self-test failures are local errors. No global
 loader, provider or trust configuration is changed. These checks do not prove
 safe same-SONAME coexistence, exact libssl patch identity, target packaging,
 or release readiness. A local policy that prevents the TLS 1.3 self-test also
-prevents discovery, even if TLS 1.2 alone might otherwise work.
+prevents both operations, even if TLS 1.2 alone might otherwise work.
 
 In the issue #49 development environment, system OpenSSL 3.5.7 was present but
 its development headers were absent. Testing used matching locally extracted

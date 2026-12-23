@@ -259,6 +259,21 @@ static int pending_output(test_ssl *s, void *buf, int size) {
 static int provide_input(test_ssl *s, const void *buf, int size) {
 	return BIO_write(SSL_get_rbio(s->ssl), buf, size);
 }
+static int set_http_alpn(test_ssl *s) {
+	static const unsigned char protocols[] = {8, 'h','t','t','p','/','1','.','1'};
+	return SSL_set_alpn_protos(s->ssl, protocols, sizeof(protocols)) == 0;
+}
+static int application_step(test_ssl *s, void *buf, size_t size, int writing, size_t *n, char *error, size_t error_size) {
+	ERR_clear_error();
+	int result = writing ? SSL_write_ex(s->ssl, buf, size, n) : SSL_read_ex(s->ssl, buf, size, n);
+	if (result == 1) return 1;
+	int kind = SSL_get_error(s->ssl, result);
+	if (kind == SSL_ERROR_WANT_READ) return 2;
+	if (kind == SSL_ERROR_WANT_WRITE) return 3;
+	if (kind == SSL_ERROR_ZERO_RETURN) return 4;
+	ssl_error(error, error_size, writing ? "OpenSSL write failed" : "OpenSSL read failed");
+	return 0;
+}
 static long verify_result(test_ssl *s) { return SSL_get_verify_result(s->ssl); }
 static int tls_version(test_ssl *s) { return SSL_version(s->ssl); }
 static unsigned int cipher_id(test_ssl *s) {
@@ -298,6 +313,7 @@ static void free_der(void *p) { OPENSSL_free(p); }
 import "C"
 
 import (
+	"bufio"
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -310,6 +326,7 @@ import (
 	"io"
 	"math/big"
 	"net"
+	"net/http"
 	"strings"
 	"time"
 	"unsafe"
@@ -329,6 +346,198 @@ func validateOpenSSLBackend() error {
 	}
 	_, err := openSSLIdentity()
 	return err
+}
+
+func (s *Service) runOpenSSL(ctx context.Context, config Config, result Result) Result {
+	ctx, cancel := context.WithTimeout(ctx, s.timeout)
+	defer cancel()
+	if err := ValidateOpenSSLDiscoveryConfig(DiscoveryConfig{Config: config, DefaultVersions: true}); err != nil {
+		result.Failure = &Failure{Stage: StageInput, Message: err.Error()}
+		return result
+	}
+	target, err := validateURL(config.URL)
+	if err != nil {
+		result.Failure = &Failure{Stage: StageInput, Message: err.Error()}
+		return result
+	}
+	maxResponseBytes := config.MaxResponseBytes
+	if maxResponseBytes == 0 {
+		maxResponseBytes = DefaultMaxResponseBytes
+	}
+	if maxResponseBytes < 0 || maxResponseBytes > MaxAllowedResponseBytes {
+		result.Failure = &Failure{Stage: StageInput, Message: fmt.Sprintf("response limit must be between 1 and %d bytes", MaxAllowedResponseBytes)}
+		return result
+	}
+	if _, err := makeRootPool(config); err != nil {
+		result.Verification = VerificationResult{Status: StatusFailed, Reason: err.Error()}
+		result.Failure = &Failure{Stage: StageVerification, Message: err.Error()}
+		return result
+	}
+	identity, err := openSSLIdentity()
+	if err != nil {
+		result.Failure = &Failure{Stage: StageInput, Message: err.Error()}
+		return result
+	}
+	result.Warnings = append(result.Warnings, "OpenSSL runtime: "+identity, "OpenSSL HTTPS supports HTTP/1.1 only; HTTP/2 is not supported")
+	if err := openSSLSignatureSelfTest(ctx); err != nil {
+		result.Failure = &Failure{Stage: StageInput, Message: "OpenSSL runtime peer-signature-name self-test failed: " + err.Error() + "; no fallback to Go"}
+		return result
+	}
+	host, port := target.Hostname(), target.Port()
+	if port == "" {
+		port = "443"
+	}
+	session, err := newOpenSSLSession(host, nil)
+	if err != nil {
+		result.Failure = &Failure{Stage: StageInput, Message: err.Error() + "; no fallback to Go"}
+		return result
+	}
+	defer C.free_test_ssl(session)
+	if C.set_http_alpn(session) != 1 {
+		result.Failure = &Failure{Stage: StageInput, Message: "cannot configure OpenSSL HTTP/1.1 ALPN; no fallback to Go"}
+		return result
+	}
+	conn, err := (&net.Dialer{}).DialContext(ctx, "tcp", net.JoinHostPort(host, port))
+	if err != nil {
+		result.Failure = &Failure{Stage: StageConnection, Message: err.Error()}
+		return result
+	}
+	defer conn.Close()
+	stop := context.AfterFunc(ctx, func() { conn.Close() })
+	defer stop()
+	if deadline, ok := ctx.Deadline(); ok {
+		_ = conn.SetDeadline(deadline)
+	}
+	observation := openSSLHandshakeConn(ctx, conn, session)
+	result.TLS, result.Verification = observation.Actual, observation.Verification
+	if observation.FailureStage != "" {
+		result.Failure = &Failure{Stage: observation.FailureStage, Message: observation.Detail}
+		return result
+	}
+	stream := &openSSLStream{conn: conn, session: session, ctx: ctx}
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, target.String(), nil)
+	if err != nil {
+		result.Failure = &Failure{Stage: StageInput, Message: err.Error()}
+		return result
+	}
+	request.Close = true
+	if err := request.Write(stream); err != nil {
+		result.Failure = &Failure{Stage: StageHTTP, Message: err.Error()}
+		return result
+	}
+	// Match net/http's default response-header limit without limiting the body.
+	limited := &io.LimitedReader{R: stream, N: 10 << 20}
+	reader := bufio.NewReader(limited)
+	var response *http.Response
+	for {
+		response, err = http.ReadResponse(reader, request)
+		if err != nil {
+			result.Failure = &Failure{Stage: StageHTTP, Message: err.Error()}
+			return result
+		}
+		if response.StatusCode < 100 || response.StatusCode >= 200 || response.StatusCode == http.StatusSwitchingProtocols {
+			break
+		}
+	}
+	limited.N = 1 << 62
+	defer func() {
+		_ = conn.Close()
+		_ = response.Body.Close()
+	}()
+	result.HTTP.StatusCode, result.HTTP.Headers = response.StatusCode, response.Header.Clone()
+	switch {
+	case response.StatusCode >= http.StatusBadRequest:
+		result.HTTP.Status = StatusHTTPError
+	case response.StatusCode >= http.StatusMultipleChoices && response.StatusCode < http.StatusBadRequest && response.Header.Get("Location") != "":
+		result.HTTP.Status = StatusRedirect
+	default:
+		result.HTTP.Status = StatusSucceeded
+	}
+	body, readErr := io.ReadAll(io.LimitReader(response.Body, maxResponseBytes+1))
+	if int64(len(body)) > maxResponseBytes {
+		result.HTTP.Body, result.HTTP.BodyTruncated = body[:maxResponseBytes], true
+	} else {
+		result.HTTP.Body = body
+	}
+	if readErr != nil {
+		result.Failure = &Failure{Stage: StageResponse, Message: readErr.Error()}
+	}
+	return result
+}
+
+type openSSLStream struct {
+	conn           net.Conn
+	session        *C.test_ssl
+	ctx            context.Context
+	pendingReadErr error
+}
+
+func (s *openSSLStream) Read(p []byte) (int, error)  { return s.exchange(p, false) }
+func (s *openSSLStream) Write(p []byte) (int, error) { return s.exchange(p, true) }
+
+func (s *openSSLStream) exchange(p []byte, writing bool) (int, error) {
+	if len(p) == 0 {
+		return 0, nil
+	}
+	var buf [16384]byte
+	var errorText [512]C.char
+	for {
+		var n C.size_t
+		write := C.int(0)
+		if writing {
+			write = 1
+		}
+		step := C.application_step(s.session, unsafe.Pointer(&p[0]), C.size_t(len(p)), write, &n, &errorText[0], C.size_t(len(errorText)))
+		for {
+			count := int(C.pending_output(s.session, unsafe.Pointer(&buf[0]), C.int(len(buf))))
+			if count <= 0 {
+				break
+			}
+			if _, err := writeAll(s.conn, buf[:count]); err != nil {
+				return int(n), s.contextError(err)
+			}
+		}
+		switch step {
+		case 1:
+			return int(n), nil
+		case 2:
+			if s.pendingReadErr != nil {
+				return 0, s.contextError(s.pendingReadErr)
+			}
+			count, err := s.conn.Read(buf[:])
+			if count > 0 {
+				if int(C.provide_input(s.session, unsafe.Pointer(&buf[0]), C.int(count))) != count {
+					return 0, fmt.Errorf("cannot supply OpenSSL input")
+				}
+				s.pendingReadErr = err
+			} else if err != nil {
+				return 0, s.contextError(err)
+			}
+		case 3:
+			continue
+		case 4:
+			return 0, io.EOF
+		default:
+			return 0, fmt.Errorf("%s", C.GoString(&errorText[0]))
+		}
+	}
+}
+
+func (s *openSSLStream) contextError(err error) error {
+	if ctxErr := openSSLContextError(s.ctx); ctxErr != nil {
+		return ctxErr
+	}
+	return err
+}
+
+func openSSLContextError(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if deadline, ok := ctx.Deadline(); ok && !time.Now().Before(deadline) {
+		return context.DeadlineExceeded
+	}
+	return nil
 }
 
 func (s *Service) discoverOpenSSL(ctx context.Context, config DiscoveryConfig) (result DiscoveryResult) {
@@ -400,7 +609,7 @@ func (s *Service) discoverOpenSSL(ctx context.Context, config DiscoveryConfig) (
 	if config.Progress != nil {
 		config.Progress(DiscoveryProgress{Attempted: result.Attempted, Completed: 1, Planned: 1, Elapsed: time.Since(started)})
 	}
-	if err := ctx.Err(); err != nil {
+	if err := openSSLContextError(ctx); err != nil {
 		result.Stopped = err.Error()
 	}
 	return result
@@ -506,8 +715,8 @@ func openSSLHandshakeConn(ctx context.Context, conn net.Conn, session *C.test_ss
 			}
 		}
 	}
-	if ctx.Err() != nil {
-		err = ctx.Err()
+	if ctxErr := openSSLContextError(ctx); ctxErr != nil {
+		err = ctxErr
 	}
 	state := tls.ConnectionState{HandshakeComplete: completed, CipherSuite: uint16(C.cipher_id(session))}
 	if state.CipherSuite != 0 {
