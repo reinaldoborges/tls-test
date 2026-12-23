@@ -31,33 +31,51 @@ func newModel(service tui.Service) tea.Model {
 	return tui.NewControlPaneModel(service)
 }
 
-func main() {
-	if len(os.Args) == 2 && os.Args[1] == "--image-check-ca" {
+func run(args []string, stdout, stderr io.Writer) int {
+	if len(args) == 2 && args[1] == "--image-check-ca" {
 		server := httptest.NewTLSServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
 		defer server.Close()
-		if err := pem.Encode(os.Stdout, &pem.Block{Type: "CERTIFICATE", Bytes: server.Certificate().Raw}); err != nil {
-			fmt.Fprintln(os.Stderr, "image check CA:", err)
-			os.Exit(1)
+		if err := pem.Encode(stdout, &pem.Block{Type: "CERTIFICATE", Bytes: server.Certificate().Raw}); err != nil {
+			fmt.Fprintln(stderr, "image check CA:", err)
+			return 1
 		}
-		return
+		return 0
 	}
-	if len(os.Args) == 2 && os.Args[1] == "--image-check" {
-		if err := imageCheck(); err != nil {
-			fmt.Fprintln(os.Stderr, "image check:", err)
-			os.Exit(1)
+	if len(args) == 2 && args[1] == "--image-check" {
+		if err := imageCheck(stdout); err != nil {
+			fmt.Fprintln(stderr, "image check:", err)
+			return 1
 		}
-		return
+		return 0
+	}
+	if len(args) == 2 && args[1] == "--openssl-diagnostics" {
+		info, err := httpscheck.OpenSSLRuntimeDiagnostics()
+		if err != nil {
+			fmt.Fprintln(stderr, err)
+			return 1
+		}
+		fmt.Fprintln(stdout, info)
+		return 0
+	}
+	if len(args) != 1 {
+		fmt.Fprintln(stderr, "usage: tls-test [--openssl-diagnostics|--image-check-ca|--image-check]")
+		return 2
 	}
 	service := httpscheck.NewService()
 	program := tea.NewProgram(newModel(service))
 	if _, err := program.Run(); err != nil {
-		fmt.Fprintln(os.Stderr, "terminal application failed:", err)
-		os.Exit(1)
+		fmt.Fprintln(stderr, "terminal application failed:", err)
+		return 1
 	}
+	return 0
 }
 
-func imageCheck() error {
-	fmt.Printf("runtime=%s/%s go=%s\n", runtime.GOOS, runtime.GOARCH, runtime.Version())
+func main() {
+	os.Exit(run(os.Args, os.Stdout, os.Stderr))
+}
+
+func imageCheck(stdout io.Writer) error {
+	fmt.Fprintf(stdout, "runtime=%s/%s go=%s\n", runtime.GOOS, runtime.GOARCH, runtime.Version())
 	var requests, handshakes atomic.Int32
 	offers := make(chan []uint16, 8)
 	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -83,7 +101,7 @@ func imageCheck() error {
 		goResult.HTTP.StatusCode != http.StatusNoContent {
 		return fmt.Errorf("Go HTTPS verification failed: %+v", goResult)
 	}
-	fmt.Println("Go HTTPS verified against controlled peer")
+	fmt.Fprintln(stdout, "Go HTTPS verified against controlled peer")
 	select {
 	case <-offers:
 	default:
@@ -106,7 +124,7 @@ func imageCheck() error {
 		customResult.HTTP.StatusCode != http.StatusNoContent {
 		return fmt.Errorf("Go custom-only trust verification failed: %+v", customResult)
 	}
-	fmt.Println("Go custom-only trust isolated and verified against controlled peer")
+	fmt.Fprintln(stdout, "Go custom-only trust isolated and verified against controlled peer")
 	result := service.Discover(ctx, httpscheck.DiscoveryConfig{
 		Config: httpscheck.Config{Backend: httpscheck.BackendOpenSSL, URL: server.URL}, DefaultVersions: true,
 	})
@@ -131,22 +149,24 @@ func imageCheck() error {
 	default:
 		return fmt.Errorf("OpenSSL ClientHello was not observed by the controlled peer")
 	}
-	fmt.Printf("OpenSSL offered versions=%s\n", strings.Join(versions, ","))
+	fmt.Fprintf(stdout, "OpenSSL offered versions=%s\n", strings.Join(versions, ","))
 	warnings := strings.Join(result.Warnings, "\n")
 	if !strings.Contains(warnings, "libssl:") || !strings.Contains(warnings, "libcrypto:") ||
 		!strings.Contains(warnings, "build ID") || !strings.Contains(warnings, "peer-signature-name API passed") {
 		return fmt.Errorf("OpenSSL runtime identity or peer-signature-name self-test not reported: %s", warnings)
 	}
-	fmt.Println(warnings)
-	fmt.Printf("OpenSSL discovery verified against controlled peer: version=%s signature=%s\n",
+	fmt.Fprintln(stdout, warnings)
+	fmt.Fprintf(stdout, "OpenSSL discovery verified against controlled peer: version=%s signature=%s\n",
 		result.Observations[0].Actual.Version, result.Observations[0].Actual.HandshakeSignature.Value)
-	before := handshakes.Load()
-	unsupportedHTTPS := service.Run(ctx, httpscheck.Config{Backend: httpscheck.BackendOpenSSL, URL: server.URL})
-	if unsupportedHTTPS.Failure == nil || unsupportedHTTPS.Failure.Stage != httpscheck.StageInput ||
-		!strings.Contains(unsupportedHTTPS.Failure.Message, "not implemented") ||
-		!strings.Contains(unsupportedHTTPS.Failure.Message, "no fallback") {
-		return fmt.Errorf("OpenSSL HTTPS did not report its unsupported status: %+v", unsupportedHTTPS)
+	opensslHTTPS := service.Run(ctx, httpscheck.Config{Backend: httpscheck.BackendOpenSSL, URL: server.URL})
+	if opensslHTTPS.Failure != nil || opensslHTTPS.Backend != httpscheck.BackendOpenSSL ||
+		opensslHTTPS.Verification.Status != httpscheck.StatusSucceeded ||
+		opensslHTTPS.HTTP.StatusCode != http.StatusNoContent ||
+		opensslHTTPS.TLS.HandshakeSignature.Value != "rsa_pss_rsae_sha256" || requests.Load() != 2 {
+		return fmt.Errorf("OpenSSL HTTPS verification failed: %+v", opensslHTTPS)
 	}
+	fmt.Fprintln(stdout, "OpenSSL HTTPS verified against controlled peer")
+	before := handshakes.Load()
 	unsupportedTrust := service.Discover(ctx, httpscheck.DiscoveryConfig{
 		Config: httpscheck.Config{Backend: httpscheck.BackendOpenSSL, URL: server.URL,
 			CustomCARequested: true, AdditionalCAPEM: customRoot},
@@ -155,10 +175,16 @@ func imageCheck() error {
 	if unsupportedTrust.Attempted != 0 || !strings.Contains(unsupportedTrust.Stopped, "no fallback") {
 		return fmt.Errorf("OpenSSL custom trust was not rejected locally: %+v", unsupportedTrust)
 	}
+	unsupportedHTTPS := service.Run(ctx, httpscheck.Config{Backend: httpscheck.BackendOpenSSL,
+		URL: server.URL, CustomCARequested: true, AdditionalCAPEM: customRoot})
+	if unsupportedHTTPS.Failure == nil || unsupportedHTTPS.Failure.Stage != httpscheck.StageInput ||
+		!strings.Contains(unsupportedHTTPS.Failure.Message, "no fallback") {
+		return fmt.Errorf("OpenSSL HTTPS custom trust was not rejected locally: %+v", unsupportedHTTPS)
+	}
 	if handshakes.Load() != before {
 		return fmt.Errorf("unsupported OpenSSL options contacted the peer")
 	}
-	fmt.Println("OpenSSL HTTPS and custom trust rejected without fallback or networking")
+	fmt.Fprintln(stdout, "OpenSSL custom trust rejected without fallback or networking")
 	return nil
 }
 

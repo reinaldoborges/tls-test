@@ -792,12 +792,13 @@ func validateControlPaneRunConfig(snapshot inputSnapshot) error {
 		return err
 	}
 	if httpscheck.SelectedBackend(snapshot.backend) == httpscheck.BackendOpenSSL {
-		if snapshot.operation != testconfig.DiscoveryOperation {
-			return fmt.Errorf("OpenSSL HTTPS tests are not implemented; no fallback to Go")
-		}
-		config, err := snapshot.discoveryConfig()
-		if err != nil {
-			return err
+		config := httpscheck.DiscoveryConfig{Config: snapshot.httpsConfig(), DefaultVersions: true}
+		if snapshot.operation == testconfig.DiscoveryOperation {
+			var err error
+			config, err = snapshot.discoveryConfig()
+			if err != nil {
+				return err
+			}
 		}
 		if err := httpscheck.ValidateOpenSSLDiscoveryConfig(config); err != nil {
 			return err
@@ -1023,7 +1024,7 @@ func (m ControlPaneModel) configurationContent() string {
 		if httpscheck.ValidateBackend(m.backend) != nil {
 			out.WriteString("OpenSSL is unavailable; select Go to run a test.\n")
 		} else {
-			out.WriteString("OpenSSL supports default discovery with system trust only; HTTPS is unavailable.\n")
+			out.WriteString("OpenSSL supports default offers with system trust; HTTPS is HTTP/1.1 only.\n")
 		}
 	}
 	out.WriteString("\n")

@@ -21,17 +21,22 @@ exec docker run --rm --entrypoint /bin/sh "$image" -ec '
 	cat /usr/share/doc/tls-test/build-provenance.txt
 	cat /usr/share/doc/tls-test/ca-certificates-version.txt
 	sha256sum /usr/local/bin/tls-test /opt/tls-test/openssl/lib/libssl.so.3 \
-		/opt/tls-test/openssl/lib/libcrypto.so.3 /etc/ssl/certs/ca-certificates.crt
+		/opt/tls-test/openssl/lib/libcrypto.so.3 /opt/tls-test/openssl/lib/ossl-modules/legacy.so \
+		/etc/ssl/certs/ca-certificates.crt
 	libs=$(ldd /usr/local/bin/tls-test)
 	printf "%s\n" "$libs"
-	case "$libs" in *"not found"*) exit 1;; esac
-	case "$libs" in *"/opt/tls-test/openssl/lib/libssl.so.3"*) ;; *) exit 1;; esac
-	case "$libs" in *"/opt/tls-test/openssl/lib/libcrypto.so.3"*) ;; *) exit 1;; esac
+	case "$libs" in *"not found"*) echo "A shared dependency is missing; no fallback." >&2; exit 1;; esac
+	case "$libs" in *"/opt/tls-test/openssl/lib/libssl.so.3"*) ;; *) echo "Private libssl is not loaded; no fallback." >&2; exit 1;; esac
+	case "$libs" in *"/opt/tls-test/openssl/lib/libcrypto.so.3"*) ;; *) echo "Private libcrypto is not loaded; no fallback." >&2; exit 1;; esac
 	version=$(/lib/ld-linux-aarch64.so.1 --library-path /opt/tls-test/openssl/lib /opt/tls-test/openssl/bin/openssl version)
-	case "$version" in "OpenSSL 3.5.7 "*) ;; *) echo "Unexpected OpenSSL version: $version" >&2; exit 1;; esac
+	case "$version" in "OpenSSL 3.5.10 "*) ;; *) echo "Unexpected OpenSSL version: $version" >&2; exit 1;; esac
 	/lib/ld-linux-aarch64.so.1 --library-path /opt/tls-test/openssl/lib /opt/tls-test/openssl/bin/openssl version -a
 	providers=$(/lib/ld-linux-aarch64.so.1 --library-path /opt/tls-test/openssl/lib /opt/tls-test/openssl/bin/openssl list -providers -verbose)
 	printf "%s\n" "$providers"
-	printf "%s\n" "$providers" | awk \
-		"/^  [^ ]/ { found=0 } /^  default$/ { found=1; next } found && /^    status: active$/ { active=1 } END { exit !active }"
+	if ! printf "%s\n" "$providers" | awk \
+		"/^  [^ ]/ { found=0 } /^  default$/ { found=1; next } found && /^    status: active$/ { active=1 } END { exit !active }"; then
+		echo "OpenSSL default provider is not active; no fallback." >&2
+		exit 1
+	fi
+	/usr/local/bin/tls-test --openssl-diagnostics
 '

@@ -1,8 +1,8 @@
 # ARM64 image candidate
 
 **Not release-ready.** Native ARM64 build and execution have not been
-demonstrated. The current OpenSSL backend supports only default-offer discovery,
-not HTTPS tests or the application's custom-trust controls. Required #46/#52
+demonstrated. The current OpenSSL backend supports default-offer discovery and
+HTTP/1.1 HTTPS, but not the application's custom-trust controls. Required #46/#52
 release and policy validation remains outstanding; do not publish this candidate
 as a supported image. See [candidate evidence](evidence/issue-52-arm64-image.md).
 
@@ -25,7 +25,7 @@ native hardware/runner evidence. The script embeds the source revision as an
 OCI label and disables build caching so its tests are run. Save the build log,
 `docker image inspect` output, image digest, host and Docker versions, and
 diagnostic output as evidence. The build runs controlled
-OpenSSL discovery tests in the runtime filesystem; these exercise trust,
+OpenSSL tests in the runtime filesystem; these exercise trust,
 runtime identity, peer-signature-name behavior and invalid provider
 configuration, and reject unsupported options before networking. The build
 context is a Git archive of the recorded revision, excluding ignored local files.
@@ -34,7 +34,7 @@ The validation script requires the image's source revision to match a clean
 checkout, uses its immutable local image ID, and exercises the actual packaged
 executable with networking disabled except loopback. It appends a controlled
 fixture root to a copy of the image CA bundle in a disposable container, then
-checks Go HTTPS and OpenSSL discovery through the default trust paths. It also
+checks Go HTTPS and OpenSSL HTTPS and discovery through the default trust paths. It also
 checks Go custom-only trust using a different root, a TLS-1.3-minimum OpenSSL
 policy against the peer-observed ClientHello, and fail-closed handling of an
 explicitly missing provider. It records
@@ -66,8 +66,8 @@ the app, libraries and original CA bundle.
 The image uses its own Debian CA bundle, not the host's trust store. The snapshot
 is fixed: the store only receives updates when the image is rebuilt and the
 user pulls or installs that new image. A custom root can be explicitly mounted
-and selected by the Go application's trust controls. OpenSSL discovery does not
-yet support those controls. For an explicit process-wide replacement trust
+and selected by the Go application's trust controls. OpenSSL does not yet
+support those controls. For an explicit process-wide replacement trust
 bundle for both backends, mount a PEM bundle and an empty directory, then set
 `SSL_CERT_FILE` to that bundle and `SSL_CERT_DIR` to the empty directory. These
 inputs must exist and be readable in the container; they do not modify host
@@ -81,10 +81,11 @@ docker run --rm -it \
   tls-test:arm64
 ```
 
-The OpenSSL default provider is built into libcrypto; no third-party or external
-provider module is included or automatically installed. Alternative providers,
-FIPS configurations and arbitrary custom OpenSSL policies have not been
-validated for this image. Do not treat this candidate as supporting them.
+The OpenSSL default provider is built into libcrypto. The image includes
+OpenSSL's first-party legacy provider module; it is not enabled by default.
+The explicit `--openssl-diagnostics` check temporarily loads and unloads it.
+No third-party provider is installed. Other providers, FIPS configurations and
+arbitrary custom OpenSSL policies have not been validated for this image.
 In particular, OpenSSL configuration can suppress provider-loading errors unless
 configured to report them; the existing test explicitly enables configuration
 diagnostics. Required policy configurations must be verified before release.
@@ -92,7 +93,7 @@ diagnostics. Required policy configurations must be verified before release.
 ## Inputs and updates
 
 The Dockerfile records the Go builder and Debian runtime image index digests, the
-Dockerfile frontend digest, OpenSSL 3.5.7 source SHA-256, and the Debian snapshot
+Dockerfile frontend digest, OpenSSL 3.5.10 source SHA-256, and the Debian snapshot
 timestamp. `go.sum` records Go module checksums. The Debian snapshot metadata
 and packages are verified by apt's Debian archive signatures. OpenSSL's source
 and published checksum are available at
@@ -100,6 +101,13 @@ and published checksum are available at
 license texts; Debian package copyright files accompany installed packages.
 Input pinning supports reconstruction, but is not a claim of bit-for-bit
 reproducibility or proof of independently verified source signatures.
+The pinned indexes advertise Linux ARM64 child manifests
+`sha256:577fa27958e99c751f628805f89d2b2082411d9a451ee3a4624dfa0972bcd1b8`
+(Go builder) and
+`sha256:898b9f95fe67a02cfcc6bf94ad4876c4294e434edc9052e858cb430c2af40ec5`
+(Debian runtime). The frontend's ARM64 child manifest is
+`sha256:2a7313260ffd27f0b060b2dd0e210bcedbf117162e75a3035ed2355fd9842e99`.
+Their presence is not native execution evidence.
 
 For a release, the project must review new OpenSSL patches, base images, Debian
 CA packages and module dependencies, update the pins, run the full native

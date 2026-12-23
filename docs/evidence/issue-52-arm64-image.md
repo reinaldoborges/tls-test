@@ -30,7 +30,8 @@ After adding actual-executable checks, a second AMD64-only smoke image
 passed its build-time tests and the packaged executable's controlled default
 trust and isolated custom-root tests. The TLS-1.3-minimum policy succeeded; an
 unavailable provider failed without fallback. The app rejected unsupported
-OpenSSL HTTPS and custom trust before networking. The test found and corrected
+OpenSSL HTTPS and custom trust before networking on the earlier integration
+baseline. The test found and corrected
 an image-layer issue where copying a CA symlink created a separate file, causing
 the two backends' default CA paths to diverge. This development smoke image
 does not identify a clean source revision and is not ARM64 evidence.
@@ -41,7 +42,7 @@ policy and an unavailable provider. It has not been run on ARM64. Its default
 mode fails for incomplete release requirements; `--implemented-only` permits
 partial evidence without claiming release readiness.
 
-Still required: native ARM64 execution and evidence, both backend workflows,
-OpenSSL HTTPS and application-level custom trust, and the remaining #46/#43
+Still required: native ARM64 execution and evidence for both backend workflows,
+OpenSSL application-level custom trust, and the remaining #46/#43
 release matrix. Do not publish this candidate as ready-to-run or claim issue
 #52 complete.

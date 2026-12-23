@@ -29,6 +29,8 @@ For ARM64, use `./bin/tls-test-linux-arm64`. Only Linux x86-64 and ARM64 are
 targeted; macOS and Windows are not supported. Cross-building does not validate
 execution on the target architecture. The current release-validation status
 is in [the issue #18 evidence](evidence/issue-18-release-validation.md).
+The separately documented [ARM64 image candidate](arm64-image.md) includes
+experimental OpenSSL support but is not yet validated for release.
 
 The scripts pin the Go image by digest, enforce Go 1.27.5 with
 `GOTOOLCHAIN=local`, and use the versioned `go.mod` and `go.sum` with
@@ -57,9 +59,10 @@ The interface can save and load HTTPS or discovery configurations. Switching
 operations retains the shared TLS version selection and trust settings.
 The Backend control selects Go (the default) or OpenSSL for either operation.
 The standard build uses Go only. An experimental Linux cgo build may run
-OpenSSL **default-offer discovery** with system trust and hostname/IP
-verification. OpenSSL HTTPS tests, explicit TLS selections, custom trust and
-verification opt-out fail locally. There is no automatic fallback to Go. The
+OpenSSL **default-offer discovery and HTTPS GET** with system trust and hostname/IP
+verification. OpenSSL HTTPS advertises HTTP/1.1 only, not HTTP/2; this
+experimental path does not establish release readiness. Explicit TLS selections,
+custom trust and verification opt-out fail locally. There is no automatic fallback to Go. The
 selected backend is saved and restored; files missing a backend or containing
 an unknown backend are rejected.
 
@@ -81,7 +84,42 @@ configuration, runtime or self-test failures are local errors. No global
 loader, provider or trust configuration is changed. These checks do not prove
 safe same-SONAME coexistence, exact libssl patch identity, target packaging,
 or release readiness. A local policy that prevents the TLS 1.3 self-test also
-prevents discovery, even if TLS 1.2 alone might otherwise work.
+prevents both operations, even if TLS 1.2 alone might otherwise work.
+
+The Ubuntu 24.04 AMD64 private-runtime archive is built and checked with
+`./scripts/package-ubuntu2404-amd64.sh` and
+`./scripts/check-ubuntu-private-openssl.sh`. It bundles matching OpenSSL 3.5.10
+shared libraries and its upstream legacy provider; the default provider is
+built into libcrypto. Use the archive's `tls-test` wrapper, not its internal
+binary, so loaded-library identity is checked against the private directory.
+The packager runs only on a clean native Ubuntu 24.04 AMD64 tree, uses the
+checksum-pinned Go 1.27.5 Linux AMD64 archive and the host C toolchain/libc, and
+does not use Docker.
+`tls-test --openssl-diagnostics` prints runtime paths/build IDs, runtime
+version, default-provider availability, a legacy-provider load self-test,
+configured TLS bounds, loaded trust certificates, and the 3.5
+peer-signature-name self-test result without making a network request.
+
+The private build uses Ubuntu's standard `/usr/lib/ssl` config and trust
+defaults, which link to `/etc/ssl` configuration and trust targets.
+The launcher sets a process-local `OPENSSL_MODULES` path when the caller has
+not supplied a non-empty override. It preserves explicit non-empty caller
+`OPENSSL_MODULES`, `OPENSSL_CONF`, `SSL_CERT_FILE`, and `SSL_CERT_DIR`; no
+global loader, trust, or provider setting is changed.
+The package check exercises the default host config/trust, a custom CA file,
+bundled legacy-provider loading under a TLS 1.3 minimum policy, unavailable
+provider failure, provider dependency resolution and same-SONAME system-library
+interposition rejection.
+These checks do not establish compatibility with every host policy. The
+package is not automatically updated by Ubuntu; install refreshed project
+archives as OpenSSL 3.5 LTS patches are published. Missing link-time
+dependencies can prevent startup before diagnostics are available; verify the
+archive checksum, fully extract it, and ensure Ubuntu's standard `libc6` and
+ELF loader are present. OpenSSL libraries/providers are bundled; do not
+replace system OpenSSL to repair a damaged archive. Alternatively, select an
+explicitly built Go-only binary. Release status and uncompleted native
+validation are recorded in
+[issue #51 evidence](evidence/issue-51-private-openssl.md).
 
 In the issue #49 development environment, system OpenSSL 3.5.7 was present but
 its development headers were absent. Testing used matching locally extracted

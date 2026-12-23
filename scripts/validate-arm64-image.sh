@@ -113,7 +113,7 @@ grep -Fq 'OpenSSL' "$scratch/missing.txt"
 grep -Fq 'no fallback' "$scratch/missing.txt"
 echo "Missing provider rejected without fallback."
 
-echo "SKIP: OpenSSL HTTPS and application custom-trust controls are not implemented."
+echo "SKIP: OpenSSL application custom-trust controls are not implemented."
 echo "SKIP: the remaining native #46/#43 release matrix has not been run by this script."
 if [ "$implemented_only" != true ]; then
 	echo "Release validation blocked by the skipped required cases." >&2

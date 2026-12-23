@@ -7,6 +7,7 @@ package httpscheck
 #define _GNU_SOURCE
 #include <openssl/ssl.h>
 #include <openssl/err.h>
+#include <openssl/provider.h>
 #include <openssl/x509v3.h>
 #include <dlfcn.h>
 #include <link.h>
@@ -102,7 +103,7 @@ static int find_build_id(struct dl_phdr_info *info, size_t size, void *arg) {
 	return 1;
 }
 
-static int runtime_identity(char *out, size_t size) {
+static int runtime_identity(const char *expected_dir, char *out, size_t size) {
 	Dl_info ssl_info, crypto_info;
 	if (OpenSSL_version_num() != OPENSSL_VERSION_NUMBER) {
 		snprintf(out, size, "OpenSSL header/runtime version mismatch (headers %s; runtime %s)",
@@ -130,6 +131,17 @@ static int runtime_identity(char *out, size_t size) {
 		snprintf(out, size, "loaded libssl and libcrypto are in different directories");
 		return 0;
 	}
+	if (expected_dir && expected_dir[0]) {
+		char expected_path[PATH_MAX];
+		if (!realpath(expected_dir, expected_path)) {
+			snprintf(out, size, "cannot resolve application-private OpenSSL directory");
+			return 0;
+		}
+		if (strcmp(ssl_path, expected_path)) {
+			snprintf(out, size, "loaded OpenSSL libraries do not match application-private directory");
+			return 0;
+		}
+	}
 	build_id_lookup ssl_id = {.base = ssl_info.dli_fbase}, crypto_id = {.base = crypto_info.dli_fbase};
 	dl_iterate_phdr(find_build_id, &ssl_id);
 	dl_iterate_phdr(find_build_id, &crypto_id);
@@ -143,6 +155,72 @@ static int runtime_identity(char *out, size_t size) {
 		snprintf(out, size, "loaded OpenSSL library identity exceeds the reporting limit");
 		return 0;
 	}
+	return 1;
+}
+
+static int default_provider_available(void) {
+	return OSSL_PROVIDER_available(NULL, "default");
+}
+
+static int legacy_provider_loadable(char *error, size_t size) {
+	ERR_clear_error();
+	OSSL_PROVIDER *provider = OSSL_PROVIDER_load(NULL, "legacy");
+	if (!provider) {
+		ssl_error(error, size, "cannot load OpenSSL legacy provider");
+		return 0;
+	}
+	if (!OSSL_PROVIDER_unload(provider)) {
+		ssl_error(error, size, "cannot release OpenSSL legacy provider");
+		return 0;
+	}
+	return 1;
+}
+
+static int store_certificate_count(X509_STORE *store) {
+	STACK_OF(X509_OBJECT) *objects = X509_STORE_get0_objects(store);
+	int count = 0;
+	for (int i = 0; objects && i < sk_X509_OBJECT_num(objects); i++) {
+		if (X509_OBJECT_get_type(sk_X509_OBJECT_value(objects, i)) == X509_LU_X509)
+			count++;
+	}
+	return count;
+}
+
+static int configured_tls_bounds(int *minimum, int *maximum, char *error, size_t size) {
+	ERR_clear_error();
+	if (!OPENSSL_init_ssl(OPENSSL_INIT_LOAD_CONFIG, NULL)) {
+		ssl_error(error, size, "cannot load OpenSSL configuration");
+		return 0;
+	}
+	SSL_CTX *ctx = SSL_CTX_new(TLS_client_method());
+	if (!ctx) {
+		ssl_error(error, size, "cannot inspect OpenSSL TLS policy");
+		return 0;
+	}
+	*minimum = SSL_CTX_get_min_proto_version(ctx);
+	*maximum = SSL_CTX_get_max_proto_version(ctx);
+	SSL_CTX_free(ctx);
+	return 1;
+}
+
+static int configured_trust_count(int *count, char *error, size_t size) {
+	ERR_clear_error();
+	if (!OPENSSL_init_ssl(OPENSSL_INIT_LOAD_CONFIG, NULL)) {
+		ssl_error(error, size, "cannot load OpenSSL configuration");
+		return 0;
+	}
+	SSL_CTX *ctx = SSL_CTX_new(TLS_client_method());
+	if (!ctx) {
+		ssl_error(error, size, "cannot inspect OpenSSL trust configuration");
+		return 0;
+	}
+	if (!SSL_CTX_set_default_verify_paths(ctx)) {
+		SSL_CTX_free(ctx);
+		ssl_error(error, size, "cannot configure OpenSSL system trust");
+		return 0;
+	}
+	*count = store_certificate_count(SSL_CTX_get_cert_store(ctx));
+	SSL_CTX_free(ctx);
 	return 1;
 }
 
@@ -182,7 +260,7 @@ static test_ssl *new_test_ssl(const char *hostname, int is_ip, const unsigned ch
 		ssl_error(error, size, "cannot configure OpenSSL TLS policy or system trust");
 		goto fail;
 	}
-	if (!root_der && sk_X509_OBJECT_num(X509_STORE_get0_objects(SSL_CTX_get_cert_store(s->ctx))) == 0) {
+	if (!root_der && store_certificate_count(SSL_CTX_get_cert_store(s->ctx)) == 0) {
 		snprintf(error, size, "OpenSSL system trust contains no eagerly loaded certificates");
 		goto fail;
 	}
@@ -259,6 +337,21 @@ static int pending_output(test_ssl *s, void *buf, int size) {
 static int provide_input(test_ssl *s, const void *buf, int size) {
 	return BIO_write(SSL_get_rbio(s->ssl), buf, size);
 }
+static int set_http_alpn(test_ssl *s) {
+	static const unsigned char protocols[] = {8, 'h','t','t','p','/','1','.','1'};
+	return SSL_set_alpn_protos(s->ssl, protocols, sizeof(protocols)) == 0;
+}
+static int application_step(test_ssl *s, void *buf, size_t size, int writing, size_t *n, char *error, size_t error_size) {
+	ERR_clear_error();
+	int result = writing ? SSL_write_ex(s->ssl, buf, size, n) : SSL_read_ex(s->ssl, buf, size, n);
+	if (result == 1) return 1;
+	int kind = SSL_get_error(s->ssl, result);
+	if (kind == SSL_ERROR_WANT_READ) return 2;
+	if (kind == SSL_ERROR_WANT_WRITE) return 3;
+	if (kind == SSL_ERROR_ZERO_RETURN) return 4;
+	ssl_error(error, error_size, writing ? "OpenSSL write failed" : "OpenSSL read failed");
+	return 0;
+}
 static long verify_result(test_ssl *s) { return SSL_get_verify_result(s->ssl); }
 static int tls_version(test_ssl *s) { return SSL_version(s->ssl); }
 static unsigned int cipher_id(test_ssl *s) {
@@ -298,6 +391,7 @@ static void free_der(void *p) { OPENSSL_free(p); }
 import "C"
 
 import (
+	"bufio"
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -310,6 +404,8 @@ import (
 	"io"
 	"math/big"
 	"net"
+	"net/http"
+	"os"
 	"strings"
 	"time"
 	"unsafe"
@@ -317,10 +413,63 @@ import (
 
 func openSSLIdentity() (string, error) {
 	var buf [2048]C.char
-	if C.runtime_identity(&buf[0], C.size_t(len(buf))) != 1 {
+	expectedDir := C.CString(os.Getenv("TLS_TEST_PRIVATE_OPENSSL_DIR"))
+	defer C.free(unsafe.Pointer(expectedDir))
+	if C.runtime_identity(expectedDir, &buf[0], C.size_t(len(buf))) != 1 {
 		return "", fmt.Errorf("OpenSSL runtime unavailable: %s; no fallback to Go", C.GoString(&buf[0]))
 	}
 	return C.GoString(&buf[0]), nil
+}
+
+// OpenSSLRuntimeDiagnostics verifies the loaded OpenSSL pair, provider
+// configuration and the 3.5 peer-signature-name API without contacting a
+// network endpoint.
+func OpenSSLRuntimeDiagnostics() (string, error) {
+	if fips140.Enabled() {
+		return "", fmt.Errorf("OpenSSL backend cannot honor Go FIPS-only policy; no fallback to Go")
+	}
+	identity, err := openSSLIdentity()
+	if err != nil {
+		return "", err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := openSSLSignatureSelfTest(ctx); err != nil {
+		return "", fmt.Errorf("OpenSSL 3.5 peer-signature-name self-test failed: %w; no fallback to Go", err)
+	}
+	if C.default_provider_available() != 1 {
+		return "", fmt.Errorf("OpenSSL default provider is unavailable; no fallback to Go")
+	}
+	var minimum, maximum C.int
+	var errorBuffer [512]C.char
+	if C.legacy_provider_loadable(&errorBuffer[0], C.size_t(len(errorBuffer))) != 1 {
+		return "", fmt.Errorf("OpenSSL legacy provider unavailable: %s; no fallback to Go", C.GoString(&errorBuffer[0]))
+	}
+	if C.configured_tls_bounds(&minimum, &maximum, &errorBuffer[0], C.size_t(len(errorBuffer))) != 1 {
+		return "", fmt.Errorf("OpenSSL TLS policy unavailable: %s; no fallback to Go", C.GoString(&errorBuffer[0]))
+	}
+	var trustCount C.int
+	if C.configured_trust_count(&trustCount, &errorBuffer[0], C.size_t(len(errorBuffer))) != 1 {
+		return "", fmt.Errorf("OpenSSL trust configuration unavailable: %s; no fallback to Go", C.GoString(&errorBuffer[0]))
+	}
+	if trustCount == 0 {
+		return "", fmt.Errorf("OpenSSL trust configuration contains no certificates; no fallback to Go")
+	}
+	return fmt.Sprintf("%s; default provider available; legacy provider load self-test passed; configured TLS bounds: min=%s max=%s; trusted certificates loaded: %d; OpenSSL 3.5 peer-signature-name self-test passed",
+		identity, openSSLVersionName(int(minimum)), openSSLVersionName(int(maximum)), int(trustCount)), nil
+}
+
+func openSSLVersionName(version int) string {
+	switch version {
+	case 0:
+		return "default"
+	case tls.VersionTLS12:
+		return "TLS 1.2"
+	case tls.VersionTLS13:
+		return "TLS 1.3"
+	default:
+		return fmt.Sprintf("0x%x", version)
+	}
 }
 
 func validateOpenSSLBackend() error {
@@ -329,6 +478,198 @@ func validateOpenSSLBackend() error {
 	}
 	_, err := openSSLIdentity()
 	return err
+}
+
+func (s *Service) runOpenSSL(ctx context.Context, config Config, result Result) Result {
+	ctx, cancel := context.WithTimeout(ctx, s.timeout)
+	defer cancel()
+	if err := ValidateOpenSSLDiscoveryConfig(DiscoveryConfig{Config: config, DefaultVersions: true}); err != nil {
+		result.Failure = &Failure{Stage: StageInput, Message: err.Error()}
+		return result
+	}
+	target, err := validateURL(config.URL)
+	if err != nil {
+		result.Failure = &Failure{Stage: StageInput, Message: err.Error()}
+		return result
+	}
+	maxResponseBytes := config.MaxResponseBytes
+	if maxResponseBytes == 0 {
+		maxResponseBytes = DefaultMaxResponseBytes
+	}
+	if maxResponseBytes < 0 || maxResponseBytes > MaxAllowedResponseBytes {
+		result.Failure = &Failure{Stage: StageInput, Message: fmt.Sprintf("response limit must be between 1 and %d bytes", MaxAllowedResponseBytes)}
+		return result
+	}
+	if _, err := makeRootPool(config); err != nil {
+		result.Verification = VerificationResult{Status: StatusFailed, Reason: err.Error()}
+		result.Failure = &Failure{Stage: StageVerification, Message: err.Error()}
+		return result
+	}
+	identity, err := openSSLIdentity()
+	if err != nil {
+		result.Failure = &Failure{Stage: StageInput, Message: err.Error()}
+		return result
+	}
+	result.Warnings = append(result.Warnings, "OpenSSL runtime: "+identity, "OpenSSL HTTPS supports HTTP/1.1 only; HTTP/2 is not supported")
+	if err := openSSLSignatureSelfTest(ctx); err != nil {
+		result.Failure = &Failure{Stage: StageInput, Message: "OpenSSL runtime peer-signature-name self-test failed: " + err.Error() + "; no fallback to Go"}
+		return result
+	}
+	host, port := target.Hostname(), target.Port()
+	if port == "" {
+		port = "443"
+	}
+	session, err := newOpenSSLSession(host, nil)
+	if err != nil {
+		result.Failure = &Failure{Stage: StageInput, Message: err.Error() + "; no fallback to Go"}
+		return result
+	}
+	defer C.free_test_ssl(session)
+	if C.set_http_alpn(session) != 1 {
+		result.Failure = &Failure{Stage: StageInput, Message: "cannot configure OpenSSL HTTP/1.1 ALPN; no fallback to Go"}
+		return result
+	}
+	conn, err := (&net.Dialer{}).DialContext(ctx, "tcp", net.JoinHostPort(host, port))
+	if err != nil {
+		result.Failure = &Failure{Stage: StageConnection, Message: err.Error()}
+		return result
+	}
+	defer conn.Close()
+	stop := context.AfterFunc(ctx, func() { conn.Close() })
+	defer stop()
+	if deadline, ok := ctx.Deadline(); ok {
+		_ = conn.SetDeadline(deadline)
+	}
+	observation := openSSLHandshakeConn(ctx, conn, session)
+	result.TLS, result.Verification = observation.Actual, observation.Verification
+	if observation.FailureStage != "" {
+		result.Failure = &Failure{Stage: observation.FailureStage, Message: observation.Detail}
+		return result
+	}
+	stream := &openSSLStream{conn: conn, session: session, ctx: ctx}
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, target.String(), nil)
+	if err != nil {
+		result.Failure = &Failure{Stage: StageInput, Message: err.Error()}
+		return result
+	}
+	request.Close = true
+	if err := request.Write(stream); err != nil {
+		result.Failure = &Failure{Stage: StageHTTP, Message: err.Error()}
+		return result
+	}
+	// Match net/http's default response-header limit without limiting the body.
+	limited := &io.LimitedReader{R: stream, N: 10 << 20}
+	reader := bufio.NewReader(limited)
+	var response *http.Response
+	for {
+		response, err = http.ReadResponse(reader, request)
+		if err != nil {
+			result.Failure = &Failure{Stage: StageHTTP, Message: err.Error()}
+			return result
+		}
+		if response.StatusCode < 100 || response.StatusCode >= 200 || response.StatusCode == http.StatusSwitchingProtocols {
+			break
+		}
+	}
+	limited.N = 1 << 62
+	defer func() {
+		_ = conn.Close()
+		_ = response.Body.Close()
+	}()
+	result.HTTP.StatusCode, result.HTTP.Headers = response.StatusCode, response.Header.Clone()
+	switch {
+	case response.StatusCode >= http.StatusBadRequest:
+		result.HTTP.Status = StatusHTTPError
+	case response.StatusCode >= http.StatusMultipleChoices && response.StatusCode < http.StatusBadRequest && response.Header.Get("Location") != "":
+		result.HTTP.Status = StatusRedirect
+	default:
+		result.HTTP.Status = StatusSucceeded
+	}
+	body, readErr := io.ReadAll(io.LimitReader(response.Body, maxResponseBytes+1))
+	if int64(len(body)) > maxResponseBytes {
+		result.HTTP.Body, result.HTTP.BodyTruncated = body[:maxResponseBytes], true
+	} else {
+		result.HTTP.Body = body
+	}
+	if readErr != nil {
+		result.Failure = &Failure{Stage: StageResponse, Message: readErr.Error()}
+	}
+	return result
+}
+
+type openSSLStream struct {
+	conn           net.Conn
+	session        *C.test_ssl
+	ctx            context.Context
+	pendingReadErr error
+}
+
+func (s *openSSLStream) Read(p []byte) (int, error)  { return s.exchange(p, false) }
+func (s *openSSLStream) Write(p []byte) (int, error) { return s.exchange(p, true) }
+
+func (s *openSSLStream) exchange(p []byte, writing bool) (int, error) {
+	if len(p) == 0 {
+		return 0, nil
+	}
+	var buf [16384]byte
+	var errorText [512]C.char
+	for {
+		var n C.size_t
+		write := C.int(0)
+		if writing {
+			write = 1
+		}
+		step := C.application_step(s.session, unsafe.Pointer(&p[0]), C.size_t(len(p)), write, &n, &errorText[0], C.size_t(len(errorText)))
+		for {
+			count := int(C.pending_output(s.session, unsafe.Pointer(&buf[0]), C.int(len(buf))))
+			if count <= 0 {
+				break
+			}
+			if _, err := writeAll(s.conn, buf[:count]); err != nil {
+				return int(n), s.contextError(err)
+			}
+		}
+		switch step {
+		case 1:
+			return int(n), nil
+		case 2:
+			if s.pendingReadErr != nil {
+				return 0, s.contextError(s.pendingReadErr)
+			}
+			count, err := s.conn.Read(buf[:])
+			if count > 0 {
+				if int(C.provide_input(s.session, unsafe.Pointer(&buf[0]), C.int(count))) != count {
+					return 0, fmt.Errorf("cannot supply OpenSSL input")
+				}
+				s.pendingReadErr = err
+			} else if err != nil {
+				return 0, s.contextError(err)
+			}
+		case 3:
+			continue
+		case 4:
+			return 0, io.EOF
+		default:
+			return 0, fmt.Errorf("%s", C.GoString(&errorText[0]))
+		}
+	}
+}
+
+func (s *openSSLStream) contextError(err error) error {
+	if ctxErr := openSSLContextError(s.ctx); ctxErr != nil {
+		return ctxErr
+	}
+	return err
+}
+
+func openSSLContextError(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if deadline, ok := ctx.Deadline(); ok && !time.Now().Before(deadline) {
+		return context.DeadlineExceeded
+	}
+	return nil
 }
 
 func (s *Service) discoverOpenSSL(ctx context.Context, config DiscoveryConfig) (result DiscoveryResult) {
@@ -400,7 +741,7 @@ func (s *Service) discoverOpenSSL(ctx context.Context, config DiscoveryConfig) (
 	if config.Progress != nil {
 		config.Progress(DiscoveryProgress{Attempted: result.Attempted, Completed: 1, Planned: 1, Elapsed: time.Since(started)})
 	}
-	if err := ctx.Err(); err != nil {
+	if err := openSSLContextError(ctx); err != nil {
 		result.Stopped = err.Error()
 	}
 	return result
@@ -506,8 +847,8 @@ func openSSLHandshakeConn(ctx context.Context, conn net.Conn, session *C.test_ss
 			}
 		}
 	}
-	if ctx.Err() != nil {
-		err = ctx.Err()
+	if ctxErr := openSSLContextError(ctx); ctxErr != nil {
+		err = ctxErr
 	}
 	state := tls.ConnectionState{HandshakeComplete: completed, CipherSuite: uint16(C.cipher_id(session))}
 	if state.CipherSuite != 0 {

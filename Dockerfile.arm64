@@ -3,15 +3,15 @@ FROM golang:1.27.5-bookworm@sha256:d4287285014a0f2664e06158c254c19ac707abbdc2120
 FROM bootstrap AS build
 
 WORKDIR /src
-ENV GOTOOLCHAIN=local TMPDIR=/work
+ENV GOTOOLCHAIN=local TMPDIR=/work SOURCE_DATE_EPOCH=1796083200
 RUN mkdir -p /work /out && test "$(go env GOVERSION)" = go1.27.5
 
 # The source checksum is published alongside the upstream release.
-RUN curl -fsSLo /work/openssl.tar.gz https://www.openssl.org/source/openssl-3.5.7.tar.gz \
-    && echo 'a8c0d28a529ca480f9f36cf5792e2cd21984552a3c8e4aa11a24aa31aeac98e8  /work/openssl.tar.gz' | sha256sum -c - \
+RUN curl -fsSLo /work/openssl.tar.gz https://www.openssl.org/source/openssl-3.5.10.tar.gz \
+    && echo '809c73022dfbda5dc7c6c6908cb838d59cbbace61c02f4e6b5cbf0b3c456ca03  /work/openssl.tar.gz' | sha256sum -c - \
     && mkdir /work/openssl && tar -xzf /work/openssl.tar.gz -C /work/openssl --strip-components=1 \
     && cd /work/openssl \
-    && ./Configure linux-aarch64 shared --prefix=/opt/tls-test/openssl --libdir=lib --openssldir=/etc/ssl \
+    && ./Configure linux-aarch64 shared no-tests no-zlib no-zstd --prefix=/opt/tls-test/openssl --libdir=lib --openssldir=/etc/ssl \
     && make -j"$(nproc)" \
     && make install_sw \
     && cp LICENSE.txt /out/openssl-LICENSE.txt
@@ -46,7 +46,7 @@ ARG VCS_REF=unrecorded
 LABEL org.opencontainers.image.source="https://github.com/reinaldoborges/tls-test" \
       org.opencontainers.image.revision="${VCS_REF}" \
       org.opencontainers.image.licenses="Apache-2.0" \
-      org.opencontainers.image.description="TLS Test with OpenSSL 3.5.7; native Linux ARM64"
+      org.opencontainers.image.description="TLS Test with OpenSSL 3.5.10; native Linux ARM64"
 
 COPY --from=trust /etc/ssl/certs/ /etc/ssl/certs/
 RUN ln -s certs/ca-certificates.crt /etc/ssl/cert.pem
@@ -55,6 +55,7 @@ COPY --from=trust /usr/share/doc/ca-certificates/copyright /usr/share/doc/tls-te
 COPY --from=trust /ca-certificates-version.txt /usr/share/doc/tls-test/ca-certificates-version.txt
 COPY --from=build /opt/tls-test/openssl/lib/libssl.so.3 /opt/tls-test/openssl/lib/libssl.so.3
 COPY --from=build /opt/tls-test/openssl/lib/libcrypto.so.3 /opt/tls-test/openssl/lib/libcrypto.so.3
+COPY --from=build /opt/tls-test/openssl/lib/ossl-modules/legacy.so /opt/tls-test/openssl/lib/ossl-modules/legacy.so
 COPY --from=build /opt/tls-test/openssl/bin/openssl /opt/tls-test/openssl/bin/openssl
 COPY --from=build /out/tls-test /usr/local/bin/tls-test
 COPY --from=build /out/openssl-LICENSE.txt /usr/share/doc/tls-test/openssl-LICENSE.txt
@@ -66,7 +67,7 @@ RUN --mount=type=bind,from=build,source=/out/httpscheck.test,target=/httpscheck.
     --mount=type=bind,from=build,source=/out/cmd.test,target=/cmd.test \
     mkdir /work && TMPDIR=/work /httpscheck.test -test.v \
       -test.run='^(TestOpenSSLDiscovery(UsesSystemTrust|RejectsUntrustedPeer)|TestOpenSSLInvalidProviderConfigurationFailsClosed|TestOpenSSLUnsupportedOptionsFailBeforeNetworking)$' \
-    && TMPDIR=/work /cmd.test -test.v -test.run='^TestImageCheck' \
+    && TMPDIR=/work /cmd.test -test.v -test.run='^(TestImageCheck.*|TestOpenSSLDiagnosticsReportsRuntimeWithoutStartingTheTUI)$' \
     && rm -rf /work
 
 ENTRYPOINT ["/usr/local/bin/tls-test"]
