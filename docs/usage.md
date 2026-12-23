@@ -83,6 +83,41 @@ safe same-SONAME coexistence, exact libssl patch identity, target packaging,
 or release readiness. A local policy that prevents the TLS 1.3 self-test also
 prevents discovery, even if TLS 1.2 alone might otherwise work.
 
+The Ubuntu 24.04 AMD64 private-runtime archive is built and checked with
+`./scripts/package-ubuntu2404-amd64.sh` and
+`./scripts/check-ubuntu-private-openssl.sh`. It bundles matching OpenSSL 3.5.10
+shared libraries and its upstream legacy provider; the default provider is
+built into libcrypto. Use the archive's `tls-test` wrapper, not its internal
+binary, so loaded-library identity is checked against the private directory.
+The packager runs only on a clean native Ubuntu 24.04 AMD64 tree, uses the
+checksum-pinned Go 1.27.5 Linux AMD64 archive and the host C toolchain/libc, and
+does not use Docker.
+`tls-test --openssl-diagnostics` prints runtime paths/build IDs, runtime
+version, default-provider availability, a legacy-provider load self-test,
+configured TLS bounds, loaded trust certificates, and the 3.5
+peer-signature-name self-test result without making a network request.
+
+The private build uses Ubuntu's standard `/usr/lib/ssl` config and trust
+defaults, which link to `/etc/ssl` configuration and trust targets.
+The launcher sets a process-local `OPENSSL_MODULES` path when the caller has
+not supplied a non-empty override. It preserves explicit non-empty caller
+`OPENSSL_MODULES`, `OPENSSL_CONF`, `SSL_CERT_FILE`, and `SSL_CERT_DIR`; no
+global loader, trust, or provider setting is changed.
+The package check exercises the default host config/trust, a custom CA file,
+bundled legacy-provider loading under a TLS 1.3 minimum policy, unavailable
+provider failure, provider dependency resolution and same-SONAME system-library
+interposition rejection.
+These checks do not establish compatibility with every host policy. The
+package is not automatically updated by Ubuntu; install refreshed project
+archives as OpenSSL 3.5 LTS patches are published. Missing link-time
+dependencies can prevent startup before diagnostics are available; verify the
+archive checksum, fully extract it, and ensure Ubuntu's standard `libc6` and
+ELF loader are present. OpenSSL libraries/providers are bundled; do not
+replace system OpenSSL to repair a damaged archive. Alternatively, select an
+explicitly built Go-only binary. Release status and uncompleted native
+validation are recorded in
+[issue #51 evidence](evidence/issue-51-private-openssl.md).
+
 In the issue #49 development environment, system OpenSSL 3.5.7 was present but
 its development headers were absent. Testing used matching locally extracted
 Debian development files and the system 3.5.7 libraries.
