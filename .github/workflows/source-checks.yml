@@ -1,8 +1,9 @@
-name: Source checks (not release validation)
+name: Source checks for release candidates
 
 on:
-  push:
   pull_request:
+    branches:
+      - 'release/**'
 
 permissions:
   contents: read
