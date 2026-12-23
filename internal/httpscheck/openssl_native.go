@@ -538,7 +538,7 @@ static int provide_input(test_ssl *s, const void *buf, int size) {
 	return BIO_write(SSL_get_rbio(s->ssl), buf, size);
 }
 static int set_http_alpn(test_ssl *s) {
-	static const unsigned char protocols[] = {8, 'h','t','t','p','/','1','.','1'};
+	static const unsigned char protocols[] = {2, 'h','2', 8, 'h','t','t','p','/','1','.','1'};
 	return SSL_set_alpn_protos(s->ssl, protocols, sizeof(protocols)) == 0;
 }
 static int application_step(test_ssl *s, void *buf, size_t size, int writing, size_t *n, char *error, size_t error_size) {
@@ -612,6 +612,7 @@ import (
 	"time"
 	"unsafe"
 
+	"golang.org/x/net/http2"
 	"golang.org/x/sys/unix"
 )
 
@@ -829,7 +830,7 @@ func (s *Service) runOpenSSL(ctx context.Context, config Config, result Result) 
 		result.Failure = &Failure{Stage: StageInput, Message: err.Error()}
 		return result
 	}
-	result.Warnings = append(result.Warnings, "OpenSSL runtime: "+identity, "OpenSSL HTTPS supports HTTP/1.1 only; HTTP/2 is not supported")
+	result.Warnings = append(result.Warnings, "OpenSSL runtime: "+identity)
 	if err := openSSLSignatureSelfTest(ctx); err != nil {
 		result.Failure = &Failure{Stage: StageInput, Message: "OpenSSL runtime peer-signature-name self-test failed: " + err.Error() + "; no fallback to Go"}
 		return result
@@ -845,7 +846,7 @@ func (s *Service) runOpenSSL(ctx context.Context, config Config, result Result) 
 	}
 	defer C.free_test_ssl(session)
 	if C.set_http_alpn(session) != 1 {
-		result.Failure = &Failure{Stage: StageInput, Message: "cannot configure OpenSSL HTTP/1.1 ALPN; no fallback to Go"}
+		result.Failure = &Failure{Stage: StageInput, Message: "cannot configure OpenSSL HTTP ALPN; no fallback to Go"}
 		return result
 	}
 	conn, err := (&net.Dialer{}).DialContext(ctx, "tcp", net.JoinHostPort(host, port))
@@ -865,32 +866,52 @@ func (s *Service) runOpenSSL(ctx context.Context, config Config, result Result) 
 		result.Failure = &Failure{Stage: observation.FailureStage, Message: observation.Detail}
 		return result
 	}
-	stream := &openSSLStream{conn: conn, session: session, ctx: ctx}
+	stream := &openSSLStream{Conn: conn, session: session, ctx: ctx}
+	defer stream.Close()
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, target.String(), nil)
 	if err != nil {
 		result.Failure = &Failure{Stage: StageInput, Message: err.Error()}
 		return result
 	}
-	request.Close = true
-	if err := request.Write(stream); err != nil {
-		result.Failure = &Failure{Stage: StageHTTP, Message: err.Error()}
-		return result
-	}
-	// Match net/http's default response-header limit without limiting the body.
-	limited := &io.LimitedReader{R: stream, N: 10 << 20}
-	reader := bufio.NewReader(limited)
 	var response *http.Response
-	for {
-		response, err = http.ReadResponse(reader, request)
-		if err != nil {
+	switch result.TLS.ALPN {
+	case "h2":
+		if !openSSLHTTP2CipherSupported(uint16(C.tls_version(session)), uint16(C.cipher_id(session))) {
+			result.Failure = &Failure{Stage: StageHTTP, Message: fmt.Sprintf("unsupported TLS version or cipher %s for OpenSSL HTTP/2; no fallback to Go", result.TLS.CipherSuite)}
+			return result
+		}
+		transport := &http2.Transport{MaxHeaderListSize: 10 << 20}
+		clientConn, connErr := transport.NewClientConn(stream)
+		if connErr != nil {
+			result.Failure = &Failure{Stage: StageHTTP, Message: connErr.Error()}
+			return result
+		}
+		defer clientConn.Close()
+		response, err = clientConn.RoundTrip(request)
+	case "", "http/1.1":
+		request.Close = true
+		if err = request.Write(stream); err != nil {
 			result.Failure = &Failure{Stage: StageHTTP, Message: err.Error()}
 			return result
 		}
-		if response.StatusCode < 100 || response.StatusCode >= 200 || response.StatusCode == http.StatusSwitchingProtocols {
-			break
+		// Match net/http's default response-header limit without limiting the body.
+		limited := &io.LimitedReader{R: stream, N: 10 << 20}
+		reader := bufio.NewReader(limited)
+		for {
+			response, err = http.ReadResponse(reader, request)
+			if err != nil || response.StatusCode < 100 || response.StatusCode >= 200 || response.StatusCode == http.StatusSwitchingProtocols {
+				break
+			}
 		}
+		limited.N = 1 << 62
+	default:
+		result.Failure = &Failure{Stage: StageHTTP, Message: fmt.Sprintf("unsupported negotiated ALPN %q; no fallback to Go", result.TLS.ALPN)}
+		return result
 	}
-	limited.N = 1 << 62
+	if err != nil {
+		result.Failure = &Failure{Stage: StageHTTP, Message: err.Error()}
+		return result
+	}
 	defer func() {
 		_ = conn.Close()
 		_ = response.Body.Close()
@@ -916,15 +937,44 @@ func (s *Service) runOpenSSL(ctx context.Context, config Config, result Result) 
 	return result
 }
 
+func openSSLHTTP2CipherSupported(version, suite uint16) bool {
+	if version == tls.VersionTLS13 {
+		return true
+	}
+	if version != tls.VersionTLS12 {
+		return false
+	}
+	switch suite {
+	case tls.TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256, tls.TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384,
+		tls.TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256, tls.TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384,
+		tls.TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256, tls.TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256:
+		return true
+	default:
+		return false
+	}
+}
+
 type openSSLStream struct {
-	conn           net.Conn
-	session        *C.test_ssl
-	ctx            context.Context
+	net.Conn
+	session *C.test_ssl
+	ctx     context.Context
+	// HTTP/2 reads and writes concurrently; SSL and its memory BIOs must
+	// be serialized, including closure before the session is freed.
+	mu             sync.Mutex
+	closed         bool
 	pendingReadErr error
 }
 
 func (s *openSSLStream) Read(p []byte) (int, error)  { return s.exchange(p, false) }
 func (s *openSSLStream) Write(p []byte) (int, error) { return s.exchange(p, true) }
+
+func (s *openSSLStream) Close() error {
+	err := s.Conn.Close()
+	s.mu.Lock()
+	s.closed = true
+	s.mu.Unlock()
+	return err
+}
 
 func (s *openSSLStream) exchange(p []byte, writing bool) (int, error) {
 	if len(p) == 0 {
@@ -938,28 +988,45 @@ func (s *openSSLStream) exchange(p []byte, writing bool) (int, error) {
 		if writing {
 			write = 1
 		}
+		s.mu.Lock()
+		if s.closed {
+			s.mu.Unlock()
+			return 0, net.ErrClosed
+		}
 		step := C.application_step(s.session, unsafe.Pointer(&p[0]), C.size_t(len(p)), write, &n, &errorText[0], C.size_t(len(errorText)))
 		for {
 			count := int(C.pending_output(s.session, unsafe.Pointer(&buf[0]), C.int(len(buf))))
 			if count <= 0 {
 				break
 			}
-			if _, err := writeAll(s.conn, buf[:count]); err != nil {
+			if _, err := writeAll(s.Conn, buf[:count]); err != nil {
+				s.mu.Unlock()
 				return int(n), s.contextError(err)
 			}
 		}
+		s.mu.Unlock()
 		switch step {
 		case 1:
 			return int(n), nil
 		case 2:
+			if writing {
+				return 0, fmt.Errorf("OpenSSL write requires additional TLS input; unsupported during HTTP; no fallback to Go")
+			}
 			if s.pendingReadErr != nil {
 				return 0, s.contextError(s.pendingReadErr)
 			}
-			count, err := s.conn.Read(buf[:])
+			count, err := s.Conn.Read(buf[:])
 			if count > 0 {
+				s.mu.Lock()
+				if s.closed {
+					s.mu.Unlock()
+					return 0, net.ErrClosed
+				}
 				if int(C.provide_input(s.session, unsafe.Pointer(&buf[0]), C.int(count))) != count {
+					s.mu.Unlock()
 					return 0, fmt.Errorf("cannot supply OpenSSL input")
 				}
+				s.mu.Unlock()
 				s.pendingReadErr = err
 			} else if err != nil {
 				return 0, s.contextError(err)

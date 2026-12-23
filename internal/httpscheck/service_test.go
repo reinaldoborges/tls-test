@@ -9,10 +9,141 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 )
+
+func TestOpenSSLHTTPSServiceTimeout(t *testing.T) {
+	if err := ValidateBackend(BackendOpenSSL); err != nil {
+		t.Skipf("OpenSSL backend unavailable: %v", err)
+	}
+	for _, protocol := range []string{"http/1.1", "h2"} {
+		t.Run(protocol, func(t *testing.T) {
+			server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.TLS.NegotiatedProtocol != protocol {
+					t.Errorf("server ALPN = %q", r.TLS.NegotiatedProtocol)
+				}
+				<-r.Context().Done()
+			}))
+			server.EnableHTTP2 = protocol == "h2"
+			server.TLS = &tls.Config{NextProtos: []string{protocol}}
+			server.StartTLS()
+			defer server.Close()
+			dir := t.TempDir()
+			path := filepath.Join(dir, "root.pem")
+			if err := os.WriteFile(path, serverCertificatePEM(t, server), 0600); err != nil {
+				t.Fatal(err)
+			}
+			cmd := exec.Command(os.Args[0], "-test.run=^TestOpenSSLHTTPSServiceTimeoutChild$")
+			cmd.Env = append(os.Environ(), "TLS_TEST_TIMEOUT_URL="+server.URL,
+				"TLS_TEST_TIMEOUT_PROTOCOL="+protocol, "SSL_CERT_FILE="+path, "SSL_CERT_DIR="+dir)
+			if output, err := cmd.CombinedOutput(); err != nil {
+				t.Fatalf("child: %v\n%s", err, output)
+			}
+		})
+	}
+}
+
+func TestOpenSSLHTTPSServiceTimeoutChild(t *testing.T) {
+	target := os.Getenv("TLS_TEST_TIMEOUT_URL")
+	if target == "" {
+		t.Skip("controlled peer is provided by parent")
+	}
+	service := NewService()
+	service.timeout = 200 * time.Millisecond
+	result := service.Run(context.Background(), Config{Backend: BackendOpenSSL, URL: target})
+	if result.Backend != BackendOpenSSL || result.TLS.Status != StatusSucceeded ||
+		result.Verification.Status != StatusSucceeded || result.TLS.ALPN != os.Getenv("TLS_TEST_TIMEOUT_PROTOCOL") ||
+		result.Failure == nil || result.Failure.Stage != StageHTTP || !strings.Contains(result.Failure.Message, "deadline") {
+		t.Fatalf("service timeout: %+v failure=%+v", result, result.Failure)
+	}
+}
+
+func TestGoHTTPSProtocolOutcomes(t *testing.T) {
+	for _, protocol := range []string{"http/1.1", "h2"} {
+		t.Run(protocol, func(t *testing.T) {
+			var requests atomic.Int32
+			server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				requests.Add(1)
+				if r.TLS.NegotiatedProtocol != protocol || (protocol == "h2") != (r.ProtoMajor == 2) {
+					t.Errorf("unexpected request protocol: %s ALPN=%q", r.Proto, r.TLS.NegotiatedProtocol)
+				}
+				switch r.URL.Path {
+				case "/redirect":
+					http.Redirect(w, r, "/unexpected", http.StatusFound)
+				case "/truncated":
+					w.Header().Set("Content-Length", "20")
+					_, _ = w.Write([]byte("short"))
+				case "/delay", "/cancel":
+					<-r.Context().Done()
+				default:
+					_, _ = w.Write([]byte("123456789"))
+				}
+			}))
+			server.EnableHTTP2 = protocol == "h2"
+			server.TLS = &tls.Config{NextProtos: []string{protocol}}
+			server.StartTLS()
+			defer server.Close()
+			for _, scenario := range []string{"limit", "redirect", "truncated", "delay", "cancel", "service-timeout"} {
+				t.Run(scenario, func(t *testing.T) {
+					ctx := context.Background()
+					if scenario == "delay" {
+						var cancel context.CancelFunc
+						ctx, cancel = context.WithTimeout(ctx, 200*time.Millisecond)
+						defer cancel()
+					}
+					if scenario == "cancel" {
+						var cancel context.CancelFunc
+						ctx, cancel = context.WithCancel(ctx)
+						timer := time.AfterFunc(200*time.Millisecond, cancel)
+						defer timer.Stop()
+						defer cancel()
+					}
+					config := Config{URL: server.URL + "/" + scenario, AdditionalCAPEM: serverCertificatePEM(t, server)}
+					if scenario == "limit" {
+						config.MaxResponseBytes = 4
+					}
+					service := NewService()
+					if scenario == "service-timeout" {
+						service.timeout = 200 * time.Millisecond
+						config.URL = server.URL + "/delay"
+					}
+					result := service.Run(ctx, config)
+					if result.Backend != BackendGo || result.TLS.Status != StatusSucceeded ||
+						result.Verification.Status != StatusSucceeded || result.TLS.ALPN != protocol {
+						t.Fatalf("TLS observations: %+v", result)
+					}
+					switch scenario {
+					case "limit":
+						if result.Failure != nil || !result.HTTP.BodyTruncated || string(result.HTTP.Body) != "1234" {
+							t.Fatalf("limit: %+v", result)
+						}
+					case "redirect":
+						if result.Failure != nil || result.HTTP.Status != StatusRedirect || result.HTTP.StatusCode != 302 {
+							t.Fatalf("redirect: %+v", result)
+						}
+					case "truncated":
+						if result.Failure == nil || result.Failure.Stage != StageResponse {
+							t.Fatalf("truncated: %+v", result)
+						}
+					case "delay", "cancel", "service-timeout":
+						if result.Failure == nil || result.Failure.Stage != StageHTTP {
+							t.Fatalf("deadline: %+v", result)
+						}
+					}
+				})
+			}
+			if requests.Load() != 6 {
+				t.Fatalf("requests = %d, want six without following redirect", requests.Load())
+			}
+		})
+	}
+}
 
 func TestRunGETReportsNegotiatedHTTPAndBoundsBody(t *testing.T) {
 	const body = "response body larger than the requested cap"
