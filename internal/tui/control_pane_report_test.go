@@ -107,8 +107,9 @@ func TestControlPaneExportsHTTPSReportThroughFocusedAction(t *testing.T) {
 	service := &controlPaneTestService{result: httpscheck.Result{
 		TLS: httpscheck.TLSResult{
 			Status: httpscheck.StatusSucceeded, Version: "TLS 1.3",
-			CipherSuite:      "TLS_AES_128_GCM_SHA256",
-			PeerCertificates: []httpscheck.CertificateInfo{{Subject: "CN=export.example"}},
+			CipherSuite:        "TLS_AES_128_GCM_SHA256",
+			HandshakeSignature: httpscheck.ObservedValue{State: httpscheck.ObservationUnavailable, Reason: "fixture signature unavailable"},
+			PeerCertificates:   []httpscheck.CertificateInfo{{Subject: "CN=export.example"}},
 		},
 		Verification: httpscheck.VerificationResult{Status: httpscheck.StatusSucceeded},
 		HTTP: httpscheck.HTTPResult{
@@ -126,6 +127,12 @@ func TestControlPaneExportsHTTPSReportThroughFocusedAction(t *testing.T) {
 	if !strings.Contains(model.View().Content, "Outcome:") {
 		t.Fatal("report did not start with the outcome summary")
 	}
+	model, _ = pressControlPaneKey(t, model, tea.KeyRight)
+	model, _ = pressControlPaneKey(t, model, tea.KeyPressMsg{Code: ' '})
+	model, _ = pressControlPaneKey(t, model, tea.KeyPressMsg{Code: '/'})
+	next, _ := model.Update(tea.PasteMsg{Content: "not present"})
+	model = next.(ControlPaneModel)
+	model, _ = pressControlPaneKey(t, model, tea.KeyEnter)
 
 	model, command = pressControlPaneKey(t, model, tea.KeyPressMsg{Code: tea.KeyTab})
 	if command != nil {
@@ -137,7 +144,7 @@ func TestControlPaneExportsHTTPSReportThroughFocusedAction(t *testing.T) {
 	}
 	dir := controlPaneReportTestDirectory(t)
 	path := filepath.Join(dir, "https-report.md")
-	next, _ := model.Update(tea.PasteMsg{Content: path})
+	next, _ = model.Update(tea.PasteMsg{Content: path})
 	model = next.(ControlPaneModel)
 	next, _ = model.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 	model = next.(ControlPaneModel)
@@ -145,12 +152,17 @@ func TestControlPaneExportsHTTPSReportThroughFocusedAction(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	info, err := os.Stat(path)
+	if err != nil || info.Mode().Perm()&0077 != 0 {
+		t.Fatalf("new report is not owner-only: %v, %v", info, err)
+	}
 	for _, private := range []string{"private-query", "private-header-value", "private response body"} {
 		if strings.Contains(string(data), private) {
 			t.Errorf("default export exposed %q: %s", private, data)
 		}
 	}
-	for _, expected := range []string{"[query masked]", "[header value masked]", "contents omitted"} {
+	for _, expected := range []string{"[query masked]", "[header value masked]", "contents omitted",
+		"CN=export.example", "fixture signature unavailable", "TLS_AES_128_GCM_SHA256"} {
 		if !strings.Contains(string(data), expected) {
 			t.Errorf("safe export omitted %q: %s", expected, data)
 		}
@@ -330,6 +342,22 @@ func TestControlPaneExportConfirmsOverwriteAndReportsFilesystemErrors(t *testing
 	}
 
 	model, _ = pressControlPaneKey(t, model, tea.KeyEnter)
+	next, _ = model.Update(tea.PasteMsg{Content: path})
+	model = next.(ControlPaneModel)
+	if err := os.Chmod(path, 0644); err != nil {
+		t.Fatal(err)
+	}
+	model, _ = pressControlPaneKey(t, model, tea.KeyEnter)
+	model, _ = pressControlPaneKey(t, model, tea.KeyPressMsg{Code: 'y'})
+	info, err := os.Stat(path)
+	if err != nil || info.Mode().Perm()&0077 != 0 {
+		t.Fatalf("confirmed export did not restrict permissions: %v, %v", info, err)
+	}
+	data, err = os.ReadFile(path)
+	if err != nil || !strings.Contains(string(data), "HTTPS test report") {
+		t.Fatalf("confirmed overwrite did not export report: %q, %v", data, err)
+	}
+	model, _ = pressControlPaneKey(t, model, tea.KeyEnter)
 	next, _ = model.Update(tea.PasteMsg{Content: filepath.Join(dir, "missing", "report.md")})
 	model = next.(ControlPaneModel)
 	next, _ = model.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
@@ -345,8 +373,13 @@ func TestControlPaneCanExportPartialDiscoveryReport(t *testing.T) {
 			Stopped: "context canceled",
 			Observations: []httpscheck.DiscoveryObservation{{
 				Version: tls.VersionTLS12, Outcome: httpscheck.DiscoveryAccepted,
-				Actual: httpscheck.TLSResult{Version: "TLS 1.2"},
+				Detail: "fixture attempt detail",
+				Actual: httpscheck.TLSResult{Version: "TLS 1.2",
+					HandshakeSignature: httpscheck.ObservedValue{State: httpscheck.ObservationUnavailable, Reason: "signature unavailable"},
+					PeerCertificates:   []httpscheck.CertificateInfo{{Subject: "CN=discovery-peer"}},
+				},
 			}},
+			UnattemptedCombinations: []httpscheck.DiscoveryObservation{{Outcome: httpscheck.DiscoveryUnattempted, Detail: "remaining combination"}},
 		},
 	}
 	model := NewControlPaneModel(service)
@@ -358,10 +391,16 @@ func TestControlPaneCanExportPartialDiscoveryReport(t *testing.T) {
 	model, command := pressControlPaneKey(t, model, tea.KeyEnter)
 	model, _ = applyControlPaneCommand(t, model, command)
 	model, _ = pressControlPaneKey(t, model, tea.KeyPressMsg{Code: '3', Mod: tea.ModAlt})
+	model, _ = pressControlPaneKey(t, model, tea.KeyRight)
+	model, _ = pressControlPaneKey(t, model, tea.KeyPressMsg{Code: ' '})
+	model, _ = pressControlPaneKey(t, model, tea.KeyPressMsg{Code: '/'})
+	next, _ := model.Update(tea.PasteMsg{Content: "missing"})
+	model = next.(ControlPaneModel)
+	model, _ = pressControlPaneKey(t, model, tea.KeyEnter)
 	model, _ = pressControlPaneKey(t, model, tea.KeyTab)
 	model, _ = pressControlPaneKey(t, model, tea.KeyEnter)
 	path := filepath.Join(controlPaneReportTestDirectory(t), "partial.md")
-	next, _ := model.Update(tea.PasteMsg{Content: path})
+	next, _ = model.Update(tea.PasteMsg{Content: path})
 	model = next.(ControlPaneModel)
 	next, _ = model.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 	model = next.(ControlPaneModel)
@@ -371,25 +410,28 @@ func TestControlPaneCanExportPartialDiscoveryReport(t *testing.T) {
 	}
 	if !strings.Contains(string(data), "context canceled") ||
 		!strings.Contains(string(data), "accepted") ||
+		!strings.Contains(string(data), "fixture attempt detail") ||
+		!strings.Contains(string(data), "signature unavailable") ||
+		!strings.Contains(string(data), "CN=discovery-peer") ||
+		!strings.Contains(string(data), "remaining combination") ||
 		!strings.Contains(string(data), "[query masked]") ||
 		strings.Contains(string(data), "cancelled-secret") {
 		t.Fatalf("partial discovery observations were not exported: %s", data)
+	}
+	model, _ = pressControlPaneKey(t, model, tea.KeyEnter)
+	model, _ = pressControlPaneKey(t, model, tea.KeyPressMsg{Code: 'q', Mod: tea.ModCtrl})
+	unmaskedPath := filepath.Join(controlPaneReportTestDirectory(t), "partial-unmasked.md")
+	next, _ = model.Update(tea.PasteMsg{Content: unmaskedPath})
+	model = next.(ControlPaneModel)
+	model, _ = pressControlPaneKey(t, model, tea.KeyEnter)
+	data, err = os.ReadFile(unmaskedPath)
+	if err != nil || !strings.Contains(string(data), "cancelled-secret") ||
+		!strings.Contains(string(data), "remaining combination") {
+		t.Fatalf("discovery query opt-in lost evidence: %q, %v", data, err)
 	}
 }
 
 func controlPaneReportTestDirectory(t *testing.T) string {
 	t.Helper()
-	if err := os.MkdirAll(".tmp", 0700); err != nil {
-		t.Fatal(err)
-	}
-	directory, err := os.MkdirTemp(".tmp", "control-pane-report-")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		if err := os.RemoveAll(directory); err != nil {
-			t.Errorf("remove report test directory: %v", err)
-		}
-	})
-	return directory
+	return t.TempDir()
 }

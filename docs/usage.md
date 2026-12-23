@@ -211,14 +211,16 @@ is prominently marked unverified.
 After an HTTPS test or discovery finishes (including a failure or cancellation),
 open Report with Alt+3, focus Export report with Tab, and press Enter. Enter a
 destination and press Enter to export. Existing files require confirmation
-before overwrite; filesystem errors are shown in the export screen. Ctrl+G
-cancels. No report is written automatically.
+before overwrite; new and overwritten reports use owner-only permissions.
+Filesystem errors are shown in the export screen. Ctrl+G cancels. No report is
+written automatically.
 
 Reports mask response-header values and URL queries by default, including in
 errors. Masked text is labelled; conservative query masking may omit additional
 text after a question mark. Response-body contents and CA material are omitted.
 The terminal itself displays response headers and body, which may contain
-sensitive data; protect your terminal and exported files.
+sensitive data. Certificate and test details in exported reports may still
+contain sensitive data; protect your terminal and exported files.
 For each export, Ctrl+B independently opts into whole response-header values
 and Ctrl+Q opts into original URL queries. Full headers may themselves contain
 URL queries and other sensitive data even when Ctrl+Q is off. Both choices

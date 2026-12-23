@@ -40,6 +40,7 @@ func TestHTTPSExportStartsWithOutcomeSummaryAndUnverifiedWarning(t *testing.T) {
 		Verification: httpscheck.VerificationResult{Status: httpscheck.StatusUnverified},
 		Failure:      &httpscheck.Failure{Stage: httpscheck.StageTLS, Message: "fixture failure"},
 	}
+
 	output, err := report.HTTPS(httpscheck.Config{URL: "https://example.test", SkipVerification: true}, result, report.Options{})
 	if err != nil {
 		t.Fatal(err)
@@ -52,6 +53,16 @@ func TestHTTPSExportStartsWithOutcomeSummaryAndUnverifiedWarning(t *testing.T) {
 	}
 	if !strings.Contains(output[:details], "WARNING: UNVERIFIED") {
 		t.Fatalf("unverified result was not prominent in the summary: %s", output)
+	}
+}
+
+func TestExportWarnsOtherDetailsMayBeSensitive(t *testing.T) {
+	output, err := report.Discovery(httpscheck.DiscoveryConfig{}, httpscheck.DiscoveryResult{}, report.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(output, "certificate and test details may still contain sensitive data") {
+		t.Fatalf("missing sensitivity warning: %s", output)
 	}
 }
 
