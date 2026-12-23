@@ -56,10 +56,37 @@ Start is activated.
 The interface can save and load HTTPS or discovery configurations. Switching
 operations retains the shared TLS version selection and trust settings.
 The Backend control selects Go (the default) or OpenSSL for either operation.
-OpenSSL is not implemented yet: selecting it produces a local error before
-networking, with no automatic fallback. Select Go to run a test. The selected
-backend is saved and restored; files missing a backend or containing an
-unknown backend are rejected.
+The standard build uses Go only. An experimental Linux cgo build may run
+OpenSSL **default-offer discovery** with system trust and hostname/IP
+verification. OpenSSL HTTPS tests, explicit TLS selections, custom trust and
+verification opt-out fail locally. There is no automatic fallback to Go. The
+selected backend is saved and restored; files missing a backend or containing
+an unknown backend are rejected.
+
+To experiment, install matching OpenSSL 3.5 development headers and shared
+libraries, then run `CGO_ENABLED=1 go build -tags openssl ./cmd/tls-test`.
+The current release build script uses `CGO_ENABLED=0` and does not include
+OpenSSL. A binary linked to OpenSSL may fail at process startup if its shared
+libraries are missing; install the matching libraries or use the Go-only build.
+The experimental build requires the runtime libcrypto version to match its
+headers exactly, requires the resolved libssl and libcrypto paths to be in the
+same directory, reports both paths and their loaded ELF build IDs, loads OpenSSL
+configuration and system trust, and refuses an empty eagerly loaded trust
+store. It constrains the offer to TLS 1.2–1.3 without weakening a stricter
+configured protocol range.
+Before contacting the target, an in-process controlled TLS 1.3 handshake
+checks the peer-signature-name API against a known signature; its temporary
+test root exists only in that self-test's context. Provider,
+configuration, runtime or self-test failures are local errors. No global
+loader, provider or trust configuration is changed. These checks do not prove
+safe same-SONAME coexistence, exact libssl patch identity, target packaging,
+or release readiness. A local policy that prevents the TLS 1.3 self-test also
+prevents discovery, even if TLS 1.2 alone might otherwise work.
+
+In the issue #49 development environment, system OpenSSL 3.5.7 was present but
+its development headers were absent. Testing used matching locally extracted
+Debian development files and the system 3.5.7 libraries.
+
 Saving warns about sensitive URLs and queries, uses owner-only file permissions,
 and confirms overwrites; loading restores the saved operation and inputs but
 never starts a connection. Embedded CA certificates remain reusable and
@@ -98,8 +125,8 @@ parameters, and not yet observed are labelled separately. Partial TLS
 observations and their failure stage remain available if verification,
 handshake completion, or the later HTTP response fails. Go's TLS API does not
 expose the peer handshake signature scheme, so that value is explicitly
-unavailable with Go; selecting OpenSSL still fails locally because its backend
-is not implemented.
+unavailable with Go. Experimental OpenSSL discovery reports the peer handshake
+signature when available, separately from certificate issuer signatures.
 
 For recognized observed suites, reports also identify the record cipher,
 its key length, mode or AEAD, and the suite hash with its protocol role.
@@ -118,7 +145,7 @@ backend defaults or `e` for an explicit set, Up/Down to move, Space to toggle,
 without clearing it. Filtering preserves hidden selections and switching to
 defaults retains the explicit list. The known Go default snapshot, TLS
 1.2–1.3, pre-fills the first explicit selection; it is labeled as a snapshot.
-OpenSSL is unavailable, so its defaults are not assumed. The selected mode
+OpenSSL defaults are not enumerated or assumed. The selected mode
 and explicit list are saved with the configuration.
 
 The TLS signature-scheme selector uses the same searchable, exact-set
@@ -126,7 +153,8 @@ semantics; list order is not a preference. Defaults and prior selections are
 retained across backend changes and saved with the configuration. Signature
 schemes do not apply to TLS 1.0/1.1, so selections remain inactive there. The
 Go TLS client currently exposes no control for constraining its advertised
-`signature_algorithms` offer, and the OpenSSL backend is not implemented.
+`signature_algorithms` offer, and experimental OpenSSL discovery does not yet
+support explicit signature selections.
 Consequently, explicit selections active for TLS 1.2 or newer are clearly
 blocked as a local limitation before networking; they are never silently
 ignored. No separate certificate-chain signature policy is provided.
@@ -151,7 +179,7 @@ choices. Switching to defaults retains the prior explicit list. Entering
 explicit mode snapshots the known Go defaults when available; the snapshot is
 identified in the selector. Go cannot enforce an exact TLS 1.3 suite list, so
 an active explicit selection is flagged and blocked before networking.
-OpenSSL is currently unavailable and its defaults are unknown; selections
+OpenSSL defaults are unknown and explicit suite selections are unavailable; selections
 remain saved and are flagged rather than silently changed when switching
 backends. The five standard TLS 1.3 suites are selectable: AES-128-GCM,
 AES-256-GCM, ChaCha20-Poly1305, AES-128-CCM, and AES-128-CCM-8.
@@ -201,8 +229,8 @@ Go cannot enforce explicit TLS 1.3 suite selections, so those attempts are
 recorded as local limitations while other applicable combinations continue.
 Explicit signature-scheme selection is blocked at Start for Go because it cannot
 enforce that offer; the discovery service records individual selections as
-local limitations instead of server rejection. OpenSSL remains unavailable and
-is never substituted with Go. Results are partial observations, not a
+local limitations instead of server rejection. Experimental OpenSSL discovery
+accepts only the default offer and is never substituted with Go. Results are partial observations, not a
 complete inventory. Verification opt-out applies to one discovery run and
 is prominently marked unverified.
 

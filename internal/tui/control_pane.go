@@ -573,6 +573,9 @@ func (m ControlPaneModel) groupChoiceUnavailable(name string) string {
 	if err := httpscheck.ValidateBackend(m.backend); err != nil {
 		return err.Error()
 	}
+	if httpscheck.SelectedBackend(m.backend) == httpscheck.BackendOpenSSL {
+		return "OpenSSL explicit group selection is unavailable"
+	}
 	settings := testconfig.TLSSettings{
 		Minimum: "1.2", Maximum: "1.3", Groups: name,
 		GroupMode: "explicit", GroupSelections: name,
@@ -642,6 +645,9 @@ func (m ControlPaneModel) groupCategoryStatus() string {
 	}
 	if err := httpscheck.ValidateBackend(m.backend); err != nil {
 		return err.Error()
+	}
+	if httpscheck.SelectedBackend(m.backend) == httpscheck.BackendOpenSSL {
+		return "OpenSSL explicit group selection is unavailable"
 	}
 	options, err := m.tlsOptions()
 	if err != nil {
@@ -784,6 +790,18 @@ func (m ControlPaneModel) startDiscovery() (tea.Model, tea.Cmd) {
 func validateControlPaneRunConfig(snapshot inputSnapshot) error {
 	if err := httpscheck.ValidateBackend(snapshot.backend); err != nil {
 		return err
+	}
+	if httpscheck.SelectedBackend(snapshot.backend) == httpscheck.BackendOpenSSL {
+		if snapshot.operation != testconfig.DiscoveryOperation {
+			return fmt.Errorf("OpenSSL HTTPS tests are not implemented; no fallback to Go")
+		}
+		config, err := snapshot.discoveryConfig()
+		if err != nil {
+			return err
+		}
+		if err := httpscheck.ValidateOpenSSLDiscoveryConfig(config); err != nil {
+			return err
+		}
 	}
 	var ca []byte
 	if snapshot.trust.usesCA() {
@@ -1002,7 +1020,11 @@ func (m ControlPaneModel) configurationContent() string {
 	writeControlField(&out, m.focus == controlPaneBackendFocus,
 		"Backend: "+string(httpscheck.SelectedBackend(m.backend))+" (←/→ or Enter to change)")
 	if m.backend == httpscheck.BackendOpenSSL {
-		out.WriteString("OpenSSL is unavailable; select Go to run a test.\n")
+		if httpscheck.ValidateBackend(m.backend) != nil {
+			out.WriteString("OpenSSL is unavailable; select Go to run a test.\n")
+		} else {
+			out.WriteString("OpenSSL supports default discovery with system trust only; HTTPS is unavailable.\n")
+		}
 	}
 	out.WriteString("\n")
 	if m.persistence.status != "" && m.persistence.mode == persistenceInactive {

@@ -11,6 +11,9 @@ import (
 
 func TestUnavailableBackendIsRejectedAtStartInDefaultMode(t *testing.T) {
 	for _, operation := range []testconfig.Operation{testconfig.HTTPSOperation, testconfig.DiscoveryOperation} {
+		if operation == testconfig.DiscoveryOperation && httpscheck.ValidateBackend(httpscheck.BackendOpenSSL) == nil {
+			continue
+		}
 		service := &controlPaneDiscoveryService{}
 		model := NewControlPaneModel(service)
 		model.input.SetValue("https://example.test/")

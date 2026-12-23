@@ -258,7 +258,7 @@ func (m ControlPaneModel) signatureCategoryStatus() string {
 		return "Select at least one signature scheme before starting."
 	}
 	if httpscheck.SelectedBackend(m.backend) == httpscheck.BackendOpenSSL {
-		return "OpenSSL backend is unavailable; selection is retained."
+		return "OpenSSL explicit signature selection is unavailable; selection is retained."
 	}
 	selected := make(map[uint16]bool, len(schemes))
 	for _, id := range schemes {
@@ -305,7 +305,10 @@ func (m *ControlPaneModel) openGroupSelector() {
 
 func (m ControlPaneModel) versionCategoryStatus() string {
 	if httpscheck.SelectedBackend(m.backend) == httpscheck.BackendOpenSSL {
-		return "OpenSSL is unavailable; these selections cannot be used."
+		if m.versionMode != "explicit" && httpscheck.ValidateBackend(m.backend) == nil {
+			return ""
+		}
+		return "OpenSSL explicit version selection is unavailable; selections are retained."
 	}
 	if m.versionMode != "explicit" {
 		return ""
@@ -515,7 +518,7 @@ func (m ControlPaneModel) selectorContent() string {
 		out.WriteString("Initially prefilled with a Go default snapshot; selections may have changed.\n")
 	}
 	if httpscheck.SelectedBackend(m.backend) == httpscheck.BackendOpenSSL {
-		out.WriteString("OpenSSL unavailable; supported choices and defaults are unknown.\n")
+		out.WriteString("OpenSSL unavailable for explicit choices; defaults are unknown.\n")
 	}
 	if s.kind == "tls13-cipher-suites" && httpscheck.SelectedBackend(m.backend) == httpscheck.BackendGo {
 		out.WriteString("Go crypto/tls cannot enforce an explicit TLS 1.3 cipher suite selection.\n")
@@ -562,7 +565,7 @@ func (m ControlPaneModel) selectorContent() string {
 			}
 		}
 		if httpscheck.SelectedBackend(m.backend) == httpscheck.BackendOpenSSL {
-			note += " (backend unavailable)"
+			note += " (explicit selection unavailable)"
 		} else if s.kind == "tls13-cipher-suites" {
 			note += " (explicit active selection unsupported by Go)"
 		} else if choice.unsupported != "" {

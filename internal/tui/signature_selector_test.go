@@ -51,7 +51,7 @@ func TestSignatureSelectorRetainsChoicesAcrossBackendAndDefaultMode(t *testing.T
 	model, _ = pressControlPaneKey(t, model, tea.KeyEnter)
 	assertControlPaneFitsMinimumTerminal(t, model)
 	view := model.View().Content
-	if !strings.Contains(view, "[x] ed25519") || !strings.Contains(view, "backend unavailable") {
+	if !strings.Contains(view, "[x] ed25519") || !strings.Contains(view, "unavailable") {
 		t.Fatalf("selection was lost or unsupported backend not flagged: %s", view)
 	}
 
