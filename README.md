@@ -25,3 +25,5 @@ private OpenSSL archive, Omarchy, and release workflow gates remain unmet. See
 [Ubuntu private OpenSSL evidence](docs/evidence/issue-51-private-openssl.md),
 [Omarchy OpenSSL evidence](docs/evidence/issue-53-omarchy.md),
 and [PQC interoperability evidence](docs/evidence/issue-14-pqc-interoperability.md).
+An unreleased [ARM64 image candidate](docs/arm64-image.md) has additional native
+validation and backend implementation blockers.

@@ -29,6 +29,8 @@ For ARM64, use `./bin/tls-test-linux-arm64`. Only Linux x86-64 and ARM64 are
 targeted; macOS and Windows are not supported. Cross-building does not validate
 execution on the target architecture. The current release-validation status
 is in [the issue #18 evidence](evidence/issue-18-release-validation.md).
+The separately documented [ARM64 image candidate](arm64-image.md) includes
+experimental OpenSSL support but is not yet validated for release.
 
 The scripts pin the Go image by digest, enforce Go 1.27.5 with
 `GOTOOLCHAIN=local`, and use the versioned `go.mod` and `go.sum` with

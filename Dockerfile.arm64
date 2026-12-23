@@ -1,0 +1,88 @@
+# syntax=docker/dockerfile:1@sha256:572cebbc2b15e6f84c077742952674889cb63cd5e9b80abdffcbe587b6f19183
+FROM golang:1.27.5-bookworm@sha256:d4287285014a0f2664e06158c254c19ac707abbdc2120e66cf6a5b6b6d29ed8f AS bootstrap
+FROM bootstrap AS build
+
+WORKDIR /src
+ENV GOTOOLCHAIN=local TMPDIR=/work SOURCE_DATE_EPOCH=1796083200
+RUN mkdir -p /work /out && test "$(go env GOVERSION)" = go1.27.5
+
+# The source checksum is published alongside the upstream release.
+RUN curl -fsSLo /work/openssl.tar.gz https://www.openssl.org/source/openssl-3.5.10.tar.gz \
+    && echo '809c73022dfbda5dc7c6c6908cb838d59cbbace61c02f4e6b5cbf0b3c456ca03  /work/openssl.tar.gz' | sha256sum -c - \
+    && mkdir /work/openssl && tar -xzf /work/openssl.tar.gz -C /work/openssl --strip-components=1 \
+    && cd /work/openssl \
+    && ./Configure linux-aarch64 shared no-tests no-zlib no-zstd --prefix=/opt/tls-test/openssl --libdir=lib --openssldir=/etc/ssl \
+    && make -j"$(nproc)" \
+    && make install_sw \
+    && cp LICENSE.txt /out/openssl-LICENSE.txt
+
+ENV CGO_ENABLED=1 \
+    CGO_CFLAGS="-I/opt/tls-test/openssl/include" \
+    CGO_LDFLAGS="-L/opt/tls-test/openssl/lib -Wl,-rpath,/opt/tls-test/openssl/lib"
+COPY go.mod go.sum ./
+RUN go mod download
+COPY . .
+RUN go build -mod=readonly -trimpath -tags openssl -o /out/tls-test ./cmd/tls-test \
+    && go test -mod=readonly -tags openssl -c -o /out/httpscheck.test ./internal/httpscheck \
+    && go test -mod=readonly -tags openssl -c -o /out/cmd.test ./cmd/tls-test \
+    && go list -mod=readonly -deps -tags openssl \
+       -f '{{with .Module}}{{if not .Main}}{{.Path}}@{{.Version}}|{{.Dir}}{{end}}{{end}}' ./cmd/tls-test \
+       > /work/modules.raw \
+    && sort -u /work/modules.raw > /work/modules \
+    && test -s /work/modules \
+    && while IFS='|' read -r module dir; do \
+         [ -n "$module" ] || continue; \
+         mkdir -p "/out/go-licenses/$module"; found=; \
+         for file in "$dir"/LICENSE* "$dir"/COPYING* "$dir"/NOTICE* "$dir"/COPYRIGHT* "$dir"/PATENTS*; do \
+           if [ -f "$file" ]; then cp "$file" "/out/go-licenses/$module/"; found=1; fi; \
+         done; \
+         [ -n "$found" ] || { echo "Missing license for $module" >&2; exit 1; }; \
+       done < /work/modules \
+    && { go version -m /out/tls-test; go env GOOS GOARCH; gcc --version | head -n 1; \
+         sha256sum go.mod go.sum /work/openssl.tar.gz; } > /out/build-provenance.txt
+
+FROM debian:bookworm-slim@sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c AS trust
+# Snapshot inputs are immutable. Rebuild with a newer snapshot to update the CA store.
+COPY --from=bootstrap /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
+RUN rm -f /etc/apt/sources.list.d/debian.sources \
+    && printf '%s\n' \
+       'deb [check-valid-until=no] https://snapshot.debian.org/archive/debian/20261220T000000Z bookworm main' \
+       'deb [check-valid-until=no] https://snapshot.debian.org/archive/debian-security/20261220T000000Z bookworm-security main' \
+       > /etc/apt/sources.list \
+    && apt-get -o Acquire::Check-Valid-Until=false -o APT::Update::Error-Mode=any update \
+    && apt-get install -y --no-install-recommends ca-certificates \
+    && dpkg-query -W ca-certificates > /ca-certificates-version.txt \
+    && rm -rf /var/lib/apt/lists/*
+
+FROM debian:bookworm-slim@sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c AS runtime
+ARG VCS_REF=unrecorded
+LABEL org.opencontainers.image.source="https://github.com/reinaldoborges/tls-test" \
+      org.opencontainers.image.revision="${VCS_REF}" \
+      org.opencontainers.image.description="TLS Test with OpenSSL 3.5.10; native Linux ARM64"
+
+COPY --from=trust /etc/ssl/certs/ /etc/ssl/certs/
+RUN ln -s certs/ca-certificates.crt /etc/ssl/cert.pem
+COPY packaging/arm64/openssl.cnf /etc/ssl/openssl.cnf
+COPY --from=trust /usr/share/ca-certificates/ /usr/share/ca-certificates/
+COPY --from=trust /usr/share/doc/ca-certificates/copyright /usr/share/doc/tls-test/ca-certificates-copyright
+COPY --from=trust /ca-certificates-version.txt /usr/share/doc/tls-test/ca-certificates-version.txt
+COPY --from=build /opt/tls-test/openssl/lib/libssl.so.3 /opt/tls-test/openssl/lib/libssl.so.3
+COPY --from=build /opt/tls-test/openssl/lib/libcrypto.so.3 /opt/tls-test/openssl/lib/libcrypto.so.3
+COPY --from=build /opt/tls-test/openssl/lib/ossl-modules/legacy.so /opt/tls-test/openssl/lib/ossl-modules/legacy.so
+COPY --from=build /opt/tls-test/openssl/bin/openssl /opt/tls-test/openssl/bin/openssl
+COPY --from=build /out/tls-test /usr/local/bin/tls-test
+COPY --from=build /out/openssl-LICENSE.txt /usr/share/doc/tls-test/openssl-LICENSE.txt
+COPY --from=bootstrap /usr/local/go/LICENSE /usr/share/doc/tls-test/go-LICENSE.txt
+COPY --from=build /out/go-licenses/ /usr/share/doc/tls-test/go-modules/
+COPY --from=build /out/build-provenance.txt /usr/share/doc/tls-test/build-provenance.txt
+COPY LICENSE /usr/share/doc/tls-test/LICENSE.txt
+
+# Exercise the compiled test against the actual runtime filesystem and trust store.
+RUN --mount=type=bind,from=build,source=/out/httpscheck.test,target=/httpscheck.test \
+    --mount=type=bind,from=build,source=/out/cmd.test,target=/cmd.test \
+    mkdir /work && TMPDIR=/work /httpscheck.test -test.v \
+      -test.run='^(TestOpenSSLDiscovery(UsesSystemTrust|RejectsUntrustedPeer)|TestOpenSSLInvalidProviderConfigurationFailsClosed|TestOpenSSLUnavailableConfiguredLegacyProviderFailsBeforeNetworking|TestOpenSSLUnsupportedOptionsFailBeforeNetworking)$' \
+    && TMPDIR=/work /cmd.test -test.v -test.run='^(TestImageCheck.*|TestOpenSSLDiagnosticsReportsRuntimeWithoutStartingTheTUI)$' \
+    && rm -rf /work
+
+ENTRYPOINT ["/usr/local/bin/tls-test"]
