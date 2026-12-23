@@ -25,6 +25,19 @@ COPY . .
 RUN go build -mod=readonly -trimpath -tags openssl -o /out/tls-test ./cmd/tls-test \
     && go test -mod=readonly -tags openssl -c -o /out/httpscheck.test ./internal/httpscheck \
     && go test -mod=readonly -tags openssl -c -o /out/cmd.test ./cmd/tls-test \
+    && go list -mod=readonly -deps -tags openssl \
+       -f '{{with .Module}}{{if not .Main}}{{.Path}}@{{.Version}}|{{.Dir}}{{end}}{{end}}' ./cmd/tls-test \
+       > /work/modules.raw \
+    && sort -u /work/modules.raw > /work/modules \
+    && test -s /work/modules \
+    && while IFS='|' read -r module dir; do \
+         [ -n "$module" ] || continue; \
+         mkdir -p "/out/go-licenses/$module"; found=; \
+         for file in "$dir"/LICENSE* "$dir"/COPYING* "$dir"/NOTICE* "$dir"/COPYRIGHT* "$dir"/PATENTS*; do \
+           if [ -f "$file" ]; then cp "$file" "/out/go-licenses/$module/"; found=1; fi; \
+         done; \
+         [ -n "$found" ] || { echo "Missing license for $module" >&2; exit 1; }; \
+       done < /work/modules \
     && { go version -m /out/tls-test; go env GOOS GOARCH; gcc --version | head -n 1; \
          sha256sum go.mod go.sum /work/openssl.tar.gz; } > /out/build-provenance.txt
 
@@ -45,11 +58,11 @@ FROM debian:bookworm-slim@sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0
 ARG VCS_REF=unrecorded
 LABEL org.opencontainers.image.source="https://github.com/reinaldoborges/tls-test" \
       org.opencontainers.image.revision="${VCS_REF}" \
-      org.opencontainers.image.licenses="Apache-2.0" \
       org.opencontainers.image.description="TLS Test with OpenSSL 3.5.10; native Linux ARM64"
 
 COPY --from=trust /etc/ssl/certs/ /etc/ssl/certs/
 RUN ln -s certs/ca-certificates.crt /etc/ssl/cert.pem
+COPY packaging/arm64/openssl.cnf /etc/ssl/openssl.cnf
 COPY --from=trust /usr/share/ca-certificates/ /usr/share/ca-certificates/
 COPY --from=trust /usr/share/doc/ca-certificates/copyright /usr/share/doc/tls-test/ca-certificates-copyright
 COPY --from=trust /ca-certificates-version.txt /usr/share/doc/tls-test/ca-certificates-version.txt
@@ -59,6 +72,8 @@ COPY --from=build /opt/tls-test/openssl/lib/ossl-modules/legacy.so /opt/tls-test
 COPY --from=build /opt/tls-test/openssl/bin/openssl /opt/tls-test/openssl/bin/openssl
 COPY --from=build /out/tls-test /usr/local/bin/tls-test
 COPY --from=build /out/openssl-LICENSE.txt /usr/share/doc/tls-test/openssl-LICENSE.txt
+COPY --from=bootstrap /usr/local/go/LICENSE /usr/share/doc/tls-test/go-LICENSE.txt
+COPY --from=build /out/go-licenses/ /usr/share/doc/tls-test/go-modules/
 COPY --from=build /out/build-provenance.txt /usr/share/doc/tls-test/build-provenance.txt
 COPY LICENSE /usr/share/doc/tls-test/LICENSE.txt
 
@@ -66,7 +81,7 @@ COPY LICENSE /usr/share/doc/tls-test/LICENSE.txt
 RUN --mount=type=bind,from=build,source=/out/httpscheck.test,target=/httpscheck.test \
     --mount=type=bind,from=build,source=/out/cmd.test,target=/cmd.test \
     mkdir /work && TMPDIR=/work /httpscheck.test -test.v \
-      -test.run='^(TestOpenSSLDiscovery(UsesSystemTrust|RejectsUntrustedPeer)|TestOpenSSLInvalidProviderConfigurationFailsClosed|TestOpenSSLUnsupportedOptionsFailBeforeNetworking)$' \
+      -test.run='^(TestOpenSSLDiscovery(UsesSystemTrust|RejectsUntrustedPeer)|TestOpenSSLInvalidProviderConfigurationFailsClosed|TestOpenSSLUnavailableConfiguredLegacyProviderFailsBeforeNetworking|TestOpenSSLUnsupportedOptionsFailBeforeNetworking)$' \
     && TMPDIR=/work /cmd.test -test.v -test.run='^(TestImageCheck.*|TestOpenSSLDiagnosticsReportsRuntimeWithoutStartingTheTUI)$' \
     && rm -rf /work
 

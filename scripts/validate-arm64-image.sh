@@ -67,11 +67,33 @@ grep -Fq 'libcrypto: /opt/tls-test/openssl/lib/libcrypto.so.3' "$scratch/result.
 docker rm "$container" >/dev/null
 container=
 
+mkdir "$scratch/empty"
+container=$(docker create --network none -e SSL_CERT_FILE=/image-check-roots.pem \
+	-e SSL_CERT_DIR=/image-check-empty "$id" --image-check)
+docker cp "$scratch/fixture.pem" "$container:/image-check-roots.pem"
+docker cp "$scratch/empty" "$container:/image-check-empty"
+if ! docker start -a "$container" > "$scratch/custom.txt" 2>&1; then
+	cat "$scratch/custom.txt" >&2
+	exit 1
+fi
+cat "$scratch/custom.txt"
+echo "Explicit process-wide trust replacement verified."
+docker rm "$container" >/dev/null
+container=
+
 cat > "$scratch/strict.cnf" <<'EOF'
 config_diagnostics = 1
 openssl_conf = init
 [init]
+providers = providers
 ssl_conf = ssl
+[providers]
+default = default_provider
+legacy = legacy_provider
+[default_provider]
+activate = 1
+[legacy_provider]
+activate = 1
 [ssl]
 system_default = policy
 [policy]
@@ -96,12 +118,15 @@ openssl_conf = init
 [init]
 providers = providers
 [providers]
-missing = missing
-[missing]
+default = default_provider
+legacy = legacy_provider
+[default_provider]
 activate = 1
-module = /image-check-missing-provider.so
+[legacy_provider]
+activate = 1
 EOF
-container=$(docker create --network none -e OPENSSL_CONF=/image-check.cnf "$id" --image-check)
+container=$(docker create --network none -e OPENSSL_CONF=/image-check.cnf \
+	-e OPENSSL_MODULES=/image-check-missing-modules "$id" --image-check)
 docker cp "$scratch/bundle.pem" "$container:/etc/ssl/certs/ca-certificates.crt"
 docker cp "$scratch/missing.cnf" "$container:/image-check.cnf"
 if docker start -a "$container" > "$scratch/missing.txt" 2>&1; then

@@ -22,7 +22,7 @@ exec docker run --rm --entrypoint /bin/sh "$image" -ec '
 	cat /usr/share/doc/tls-test/ca-certificates-version.txt
 	sha256sum /usr/local/bin/tls-test /opt/tls-test/openssl/lib/libssl.so.3 \
 		/opt/tls-test/openssl/lib/libcrypto.so.3 /opt/tls-test/openssl/lib/ossl-modules/legacy.so \
-		/etc/ssl/certs/ca-certificates.crt
+		/etc/ssl/certs/ca-certificates.crt /etc/ssl/openssl.cnf
 	libs=$(ldd /usr/local/bin/tls-test)
 	printf "%s\n" "$libs"
 	case "$libs" in *"not found"*) echo "A shared dependency is missing; no fallback." >&2; exit 1;; esac

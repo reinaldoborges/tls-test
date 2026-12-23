@@ -36,6 +36,18 @@ an image-layer issue where copying a CA symlink created a separate file, causing
 the two backends' default CA paths to diverge. This development smoke image
 does not identify a clean source revision and is not ARM64 evidence.
 
+After the integration policy-validation change, a further AMD64 smoke build
+failed closed because the image lacked `/etc/ssl/openssl.cnf`. The candidate
+now supplies an image-owned minimal configuration; native ARM64 validation is
+still required.
+
+A final AMD64-only smoke build with OpenSSL 3.5.10
+(`sha256:8eede34933c3409f74b8706685a1ee6b6fc01dfb330e99ae922590e7d0b74304`)
+passed runtime-filesystem tests and actual-executable checks for default and
+process-wide replacement trust, TLS 1.3 policy, missing-provider refusal,
+diagnostics and packaged Go license files. It is not ARM64 evidence and does
+not validate OpenSSL application-level custom trust.
+
 The repository now provides `scripts/validate-arm64-image.sh` to exercise the
 actual image on a native runner, including controlled trust, a restrictive
 policy and an unavailable provider. It has not been run on ARM64. Its default

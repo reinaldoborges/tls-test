@@ -35,9 +35,10 @@ checkout, uses its immutable local image ID, and exercises the actual packaged
 executable with networking disabled except loopback. It appends a controlled
 fixture root to a copy of the image CA bundle in a disposable container, then
 checks Go HTTPS and OpenSSL HTTPS and discovery through the default trust paths. It also
-checks Go custom-only trust using a different root, a TLS-1.3-minimum OpenSSL
-policy against the peer-observed ClientHello, and fail-closed handling of an
-explicitly missing provider. It records
+checks Go custom-only trust using a different root, explicit process-wide trust
+replacement for both backends, a TLS-1.3-minimum OpenSSL
+policy with explicitly activated legacy provider against the peer-observed
+ClientHello, and fail-closed handling of that provider being unavailable. It records
 the app's Go architecture/version, OpenSSL identity and ELF build IDs and
 verifies the observed signature name. The fixture CA and key are publicly
 known; never add them to a real trust store. The modified bundle exists only in
@@ -86,9 +87,11 @@ OpenSSL's first-party legacy provider module; it is not enabled by default.
 The explicit `--openssl-diagnostics` check temporarily loads and unloads it.
 No third-party provider is installed. Other providers, FIPS configurations and
 arbitrary custom OpenSSL policies have not been validated for this image.
-In particular, OpenSSL configuration can suppress provider-loading errors unless
-configured to report them; the existing test explicitly enables configuration
-diagnostics. Required policy configurations must be verified before release.
+The image-owned `/etc/ssl/openssl.cnf` enables configuration diagnostics
+without changing provider or TLS defaults. The backend validates a restricted
+configuration subset and rejects unsupported configurations locally; see the
+[usage guide](usage.md). Required policy configurations must still be verified
+before release.
 
 ## Inputs and updates
 
@@ -97,8 +100,9 @@ Dockerfile frontend digest, OpenSSL 3.5.10 source SHA-256, and the Debian snapsh
 timestamp. `go.sum` records Go module checksums. The Debian snapshot metadata
 and packages are verified by apt's Debian archive signatures. OpenSSL's source
 and published checksum are available at
-<https://www.openssl.org/source/>. The runtime includes the project and OpenSSL
-license texts; Debian package copyright files accompany installed packages.
+<https://www.openssl.org/source/>. The runtime includes the project, OpenSSL,
+Go toolchain and compiled Go module license texts, plus Debian CA copyright.
+Collecting those texts does not replace a distribution license review.
 Input pinning supports reconstruction, but is not a claim of bit-for-bit
 reproducibility or proof of independently verified source signatures.
 The pinned indexes advertise Linux ARM64 child manifests
