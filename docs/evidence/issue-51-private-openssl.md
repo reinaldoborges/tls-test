@@ -98,9 +98,13 @@ The package check exercises the default configuration, the bundled legacy
 provider under an explicit restrictive minimum-version policy, and a
 custom-CA-file override. A configured provider that is unavailable causes a
 clear local failure; the package does not install or activate third-party or
-FIPS providers. A user-configured provider is not replaced; it must load and
-pass the same local checks. The package does not claim FIPS support or
-compatibility with every host OpenSSL policy.
+FIPS providers. The backend supports only the built-in default and OpenSSL
+legacy providers, simple activation, and a bounded policy subset; other
+configured providers or unverifiable settings are refused, not replaced.
+See [issue #53](issue-53-omarchy.md) for the current configuration gate.
+The package checker must be rerun against the exact integrated candidate; the
+earlier hand-assembled result predates that gate. The package does not claim
+FIPS support or compatibility with every host OpenSSL policy.
 
 The project must publish refreshed archives as maintained OpenSSL 3.5 LTS
 patches are released; users install updated archives. System package-manager

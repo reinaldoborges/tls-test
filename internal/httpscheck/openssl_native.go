@@ -7,6 +7,7 @@ package httpscheck
 #define _GNU_SOURCE
 #include <openssl/ssl.h>
 #include <openssl/err.h>
+#include <openssl/conf.h>
 #include <openssl/provider.h>
 #include <openssl/x509v3.h>
 #include <dlfcn.h>
@@ -28,6 +29,16 @@ typedef struct {
 	int local_error;
 } test_ssl;
 
+typedef struct {
+	OSSL_LIB_CTX *libctx;
+	CONF *config;
+	const char *command_names[2];
+	const char *command_values[2];
+	int command_count;
+	OSSL_PROVIDER *providers[2];
+	int provider_count;
+} validated_config;
+
 static int remember_leaf(int ok, X509_STORE_CTX *store) {
 	SSL *ssl = X509_STORE_CTX_get_ex_data(store, SSL_get_ex_data_X509_STORE_CTX_idx());
 	test_ssl *s = ssl ? SSL_get_app_data(ssl) : NULL;
@@ -46,6 +57,185 @@ static void ssl_error(char *out, size_t size, const char *prefix) {
 	} else {
 		snprintf(out, size, "%s", prefix);
 	}
+}
+
+static int apply_policy(SSL_CTX *ctx, validated_config *config, char *error, size_t size) {
+	if (!config->command_count)
+		return 1;
+	SSL_CONF_CTX *cctx = SSL_CONF_CTX_new();
+	if (!cctx) {
+		snprintf(error, size, "cannot inspect OpenSSL system policy");
+		return 0;
+	}
+	SSL_CONF_CTX_set_flags(cctx, SSL_CONF_FLAG_FILE | SSL_CONF_FLAG_CLIENT);
+	SSL_CONF_CTX_set_ssl_ctx(cctx, ctx);
+	for (int i = 0; i < config->command_count; i++) {
+		if (SSL_CONF_cmd(cctx, config->command_names[i], config->command_values[i]) <= 0) {
+			snprintf(error, size, "invalid OpenSSL system policy command: %s", config->command_names[i]);
+			SSL_CONF_CTX_free(cctx);
+			return 0;
+		}
+	}
+	int ok = SSL_CONF_CTX_finish(cctx);
+	SSL_CONF_CTX_free(cctx);
+	if (!ok)
+		ssl_error(error, size, "cannot apply OpenSSL system policy");
+	return ok;
+}
+
+static int supported_providers(validated_config *out, const char *section, char *error, size_t size) {
+	STACK_OF(CONF_VALUE) *providers = NCONF_get_section(out->config, section);
+	if (!providers) {
+		snprintf(error, size, "cannot inspect OpenSSL provider section");
+		return 0;
+	}
+	for (int i = 0; i < sk_CONF_VALUE_num(providers); i++) {
+		CONF_VALUE *provider = sk_CONF_VALUE_value(providers, i);
+		if (strcmp(provider->name, "default") && strcmp(provider->name, "legacy")) {
+			snprintf(error, size, "OpenSSL provider configuration is unverifiable: %s", provider->name);
+			return 0;
+		}
+		STACK_OF(CONF_VALUE) *settings = NCONF_get_section(out->config, provider->value);
+		if (!settings) {
+			snprintf(error, size, "cannot inspect OpenSSL provider configuration: %s", provider->name);
+			return 0;
+		}
+		int activate = 0;
+		for (int j = 0; j < sk_CONF_VALUE_num(settings); j++) {
+			CONF_VALUE *setting = sk_CONF_VALUE_value(settings, j);
+			if (strcmp(setting->name, "activate") ||
+			    (strcasecmp(setting->value, "1") && strcasecmp(setting->value, "yes") &&
+			     strcasecmp(setting->value, "on") && strcasecmp(setting->value, "true"))) {
+				snprintf(error, size, "OpenSSL provider setting is unverifiable: %s", setting->name);
+				return 0;
+			}
+			activate = 1;
+		}
+		if (activate) {
+			OSSL_PROVIDER *loaded = OSSL_PROVIDER_load(out->libctx, provider->name);
+			if (!loaded) {
+				snprintf(error, size, "cannot load configured OpenSSL provider: %s", provider->name);
+				return 0;
+			}
+			out->providers[out->provider_count++] = loaded;
+		}
+	}
+	return 1;
+}
+
+static int reject_preexisting_policy(SSL_CTX *ctx, char *error, size_t size) {
+	ERR_clear_error();
+	int existing = SSL_CTX_config(ctx, "system_default");
+	unsigned long code = ERR_peek_last_error();
+	if (existing || ERR_GET_LIB(code) != ERR_LIB_SSL || ERR_GET_REASON(code) != SSL_R_INVALID_CONFIGURATION_NAME) {
+		snprintf(error, size, "pre-existing OpenSSL system policy cannot be verified");
+		return 0;
+	}
+	ERR_clear_error();
+	return 1;
+}
+
+static validated_config *load_policy(const void *data, int length, char *error, size_t size) {
+	validated_config *out = calloc(1, sizeof(*out));
+	BIO *bio = NULL;
+	SSL_CTX *probe = NULL;
+	if (!out || !(out->libctx = OSSL_LIB_CTX_new()) ||
+	    !(out->config = NCONF_new_ex(out->libctx, NULL)) ||
+	    !(bio = BIO_new_mem_buf(data, length))) {
+		snprintf(error, size, "cannot allocate OpenSSL configuration");
+		goto fail;
+	}
+	long line = 0;
+	ERR_clear_error();
+	if (!NCONF_load_bio(out->config, bio, &line)) {
+		snprintf(error, size, "invalid OpenSSL configuration at line %ld", line);
+		goto fail;
+	}
+	ERR_clear_error();
+	const char *diagnostics = NCONF_get_string(out->config, NULL, "config_diagnostics");
+	if (diagnostics && strcmp(diagnostics, "0") && strcmp(diagnostics, "1")) {
+		snprintf(error, size, "invalid or unsupported OpenSSL config_diagnostics");
+		goto fail;
+	}
+	ERR_clear_error();
+	const char *init = NCONF_get_string(out->config, NULL, "openssl_conf");
+	ERR_clear_error();
+	if (init) {
+		STACK_OF(CONF_VALUE) *modules = NCONF_get_section(out->config, init);
+		if (!modules) {
+			snprintf(error, size, "OpenSSL configuration initialization section is missing");
+			goto fail;
+		}
+		for (int i = 0; i < sk_CONF_VALUE_num(modules); i++) {
+			CONF_VALUE *module = sk_CONF_VALUE_value(modules, i);
+			if (!strcmp(module->name, "providers")) {
+				if (!supported_providers(out, module->value, error, size))
+					goto fail;
+			} else if (!strcmp(module->name, "ssl_conf")) {
+				STACK_OF(CONF_VALUE) *sections = NCONF_get_section(out->config, module->value);
+				if (!sections || sk_CONF_VALUE_num(sections) == 0) {
+					snprintf(error, size, "cannot inspect OpenSSL TLS configuration");
+					goto fail;
+				}
+				for (int j = 0; j < sk_CONF_VALUE_num(sections); j++) {
+					CONF_VALUE *section = sk_CONF_VALUE_value(sections, j);
+					STACK_OF(CONF_VALUE) *commands = NCONF_get_section(out->config, section->value);
+					if (strcmp(section->name, "system_default") || !commands ||
+					    sk_CONF_VALUE_num(commands) == 0) {
+						snprintf(error, size, "OpenSSL TLS configuration is unverifiable: %s", section->name);
+						goto fail;
+					}
+					for (int k = 0; k < sk_CONF_VALUE_num(commands); k++) {
+						CONF_VALUE *command = sk_CONF_VALUE_value(commands, k);
+						if ((strcasecmp(command->name, "MinProtocol") && strcasecmp(command->name, "MaxProtocol")) ||
+						    out->command_count == 2) {
+							snprintf(error, size, "unsupported OpenSSL system policy command: %s", command->name);
+							goto fail;
+						}
+						for (int n = 0; n < out->command_count; n++) {
+							if (!strcasecmp(command->name, out->command_names[n])) {
+								snprintf(error, size, "duplicate OpenSSL system policy command: %s", command->name);
+								goto fail;
+							}
+						}
+						out->command_names[out->command_count] = command->name;
+						out->command_values[out->command_count++] = command->value;
+					}
+				}
+			} else {
+				snprintf(error, size, "OpenSSL configuration module is unverifiable: %s", module->name);
+				goto fail;
+			}
+		}
+	}
+	probe = SSL_CTX_new_ex(out->libctx, NULL, TLS_client_method());
+	if (!probe) {
+		ssl_error(error, size, "cannot create OpenSSL policy context");
+		goto fail;
+	}
+	if (!OSSL_PROVIDER_available(out->libctx, "default")) {
+		snprintf(error, size, "OpenSSL default provider is unavailable");
+		goto fail;
+	}
+	if (!reject_preexisting_policy(probe, error, size) ||
+	    !apply_policy(probe, out, error, size))
+		goto fail;
+	SSL_CTX_free(probe);
+	BIO_free(bio);
+	return out;
+fail:
+	SSL_CTX_free(probe);
+	BIO_free(bio);
+	if (out) {
+		NCONF_free(out->config);
+		for (int i = 0; i < out->provider_count; i++)
+			OSSL_PROVIDER_unload(out->providers[i]);
+		if (out->libctx)
+			OPENSSL_thread_stop_ex(out->libctx);
+		OSSL_LIB_CTX_free(out->libctx);
+		free(out);
+	}
+	return NULL;
 }
 
 typedef struct {
@@ -158,21 +348,32 @@ static int runtime_identity(const char *expected_dir, char *out, size_t size) {
 	return 1;
 }
 
-static int default_provider_available(void) {
-	return OSSL_PROVIDER_available(NULL, "default");
+static int default_provider_available(validated_config *config) {
+	return OSSL_PROVIDER_available(config->libctx, "default");
 }
 
 static int legacy_provider_loadable(char *error, size_t size) {
 	ERR_clear_error();
-	OSSL_PROVIDER *provider = OSSL_PROVIDER_load(NULL, "legacy");
+	OSSL_LIB_CTX *ctx = OSSL_LIB_CTX_new();
+	if (!ctx) {
+		snprintf(error, size, "cannot create provider inspection context");
+		return 0;
+	}
+	OSSL_PROVIDER *provider = OSSL_PROVIDER_load(ctx, "legacy");
 	if (!provider) {
 		ssl_error(error, size, "cannot load OpenSSL legacy provider");
+		OPENSSL_thread_stop_ex(ctx);
+		OSSL_LIB_CTX_free(ctx);
 		return 0;
 	}
 	if (!OSSL_PROVIDER_unload(provider)) {
 		ssl_error(error, size, "cannot release OpenSSL legacy provider");
+		OPENSSL_thread_stop_ex(ctx);
+		OSSL_LIB_CTX_free(ctx);
 		return 0;
 	}
+	OPENSSL_thread_stop_ex(ctx);
+	OSSL_LIB_CTX_free(ctx);
 	return 1;
 }
 
@@ -186,15 +387,15 @@ static int store_certificate_count(X509_STORE *store) {
 	return count;
 }
 
-static int configured_tls_bounds(int *minimum, int *maximum, char *error, size_t size) {
+static int configured_tls_bounds(validated_config *config, int *minimum, int *maximum, char *error, size_t size) {
 	ERR_clear_error();
-	if (!OPENSSL_init_ssl(OPENSSL_INIT_LOAD_CONFIG, NULL)) {
-		ssl_error(error, size, "cannot load OpenSSL configuration");
-		return 0;
-	}
-	SSL_CTX *ctx = SSL_CTX_new(TLS_client_method());
+	SSL_CTX *ctx = SSL_CTX_new_ex(config->libctx, NULL, TLS_client_method());
 	if (!ctx) {
 		ssl_error(error, size, "cannot inspect OpenSSL TLS policy");
+		return 0;
+	}
+	if (!reject_preexisting_policy(ctx, error, size) || !apply_policy(ctx, config, error, size)) {
+		SSL_CTX_free(ctx);
 		return 0;
 	}
 	*minimum = SSL_CTX_get_min_proto_version(ctx);
@@ -203,15 +404,15 @@ static int configured_tls_bounds(int *minimum, int *maximum, char *error, size_t
 	return 1;
 }
 
-static int configured_trust_count(int *count, char *error, size_t size) {
+static int configured_trust_count(validated_config *config, int *count, char *error, size_t size) {
 	ERR_clear_error();
-	if (!OPENSSL_init_ssl(OPENSSL_INIT_LOAD_CONFIG, NULL)) {
-		ssl_error(error, size, "cannot load OpenSSL configuration");
-		return 0;
-	}
-	SSL_CTX *ctx = SSL_CTX_new(TLS_client_method());
+	SSL_CTX *ctx = SSL_CTX_new_ex(config->libctx, NULL, TLS_client_method());
 	if (!ctx) {
 		ssl_error(error, size, "cannot inspect OpenSSL trust configuration");
+		return 0;
+	}
+	if (!reject_preexisting_policy(ctx, error, size) || !apply_policy(ctx, config, error, size)) {
+		SSL_CTX_free(ctx);
 		return 0;
 	}
 	if (!SSL_CTX_set_default_verify_paths(ctx)) {
@@ -224,7 +425,7 @@ static int configured_trust_count(int *count, char *error, size_t size) {
 	return 1;
 }
 
-static test_ssl *new_test_ssl(const char *hostname, int is_ip, const unsigned char *root_der,
+static test_ssl *new_test_ssl(validated_config *config, const char *hostname, int is_ip, const unsigned char *root_der,
 	int root_len, char *error, size_t size) {
 	test_ssl *s = calloc(1, sizeof(*s));
 	if (!s) {
@@ -232,15 +433,14 @@ static test_ssl *new_test_ssl(const char *hostname, int is_ip, const unsigned ch
 		return NULL;
 	}
 	ERR_clear_error();
-	if (!OPENSSL_init_ssl(OPENSSL_INIT_LOAD_CONFIG, NULL)) {
-		ssl_error(error, size, "cannot load OpenSSL configuration");
-		goto fail;
-	}
-	s->ctx = SSL_CTX_new(TLS_client_method());
+	s->ctx = SSL_CTX_new_ex(config->libctx, NULL, TLS_client_method());
 	if (!s->ctx) {
 		ssl_error(error, size, "cannot create OpenSSL TLS context");
 		goto fail;
 	}
+	if (!reject_preexisting_policy(s->ctx, error, size) ||
+	    !apply_policy(s->ctx, config, error, size))
+		goto fail;
 	int minimum = SSL_CTX_get_min_proto_version(s->ctx);
 	int maximum = SSL_CTX_get_max_proto_version(s->ctx);
 	if ((minimum && minimum > TLS1_3_VERSION) || (maximum && maximum < TLS1_2_VERSION) ||
@@ -392,6 +592,7 @@ import "C"
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -407,8 +608,11 @@ import (
 	"net/http"
 	"os"
 	"strings"
+	"sync"
 	"time"
 	"unsafe"
+
+	"golang.org/x/sys/unix"
 )
 
 func openSSLIdentity() (string, error) {
@@ -421,12 +625,24 @@ func openSSLIdentity() (string, error) {
 	return C.GoString(&buf[0]), nil
 }
 
+// The validated context stays alive for the process because cgo calls may run
+// on different OS threads with OpenSSL thread-local state.
+var openSSLConfigState struct {
+	sync.Mutex
+	path       string
+	data       []byte
+	modules    string
+	modulesSet bool
+	config     *C.validated_config
+}
+
 // OpenSSLRuntimeDiagnostics verifies the loaded OpenSSL pair, provider
 // configuration and the 3.5 peer-signature-name API without contacting a
 // network endpoint.
 func OpenSSLRuntimeDiagnostics() (string, error) {
-	if fips140.Enabled() {
-		return "", fmt.Errorf("OpenSSL backend cannot honor Go FIPS-only policy; no fallback to Go")
+	config, err := validatedOpenSSLConfig()
+	if err != nil {
+		return "", err
 	}
 	identity, err := openSSLIdentity()
 	if err != nil {
@@ -437,7 +653,7 @@ func OpenSSLRuntimeDiagnostics() (string, error) {
 	if err := openSSLSignatureSelfTest(ctx); err != nil {
 		return "", fmt.Errorf("OpenSSL 3.5 peer-signature-name self-test failed: %w; no fallback to Go", err)
 	}
-	if C.default_provider_available() != 1 {
+	if C.default_provider_available(config) != 1 {
 		return "", fmt.Errorf("OpenSSL default provider is unavailable; no fallback to Go")
 	}
 	var minimum, maximum C.int
@@ -445,15 +661,18 @@ func OpenSSLRuntimeDiagnostics() (string, error) {
 	if C.legacy_provider_loadable(&errorBuffer[0], C.size_t(len(errorBuffer))) != 1 {
 		return "", fmt.Errorf("OpenSSL legacy provider unavailable: %s; no fallback to Go", C.GoString(&errorBuffer[0]))
 	}
-	if C.configured_tls_bounds(&minimum, &maximum, &errorBuffer[0], C.size_t(len(errorBuffer))) != 1 {
+	if C.configured_tls_bounds(config, &minimum, &maximum, &errorBuffer[0], C.size_t(len(errorBuffer))) != 1 {
 		return "", fmt.Errorf("OpenSSL TLS policy unavailable: %s; no fallback to Go", C.GoString(&errorBuffer[0]))
 	}
 	var trustCount C.int
-	if C.configured_trust_count(&trustCount, &errorBuffer[0], C.size_t(len(errorBuffer))) != 1 {
+	if C.configured_trust_count(config, &trustCount, &errorBuffer[0], C.size_t(len(errorBuffer))) != 1 {
 		return "", fmt.Errorf("OpenSSL trust configuration unavailable: %s; no fallback to Go", C.GoString(&errorBuffer[0]))
 	}
 	if trustCount == 0 {
 		return "", fmt.Errorf("OpenSSL trust configuration contains no certificates; no fallback to Go")
+	}
+	if _, err := validatedOpenSSLConfig(); err != nil {
+		return "", err
 	}
 	return fmt.Sprintf("%s; default provider available; legacy provider load self-test passed; configured TLS bounds: min=%s max=%s; trusted certificates loaded: %d; OpenSSL 3.5 peer-signature-name self-test passed",
 		identity, openSSLVersionName(int(minimum)), openSSLVersionName(int(maximum)), int(trustCount)), nil
@@ -473,11 +692,111 @@ func openSSLVersionName(version int) string {
 }
 
 func validateOpenSSLBackend() error {
-	if fips140.Enabled() {
-		return fmt.Errorf("OpenSSL backend cannot honor Go FIPS-only policy; no fallback to Go")
-	}
-	_, err := openSSLIdentity()
+	_, err := validatedOpenSSLConfig()
 	return err
+}
+
+func validatedOpenSSLConfig() (*C.validated_config, error) {
+	if fips140.Enabled() {
+		return nil, fmt.Errorf("OpenSSL backend cannot honor Go FIPS-only policy; no fallback to Go")
+	}
+	openSSLConfigState.Lock()
+	defer openSSLConfigState.Unlock()
+	if C.OPENSSL_init_crypto(C.OPENSSL_INIT_NO_LOAD_CONFIG, nil) != 1 {
+		return nil, fmt.Errorf("cannot control OpenSSL configuration initialization; no fallback to Go")
+	}
+	path, data, err := readOpenSSLConfig()
+	if err != nil {
+		return nil, err
+	}
+	if _, err := openSSLIdentity(); err != nil {
+		return nil, err
+	}
+	modules, modulesSet := os.LookupEnv("OPENSSL_MODULES")
+	if openSSLConfigState.config != nil {
+		if path != openSSLConfigState.path || !bytes.Equal(data, openSSLConfigState.data) ||
+			modules != openSSLConfigState.modules || modulesSet != openSSLConfigState.modulesSet {
+			return nil, fmt.Errorf("OpenSSL configuration changed; restart to revalidate it; no fallback to Go")
+		}
+		return openSSLConfigState.config, nil
+	}
+	ptr := C.CBytes(data)
+	defer C.free(ptr)
+	var errorText [512]C.char
+	config := C.load_policy(ptr, C.int(len(data)), &errorText[0], C.size_t(len(errorText)))
+	if config == nil {
+		return nil, fmt.Errorf("OpenSSL configuration refused: %s; no fallback to Go", C.GoString(&errorText[0]))
+	}
+	openSSLConfigState.path = path
+	openSSLConfigState.data = data
+	openSSLConfigState.modules = modules
+	openSSLConfigState.modulesSet = modulesSet
+	openSSLConfigState.config = config
+	currentPath, currentData, err := readOpenSSLConfig()
+	if err != nil {
+		return nil, err
+	}
+	if currentPath != path || !bytes.Equal(currentData, data) {
+		return nil, fmt.Errorf("OpenSSL configuration changed during initialization; restart to revalidate it; no fallback to Go")
+	}
+	if current, set := os.LookupEnv("OPENSSL_MODULES"); current != modules || set != modulesSet {
+		return nil, fmt.Errorf("OpenSSL provider path changed during initialization; restart to revalidate it; no fallback to Go")
+	}
+	return config, nil
+}
+
+func readOpenSSLConfig() (string, []byte, error) {
+	pathPtr := C.CONF_get1_default_config_file()
+	if pathPtr == nil {
+		return "", nil, fmt.Errorf("cannot identify OpenSSL configuration; no fallback to Go")
+	}
+	path := C.GoString(pathPtr)
+	C.free_der(unsafe.Pointer(pathPtr))
+	if path == "" {
+		return "", nil, fmt.Errorf("OpenSSL configuration path is empty; no fallback to Go")
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		return "", nil, fmt.Errorf("cannot read OpenSSL configuration: %w; no fallback to Go", err)
+	}
+	if !info.Mode().IsRegular() {
+		return "", nil, fmt.Errorf("cannot verify OpenSSL configuration %q; no fallback to Go", path)
+	}
+	fd, err := unix.Open(path, unix.O_RDONLY|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return "", nil, fmt.Errorf("cannot read OpenSSL configuration: %w; no fallback to Go", err)
+	}
+	f := os.NewFile(uintptr(fd), path)
+	defer f.Close()
+	start, err := f.Stat()
+	if err != nil || !start.Mode().IsRegular() || !os.SameFile(info, start) {
+		return "", nil, fmt.Errorf("cannot verify OpenSSL configuration %q; no fallback to Go", path)
+	}
+	const maxConfigSize = 1 << 20
+	data, err := io.ReadAll(io.LimitReader(f, maxConfigSize+1))
+	if err != nil || len(data) > maxConfigSize || int64(len(data)) != start.Size() || bytes.IndexByte(data, 0) >= 0 {
+		return "", nil, fmt.Errorf("cannot read bounded OpenSSL configuration %q; no fallback to Go", path)
+	}
+	end, err := f.Stat()
+	if err != nil || !os.SameFile(start, end) || start.Size() != end.Size() ||
+		!start.ModTime().Equal(end.ModTime()) {
+		return "", nil, fmt.Errorf("OpenSSL configuration changed while reading; no fallback to Go")
+	}
+	current, err := os.Stat(path)
+	if err != nil || !os.SameFile(end, current) || end.Size() != current.Size() ||
+		!end.ModTime().Equal(current.ModTime()) {
+		return "", nil, fmt.Errorf("OpenSSL configuration changed while reading; no fallback to Go")
+	}
+	for _, line := range bytes.Split(data, []byte{'\n'}) {
+		line = bytes.TrimSpace(line)
+		if len(line) == 0 || line[0] == '#' {
+			continue
+		}
+		if line[0] == '.' || bytes.ContainsRune(line, '\\') || bytes.Contains(line, []byte("ENV::")) {
+			return "", nil, fmt.Errorf("OpenSSL configuration directives, escapes or environment expansions are unverifiable; no fallback to Go")
+		}
+	}
+	return path, data, nil
 }
 
 func (s *Service) runOpenSSL(ctx context.Context, config Config, result Result) Result {
@@ -743,6 +1062,8 @@ func (s *Service) discoverOpenSSL(ctx context.Context, config DiscoveryConfig) (
 	}
 	if err := openSSLContextError(ctx); err != nil {
 		result.Stopped = err.Error()
+	} else if deadline, ok := ctx.Deadline(); ok && !time.Now().Before(deadline) {
+		result.Stopped = context.DeadlineExceeded.Error()
 	}
 	return result
 }
@@ -768,6 +1089,10 @@ func openSSLHandshake(ctx context.Context, address, host string) (DiscoveryObser
 }
 
 func newOpenSSLSession(host string, root []byte) (*C.test_ssl, error) {
+	config, err := validatedOpenSSLConfig()
+	if err != nil {
+		return nil, err
+	}
 	hostname := C.CString(host)
 	defer C.free(unsafe.Pointer(hostname))
 	var errorText [512]C.char
@@ -779,7 +1104,7 @@ func newOpenSSLSession(host string, root []byte) (*C.test_ssl, error) {
 	if len(root) > 0 {
 		rootPtr = (*C.uchar)(unsafe.Pointer(&root[0]))
 	}
-	session := C.new_test_ssl(hostname, C.int(isIP), rootPtr, C.int(len(root)), &errorText[0], C.size_t(len(errorText)))
+	session := C.new_test_ssl(config, hostname, C.int(isIP), rootPtr, C.int(len(root)), &errorText[0], C.size_t(len(errorText)))
 	if session == nil {
 		return nil, fmt.Errorf("%s", C.GoString(&errorText[0]))
 	}
