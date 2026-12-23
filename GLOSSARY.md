@@ -21,3 +21,12 @@ A reusable set of inputs for an HTTPS test or server capability discovery.
 
 **Test report**:
 A record of the outcome of an HTTPS test or server capability discovery, including unsuccessful or incomplete outcomes.
+
+**Explicit offer**:
+The exact set of TLS parameters a test is allowed to offer, rather than a preference ordering or a backend-selected default.
+
+**Default offer**:
+The TLS parameters selected by a backend when the test does not specify an explicit offer; it does not by itself establish exhaustive server capability.
+
+**Capability matrix**:
+A description of which TLS offer categories each backend can execute for each test type, including local limitations and required policy conditions.
