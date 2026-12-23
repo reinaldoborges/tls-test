@@ -81,6 +81,9 @@ func TestBackendIdentifiedInReports(t *testing.T) {
 func TestSelectedOpenSSLIsRejectedAtBothStarts(t *testing.T) {
 	for _, operation := range []testconfig.Operation{testconfig.HTTPSOperation, testconfig.DiscoveryOperation} {
 		t.Run(string(operation), func(t *testing.T) {
+			if operation == testconfig.DiscoveryOperation && httpscheck.ValidateBackend(httpscheck.BackendOpenSSL) == nil {
+				t.Skip("native OpenSSL default discovery is available")
+			}
 			m := NewControlPaneModel(httpscheck.NewService())
 			m.input.SetValue("https://127.0.0.1:1/")
 			m.backend = httpscheck.BackendOpenSSL
@@ -88,7 +91,7 @@ func TestSelectedOpenSSLIsRejectedAtBothStarts(t *testing.T) {
 			m.tlsInputs[7].SetValue("1.2")
 			m = focusControlPaneStart(t, m)
 			m, command := pressControlPaneKey(t, m, tea.KeyEnter)
-			if command != nil || !strings.Contains(m.validation, "OpenSSL backend is not implemented") {
+			if command != nil || !strings.Contains(m.validation, "OpenSSL") {
 				t.Fatalf("backend failure not reported before Start: %s", m.validation)
 			}
 		})

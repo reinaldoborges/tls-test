@@ -187,6 +187,12 @@ func (s *Service) Run(ctx context.Context, config Config) Result {
 		result.Failure = &Failure{Stage: StageInput, Message: err.Error()}
 		return result
 	}
+	if result.Backend == BackendOpenSSL {
+		err := "OpenSSL HTTPS tests are not implemented; no fallback to Go"
+		markTLSBackendUnavailable(&result.TLS, err)
+		result.Failure = &Failure{Stage: StageInput, Message: err}
+		return result
+	}
 	target, err := validateURL(config.URL)
 	if err != nil {
 		result.Failure = &Failure{Stage: StageInput, Message: err.Error()}
@@ -487,11 +493,8 @@ func initialTLSResult(backend Backend) TLSResult {
 		State:  ObservationUnavailable,
 		Reason: "Go crypto/tls does not expose the peer handshake signature scheme",
 	}
-	if SelectedBackend(backend) != BackendGo {
-		result.HandshakeSignature = ObservedValue{
-			State:  ObservationUnavailable,
-			Reason: "selected TLS backend is unavailable; no handshake was attempted",
-		}
+	if SelectedBackend(backend) == BackendOpenSSL {
+		result.HandshakeSignature = unobservedValue("peer handshake signature has not yet been observed")
 	}
 	return result
 }

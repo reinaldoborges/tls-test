@@ -1,3 +1,5 @@
+//go:build !linux || !cgo || !openssl
+
 package httpscheck_test
 
 import (

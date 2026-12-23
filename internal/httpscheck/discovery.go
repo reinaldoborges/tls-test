@@ -111,6 +111,9 @@ func (s *Service) Discover(ctx context.Context, config DiscoveryConfig) (result 
 		result.Stopped = err.Error()
 		return result
 	}
+	if result.Backend == BackendOpenSSL {
+		return s.discoverOpenSSL(ctx, config)
+	}
 	if result.MaxAttempts == 0 {
 		result.MaxAttempts = DiscoveryMaxAttempts
 	}

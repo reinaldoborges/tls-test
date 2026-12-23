@@ -255,7 +255,11 @@ func (m Model) content() string {
 	fmt.Fprintf(&content, "\nTrust: %s (Ctrl+T to change)\n", m.trust)
 	fmt.Fprintf(&content, "Backend: %s (Ctrl+B to change)\n", httpscheck.SelectedBackend(m.backend))
 	if m.backend == httpscheck.BackendOpenSSL {
-		content.WriteString("OpenSSL is unavailable; select Go to run a test.\n")
+		if httpscheck.ValidateBackend(m.backend) != nil {
+			content.WriteString("OpenSSL is unavailable; select Go to run a test.\n")
+		} else {
+			content.WriteString("OpenSSL supports default discovery with system trust only; HTTPS is unavailable.\n")
+		}
 	}
 	fmt.Fprintf(&content, "Saved configuration operation: %s (Ctrl+P to switch)\n", m.configOperation)
 	if m.trust.usesCA() {
