@@ -155,6 +155,26 @@ func (m *model) size() (int, int) {
 	return max(1, w), max(1, h)
 }
 
+func (m *model) bodyHeight() int {
+	_, h := m.size()
+	return max(1, h-11)
+}
+
+func (m *model) boxStyle(focused bool) lipgloss.Style {
+	style := lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).Padding(0, 1)
+	if !m.noColor {
+		style = style.BorderForeground(lipgloss.Color("8"))
+	}
+	if focused {
+		style = style.Bold(true)
+		if !m.noColor {
+			style = style.BorderForeground(lipgloss.Color("6")).
+				Background(lipgloss.Color("6")).Foreground(lipgloss.Color("0"))
+		}
+	}
+	return style
+}
+
 func (m *model) style(s string, kind string) string {
 	st := lipgloss.NewStyle()
 	if !m.noColor {
@@ -169,9 +189,20 @@ func (m *model) style(s string, kind string) string {
 	return st.Render(s)
 }
 
-func info(text string) row       { return row{text: text} }
-func action(id, text string) row { return row{id: id, text: text} }
-func heading(text string) row    { return row{text: "\n" + text, kind: "accent"} }
+func info(text string) row { return row{text: text} }
+func action(id, text string) row {
+	kind := ""
+	switch id {
+	case "ca", "save", "load", "start", "cancel", "complete", "follow",
+		"search", "next", "previous", "clear", "export", "apply", "cancelDialog":
+		kind = "button"
+	}
+	if strings.HasPrefix(id, "edit:") {
+		kind = "button"
+	}
+	return row{id: id, text: text, kind: kind}
+}
+func heading(text string) row { return row{text: "\n" + text, kind: "accent"} }
 func mark(b bool) string {
 	if b {
 		return "[x]"
@@ -397,21 +428,87 @@ func (m *model) rows() []row {
 		return m.executionRows()
 	default:
 		w, _ := m.size()
-		return m.reportRows(max(10, w-5))
+		return m.reportRows(max(10, w-6))
 	}
 }
 
-type line struct{ text, id string }
+type hit struct {
+	start, end int
+	id         string
+}
+
+type line struct {
+	text, id string
+	hits     []hit
+}
+
+func (l line) hasID(id string) bool {
+	if l.id == id {
+		return true
+	}
+	for _, h := range l.hits {
+		if h.id == id {
+			return true
+		}
+	}
+	return false
+}
+
+func (l line) idAt(x int) string {
+	for _, h := range l.hits {
+		if x >= h.start && x < h.end {
+			return h.id
+		}
+	}
+	return l.id
+}
 
 func (m *model) layout(rows []row) []line {
 	w, _ := m.size()
+	w -= 4
 	var lines []line
-	for _, r := range rows {
+	for at := 0; at < len(rows); at++ {
+		r := rows[at]
+		focused := r.id != "" && r.id == m.panels[m.tab].focus && m.dialog == nil
+		if r.kind == "button" {
+			var boxes []string
+			var hits []hit
+			x := 2
+			for next := at; next < len(rows) && rows[next].kind == "button"; next++ {
+				button := rows[next]
+				width := min(w-2, max(14, ansi.StringWidth(button.text)+6))
+				if len(boxes) > 0 && x+width > w {
+					break
+				}
+				active := button.id == m.panels[m.tab].focus && m.dialog == nil
+				if m.dialog != nil {
+					active = button.id == fmt.Sprintf("dialog:%d", m.dialog.index)
+				}
+				label := "  " + button.text
+				if active {
+					label = "> " + button.text
+				}
+				boxes = append(boxes, m.boxStyle(active).Width(width).Render(label))
+				hits = append(hits, hit{x, x + width, button.id})
+				x += width + 1
+				at = next
+			}
+			var joined []string
+			for i, box := range boxes {
+				if i > 0 {
+					joined = append(joined, " ")
+				}
+				joined = append(joined, box)
+			}
+			for _, part := range strings.Split(lipgloss.JoinHorizontal(lipgloss.Top, joined...), "\n") {
+				lines = append(lines, line{text: "  " + part, hits: hits})
+			}
+			continue
+		}
 		prefix := "  "
 		if r.id != "" {
-			prefix = "  [ ] "
-			if r.id == m.panels[m.tab].focus {
-				prefix = "> [*] "
+			if focused {
+				prefix = "> "
 			}
 		}
 		text := r.text
@@ -424,25 +521,28 @@ func (m *model) layout(rows []row) []line {
 			if i == 0 {
 				p = prefix
 			}
-			if r.id == m.panels[m.tab].focus && r.id != "" {
+			if focused {
 				part = m.style(part, "accent")
 			}
-			lines = append(lines, line{p + part, r.id})
+			lines = append(lines, line{text: p + part, id: r.id})
 		}
 	}
 	return lines
 }
 
 func (m *model) focusVisible() {
-	_, h := m.size()
 	lines := m.layout(m.rows())
 	p := &m.panels[m.tab]
 	for i, line := range lines {
-		if line.id != "" && line.id == p.focus {
+		if p.focus != "" && line.hasID(p.focus) {
+			end := i
+			for end+1 < len(lines) && lines[end+1].hasID(p.focus) {
+				end++
+			}
 			if i < p.offset {
 				p.offset = i
-			} else if i >= p.offset+max(1, h-7) {
-				p.offset = i - max(1, h-7) + 1
+			} else if end >= p.offset+m.bodyHeight() {
+				p.offset = end - m.bodyHeight() + 1
 			}
 			break
 		}
@@ -942,8 +1042,7 @@ func (m *model) dialogKey(key string, msg tea.KeyPressMsg) tea.Cmd {
 			delta = -1
 		}
 		if key == "pgup" || key == "pgdown" {
-			_, h := m.size()
-			delta *= h - 8
+			delta *= m.bodyHeight() - 1
 		}
 		d.scroll = max(0, d.scroll+delta)
 		return nil
@@ -1076,12 +1175,11 @@ func (m *model) dialogKey(key string, msg tea.KeyPressMsg) tea.Cmd {
 }
 
 func (m *model) scroll(delta int) {
-	_, h := m.size()
 	p := &m.panels[m.tab]
 	count := len(m.layout(m.rows()))
-	p.offset = max(0, min(p.offset+delta, max(0, count-(h-7))))
+	p.offset = max(0, min(p.offset+delta, max(0, count-m.bodyHeight())))
 	if m.tab == 1 {
-		m.follow = p.offset >= max(0, count-(h-7))
+		m.follow = p.offset >= max(0, count-m.bodyHeight())
 		if m.follow {
 			m.unread = 0
 		}
@@ -1218,11 +1316,9 @@ func (m *model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 		case "down":
 			m.scroll(1)
 		case "pgup":
-			_, h := m.size()
-			m.scroll(-(h - 8))
+			m.scroll(-(m.bodyHeight() - 1))
 		case "pgdown":
-			_, h := m.size()
-			m.scroll(h - 8)
+			m.scroll(m.bodyHeight() - 1)
 		case "/", "n", "N":
 			if m.tab == 2 {
 				if key == "/" {
@@ -1247,16 +1343,17 @@ func (m *model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 		if msg.X >= w || msg.Y >= h {
 			break
 		}
-		if msg.Y == 1 {
-			tab := min(2, msg.X/23)
+		if msg.Y >= 1 && msg.Y <= 3 && msg.X < 72 {
+			tab := min(2, msg.X/24)
 			m.switchTab(tab)
-		} else if msg.Y >= 3 && msg.Y < h-4 {
+		} else if msg.X >= 2 && msg.X < w-2 && msg.Y >= 6 && msg.Y < h-5 {
 			lines := m.layout(m.rows())
-			at := msg.Y - 3 + m.panels[m.tab].offset
-			if at < len(lines) && lines[at].id != "" {
-				m.panels[m.tab].focus = lines[at].id
+			at := msg.Y - 6 + m.panels[m.tab].offset
+			if at < len(lines) && lines[at].idAt(msg.X-2) != "" {
+				id := lines[at].idAt(msg.X - 2)
+				m.panels[m.tab].focus = id
 				m.focusInputs()
-				return m, m.activate(lines[at].id)
+				return m, m.activate(id)
 			}
 		}
 	case tea.MouseWheelMsg:
@@ -1273,7 +1370,8 @@ func (m *model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 			}
 		} else {
 			_, h := m.size()
-			if msg.Y >= 3 && msg.Y < h-4 {
+			w, _ := m.size()
+			if msg.X >= 2 && msg.X < w-2 && msg.Y >= 6 && msg.Y < h-5 {
 				if msg.Button == tea.MouseWheelUp {
 					m.scroll(-3)
 				} else {
@@ -1287,7 +1385,7 @@ func (m *model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 
 func (m *model) dialogLines() []line {
 	d := m.dialog
-	w, h := m.size()
+	w, _ := m.size()
 	r := []row{heading(d.title), info("SIMULATION ONLY - no network or disk writes")}
 	switch d.kind {
 	case "input":
@@ -1312,11 +1410,7 @@ func (m *model) dialogLines() []line {
 		if d.kind == "overwrite" {
 			r = append(r, info("Existing simulated report file. Overwrite?"))
 			for i, label := range []string{"Cancel - keep existing file", "Confirm overwrite"} {
-				prefix := "  "
-				if d.index == i {
-					prefix = "> "
-				}
-				r = append(r, row{id: fmt.Sprintf("dialog:%d", i), text: prefix + label})
+				r = append(r, row{id: fmt.Sprintf("dialog:%d", i), text: label, kind: "button"})
 			}
 		} else {
 			d.input.SetWidth(max(10, w-12))
@@ -1329,7 +1423,11 @@ func (m *model) dialogLines() []line {
 				if d.index == i {
 					prefix = "> "
 				}
-				r = append(r, row{id: fmt.Sprintf("dialog:%d", i), text: prefix + label})
+				if i >= 3 {
+					r = append(r, row{id: fmt.Sprintf("dialog:%d", i), text: label, kind: "button"})
+				} else {
+					r = append(r, row{id: fmt.Sprintf("dialog:%d", i), text: prefix + label})
+				}
 			}
 			r = append(r, info("Tab/Up/Down: options | Enter/Space: activate | /: edit destination"),
 				info("New export defaults are private. HTTP bodies are always omitted."))
@@ -1361,7 +1459,11 @@ func (m *model) dialogLines() []line {
 			if d.kind == "multi" {
 				prefix += mark(slices.Contains(d.chosen, o.name)) + " "
 			}
-			r = append(r, row{id: fmt.Sprintf("dialog:%d", i), text: prefix + o.name})
+			if d.kind == "confirm" {
+				r = append(r, row{id: fmt.Sprintf("dialog:%d", i), text: o.name, kind: "button"})
+			} else {
+				r = append(r, row{id: fmt.Sprintf("dialog:%d", i), text: prefix + o.name})
+			}
 			if o.description != "" {
 				r = append(r, info("    "+o.description))
 			}
@@ -1373,7 +1475,7 @@ func (m *model) dialogLines() []line {
 	lines := m.layout(r)
 	for i, l := range lines {
 		if l.id == fmt.Sprintf("dialog:%d", d.index) {
-			d.scroll = max(min(d.scroll, i), i-max(1, h-8)+1)
+			d.scroll = max(min(d.scroll, i), i-m.bodyHeight()+1)
 			break
 		}
 	}
@@ -1382,15 +1484,16 @@ func (m *model) dialogLines() []line {
 
 func (m *model) dialogClick(x, y int) tea.Cmd {
 	_, h := m.size()
-	if y < 3 || y >= h-4 {
+	w, _ := m.size()
+	if x < 2 || x >= w-2 || y < 6 || y >= h-5 {
 		return nil
 	}
 	lines := m.dialogLines()
-	at := y - 3 + m.dialog.scroll
+	at := y - 6 + m.dialog.scroll
 	if at >= len(lines) {
 		return nil
 	}
-	id := lines[at].id
+	id := lines[at].idAt(x - 2)
 	if id == "filter" {
 		m.dialog.editing = true
 		return m.dialog.input.Focus()
@@ -1422,8 +1525,8 @@ func (m *model) View() tea.View {
 		v.AltScreen, v.MouseMode = true, tea.MouseModeCellMotion
 		return v
 	}
-	title := " TLS TEST / THROWAWAY PROTOTYPE - ALL RUNS AND FILES SIMULATED"
-	tabs := ""
+	title := " TLS TEST  /  INTERACTION PROTOTYPE  /  SIMULATED"
+	var tabs []string
 	for i, name := range []string{"F2 Config", "F3 Execution", "F4 Report"} {
 		label := "  " + name
 		if i == m.tab {
@@ -1435,11 +1538,8 @@ func (m *model) View() tea.View {
 		if i == 2 && m.result != nil {
 			label += " [ready]"
 		}
-		label = fmt.Sprintf("%-23s", label)
-		if i == m.tab {
-			label = m.style(label, "accent")
-		}
-		tabs += label
+		tabStyle := m.boxStyle(i == m.tab).Width(23)
+		tabs = append(tabs, tabStyle.Render(label))
 	}
 	status := fmt.Sprintf(" %s | Draft changed: %v | ", m.state, m.dirty)
 	if m.running() {
@@ -1453,19 +1553,21 @@ func (m *model) View() tea.View {
 		lines = m.dialogLines()
 		offset = &m.dialog.scroll
 	}
-	bodyHeight := h - 7
+	bodyHeight := m.bodyHeight()
 	*offset = max(0, min(*offset, max(0, len(lines)-bodyHeight)))
 	var content strings.Builder
-	for _, s := range []string{m.style(title, "accent"), tabs, status} {
-		content.WriteString(ansi.Truncate(s, w, ""))
-		content.WriteByte('\n')
-	}
+	content.WriteString(ansi.Truncate(m.style(title, "accent"), w, "") + "\n")
+	content.WriteString(lipgloss.JoinHorizontal(lipgloss.Top, tabs[0], " ", tabs[1], " ", tabs[2]) + "\n")
+	content.WriteString(ansi.Truncate(status, w, "") + "\n")
+	var body []string
 	for i := 0; i < bodyHeight; i++ {
 		if at := i + *offset; at < len(lines) {
-			content.WriteString(ansi.Truncate(lines[at].text, w, ""))
+			body = append(body, ansi.Truncate(lines[at].text, w-4, ""))
+		} else {
+			body = append(body, "")
 		}
-		content.WriteByte('\n')
 	}
+	content.WriteString(m.boxStyle(false).Width(w).Render(strings.Join(body, "\n")) + "\n")
 	footer := []string{
 		fmt.Sprintf(" Lines %d-%d/%d | F1 Help | F5 Scenarios | F9 State | key: %s", *offset+1, min(*offset+bodyHeight, len(lines)), len(lines), m.lastKey),
 		" Tab focus | Enter/Space action | PgUp/Dn scroll | ^X cancel | ^C quit",
