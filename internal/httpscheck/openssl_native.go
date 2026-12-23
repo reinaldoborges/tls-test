@@ -27,6 +27,7 @@ typedef struct {
 	SSL *ssl;
 	X509 *leaf;
 	int local_error;
+	int unverified;
 } test_ssl;
 
 typedef struct {
@@ -425,8 +426,8 @@ static int configured_trust_count(validated_config *config, int *count, char *er
 	return 1;
 }
 
-static test_ssl *new_test_ssl(validated_config *config, const char *hostname, int is_ip, const unsigned char *root_der,
-	int root_len, char *error, size_t size) {
+static test_ssl *new_test_ssl(validated_config *config, const char *hostname, int is_ip, const unsigned char *roots,
+	int roots_len, int expected_roots, int custom_only, int unverified, char *error, size_t size) {
 	test_ssl *s = calloc(1, sizeof(*s));
 	if (!s) {
 		snprintf(error, size, "out of memory");
@@ -456,39 +457,61 @@ static test_ssl *new_test_ssl(validated_config *config, const char *hostname, in
 		ssl_error(error, size, "cannot constrain OpenSSL maximum TLS version");
 		goto fail;
 	}
-	if (!SSL_CTX_set_default_verify_paths(s->ctx)) {
-		ssl_error(error, size, "cannot configure OpenSSL TLS policy or system trust");
-		goto fail;
-	}
-	if (!root_der && store_certificate_count(SSL_CTX_get_cert_store(s->ctx)) == 0) {
-		snprintf(error, size, "OpenSSL system trust contains no eagerly loaded certificates");
-		goto fail;
-	}
-	if (root_der) {
-		const unsigned char *p = root_der;
-		X509 *root = d2i_X509(NULL, &p, root_len);
-		int added = root && X509_STORE_add_cert(SSL_CTX_get_cert_store(s->ctx), root);
-		X509_free(root);
-		if (!added) {
-			ssl_error(error, size, "cannot configure OpenSSL self-test root");
+	if (!unverified && !custom_only) {
+		if (!SSL_CTX_set_default_verify_paths(s->ctx)) {
+			ssl_error(error, size, "cannot configure OpenSSL system trust");
+			goto fail;
+		}
+		if (store_certificate_count(SSL_CTX_get_cert_store(s->ctx)) == 0) {
+			snprintf(error, size, "OpenSSL system trust contains no eagerly loaded certificates");
 			goto fail;
 		}
 	}
-	SSL_CTX_set_verify(s->ctx, SSL_VERIFY_PEER, remember_leaf);
+	if (roots_len) {
+		BIO *bio = BIO_new_mem_buf(roots, roots_len);
+		if (!bio) {
+			ssl_error(error, size, "cannot read OpenSSL custom roots");
+			goto fail;
+		}
+		int count = 0;
+		X509 *root;
+		while ((root = PEM_read_bio_X509(bio, NULL, NULL, NULL)) != NULL) {
+			int added = X509_STORE_add_cert(SSL_CTX_get_cert_store(s->ctx), root);
+			X509_free(root);
+			if (!added) {
+				BIO_free(bio);
+				ssl_error(error, size, "cannot configure OpenSSL custom roots");
+				goto fail;
+			}
+			count++;
+		}
+		BIO_free(bio);
+		ERR_clear_error();
+		if (count != expected_roots) {
+			snprintf(error, size, "OpenSSL could not read every custom root");
+			goto fail;
+		}
+	}
+	s->unverified = unverified;
+	SSL_CTX_set_verify(s->ctx, unverified ? SSL_VERIFY_NONE : SSL_VERIFY_PEER, remember_leaf);
 	s->ssl = SSL_new(s->ctx);
 	if (!s->ssl) {
 		ssl_error(error, size, "cannot create OpenSSL TLS session");
 		goto fail;
 	}
 	SSL_set_app_data(s->ssl, s);
-	if (is_ip) {
+	if (is_ip && !unverified) {
 		if (!X509_VERIFY_PARAM_set1_ip_asc(SSL_get0_param(s->ssl), hostname)) {
 			ssl_error(error, size, "cannot configure IP verification");
 			goto fail;
 		}
-	} else if (!SSL_set_tlsext_host_name(s->ssl, hostname) || !SSL_set1_host(s->ssl, hostname)) {
-		ssl_error(error, size, "cannot configure hostname verification");
-		goto fail;
+	} else if (!is_ip) {
+		SSL_set_hostflags(s->ssl, X509_CHECK_FLAG_NEVER_CHECK_SUBJECT | X509_CHECK_FLAG_NO_PARTIAL_WILDCARDS);
+		if (!SSL_set_tlsext_host_name(s->ssl, hostname) ||
+		    (!unverified && !SSL_set1_host(s->ssl, hostname))) {
+			ssl_error(error, size, "cannot configure hostname verification");
+			goto fail;
+		}
 	}
 	BIO *in = BIO_new(BIO_s_mem()), *out = BIO_new(BIO_s_mem());
 	if (!in || !out) {
@@ -601,6 +624,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/pem"
 	"fmt"
 	"io"
 	"math/big"
@@ -819,7 +843,7 @@ func (s *Service) runOpenSSL(ctx context.Context, config Config, result Result) 
 		result.Failure = &Failure{Stage: StageInput, Message: fmt.Sprintf("response limit must be between 1 and %d bytes", MaxAllowedResponseBytes)}
 		return result
 	}
-	if _, err := makeRootPool(config); err != nil {
+	if err := validateOpenSSLTrust(config); err != nil {
 		result.Verification = VerificationResult{Status: StatusFailed, Reason: err.Error()}
 		result.Failure = &Failure{Stage: StageVerification, Message: err.Error()}
 		return result
@@ -830,6 +854,10 @@ func (s *Service) runOpenSSL(ctx context.Context, config Config, result Result) 
 		return result
 	}
 	result.Warnings = append(result.Warnings, "OpenSSL runtime: "+identity, "OpenSSL HTTPS supports HTTP/1.1 only; HTTP/2 is not supported")
+	if config.SkipVerification {
+		result.Warnings = append(result.Warnings, "WARNING: certificate and hostname verification are disabled; observations are unverified.")
+		result.Verification = VerificationResult{Status: StatusUnverified, Reason: "certificate and hostname verification disabled by configuration; verification was not attempted"}
+	}
 	if err := openSSLSignatureSelfTest(ctx); err != nil {
 		result.Failure = &Failure{Stage: StageInput, Message: "OpenSSL runtime peer-signature-name self-test failed: " + err.Error() + "; no fallback to Go"}
 		return result
@@ -838,7 +866,7 @@ func (s *Service) runOpenSSL(ctx context.Context, config Config, result Result) 
 	if port == "" {
 		port = "443"
 	}
-	session, err := newOpenSSLSession(host, nil)
+	session, err := newOpenSSLSession(host, config)
 	if err != nil {
 		result.Failure = &Failure{Stage: StageInput, Message: err.Error() + "; no fallback to Go"}
 		return result
@@ -1025,8 +1053,8 @@ func (s *Service) discoverOpenSSL(ctx context.Context, config DiscoveryConfig) (
 		result.Stopped = err.Error()
 		return result
 	}
-	if _, err := makeRootPool(config.Config); err != nil {
-		result.Stopped = "local system trust error: " + err.Error()
+	if err := validateOpenSSLTrust(config.Config); err != nil {
+		result.Stopped = "local trust error: " + err.Error()
 		return result
 	}
 	identity, err := openSSLIdentity()
@@ -1035,6 +1063,9 @@ func (s *Service) discoverOpenSSL(ctx context.Context, config DiscoveryConfig) (
 		return result
 	}
 	result.Warnings = append(result.Warnings, "OpenSSL runtime: "+identity)
+	if config.Config.SkipVerification {
+		result.Warnings = append(result.Warnings, "WARNING: certificate and hostname verification are disabled; observations are unverified.")
+	}
 	result.Planned, result.PlannedKnown = 1, true
 	if err := openSSLSignatureSelfTest(ctx); err != nil {
 		result.Stopped = "OpenSSL runtime peer-signature-name self-test failed: " + err.Error() + "; no fallback to Go"
@@ -1052,7 +1083,7 @@ func (s *Service) discoverOpenSSL(ctx context.Context, config DiscoveryConfig) (
 	if port == "" {
 		port = "443"
 	}
-	observation, attempted := openSSLHandshake(ctx, net.JoinHostPort(host, port), host)
+	observation, attempted := openSSLHandshake(ctx, net.JoinHostPort(host, port), host, config.Config)
 	if attempted {
 		result.Attempted = 1
 	}
@@ -1068,11 +1099,11 @@ func (s *Service) discoverOpenSSL(ctx context.Context, config DiscoveryConfig) (
 	return result
 }
 
-func openSSLHandshake(ctx context.Context, address, host string) (DiscoveryObservation, bool) {
+func openSSLHandshake(ctx context.Context, address, host string, config Config) (DiscoveryObservation, bool) {
 	observation := DiscoveryObservation{
 		Actual: initialTLSResult(BackendOpenSSL), Verification: VerificationResult{Status: StatusNotAttempted},
 	}
-	session, err := newOpenSSLSession(host, nil)
+	session, err := newOpenSSLSession(host, config)
 	if err != nil {
 		observation.Outcome, observation.FailureStage = DiscoveryLocalLimit, StageInput
 		observation.Detail = err.Error()
@@ -1088,7 +1119,18 @@ func openSSLHandshake(ctx context.Context, address, host string) (DiscoveryObser
 	return openSSLHandshakeConn(ctx, conn, session), true
 }
 
-func newOpenSSLSession(host string, root []byte) (*C.test_ssl, error) {
+func validateOpenSSLTrust(config Config) error {
+	if config.CustomCARequested && len(bytes.TrimSpace(config.AdditionalCAPEM)) == 0 {
+		return fmt.Errorf("custom trust requires CA certificates")
+	}
+	if config.SkipVerification && (config.CustomCARequested || config.TrustOnlyCustomRoots || len(config.AdditionalCAPEM) != 0) {
+		return fmt.Errorf("unverified mode cannot be combined with custom trust")
+	}
+	_, err := makeRootPool(config)
+	return err
+}
+
+func newOpenSSLSession(host string, trust Config) (*C.test_ssl, error) {
 	config, err := validatedOpenSSLConfig()
 	if err != nil {
 		return nil, err
@@ -1101,10 +1143,26 @@ func newOpenSSLSession(host string, root []byte) (*C.test_ssl, error) {
 		isIP = 1
 	}
 	var rootPtr *C.uchar
-	if len(root) > 0 {
-		rootPtr = (*C.uchar)(unsafe.Pointer(&root[0]))
+	var rootCount C.int
+	if len(trust.AdditionalCAPEM) > 0 {
+		rootPtr = (*C.uchar)(unsafe.Pointer(&trust.AdditionalCAPEM[0]))
+		for remaining := trust.AdditionalCAPEM; len(bytes.TrimSpace(remaining)) > 0; {
+			block, rest := pem.Decode(remaining)
+			if block == nil {
+				return nil, fmt.Errorf("invalid custom CA PEM")
+			}
+			rootCount++
+			remaining = rest
+		}
 	}
-	session := C.new_test_ssl(config, hostname, C.int(isIP), rootPtr, C.int(len(root)), &errorText[0], C.size_t(len(errorText)))
+	var customOnly, unverified C.int
+	if trust.TrustOnlyCustomRoots {
+		customOnly = 1
+	}
+	if trust.SkipVerification {
+		unverified = 1
+	}
+	session := C.new_test_ssl(config, hostname, C.int(isIP), rootPtr, C.int(len(trust.AdditionalCAPEM)), rootCount, customOnly, unverified, &errorText[0], C.size_t(len(errorText)))
 	if session == nil {
 		return nil, fmt.Errorf("%s", C.GoString(&errorText[0]))
 	}
@@ -1188,7 +1246,7 @@ func openSSLHandshakeConn(ctx context.Context, conn net.Conn, session *C.test_ss
 		}
 	}
 	state.PeerCertificates = openSSLCertificates(session, false)
-	if completed {
+	if completed && session.unverified == 0 {
 		if verified := openSSLCertificates(session, true); len(verified) > 0 {
 			state.VerifiedChains = [][]*x509.Certificate{verified}
 		}
@@ -1219,7 +1277,9 @@ func openSSLHandshakeConn(ctx context.Context, conn net.Conn, session *C.test_ss
 		observation.Actual.GroupDetails = observation.Actual.NegotiatedGroup
 	}
 	verify := C.verify_result(session)
-	if verify != C.X509_V_OK {
+	if session.unverified != 0 {
+		observation.Verification = VerificationResult{Status: StatusUnverified, Reason: "certificate and hostname verification disabled by configuration; verification was not attempted"}
+	} else if verify != C.X509_V_OK {
 		observation.Verification = VerificationResult{Status: StatusFailed, Reason: C.GoString(C.X509_verify_cert_error_string(verify))}
 	} else if completed {
 		observation.Verification.Status = StatusSucceeded
@@ -1265,7 +1325,7 @@ func openSSLHandshakeConn(ctx context.Context, conn net.Conn, session *C.test_ss
 	if int(C.peer_count(session)) > len(state.PeerCertificates) {
 		observation.Actual.PeerCertificatesObservation = partialCertificateObservation(len(state.PeerCertificates))
 	}
-	if completed && int(C.verified_count(session)) > len(openSSLVerifiedChain(state)) {
+	if completed && session.unverified == 0 && int(C.verified_count(session)) > len(openSSLVerifiedChain(state)) {
 		observation.Actual.VerifiedChainsObservation = partialCertificateObservation(len(openSSLVerifiedChain(state)))
 	}
 	return observation
@@ -1301,7 +1361,10 @@ func openSSLSignatureSelfTest(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	session, err := newOpenSSLSession("localhost", der)
+	session, err := newOpenSSLSession("localhost", Config{
+		AdditionalCAPEM:      pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}),
+		TrustOnlyCustomRoots: true,
+	})
 	if err != nil {
 		return err
 	}

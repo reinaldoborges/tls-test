@@ -35,7 +35,8 @@ checkout, uses its immutable local image ID, and exercises the actual packaged
 executable with networking disabled except loopback. It appends a controlled
 fixture root to a copy of the image CA bundle in a disposable container, then
 checks Go HTTPS and OpenSSL HTTPS and discovery through the default trust paths. It also
-checks Go custom-only trust using a different root, explicit process-wide trust
+checks Go custom-only and OpenSSL custom-only and system-plus-custom trust using
+a different root, explicit process-wide trust
 replacement for both backends, a TLS-1.3-minimum OpenSSL
 policy with explicitly activated legacy provider against the peer-observed
 ClientHello, and fail-closed handling of that provider being unavailable. It records

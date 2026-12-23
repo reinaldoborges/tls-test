@@ -1024,7 +1024,7 @@ func (m ControlPaneModel) configurationContent() string {
 		if httpscheck.ValidateBackend(m.backend) != nil {
 			out.WriteString("OpenSSL is unavailable; select Go to run a test.\n")
 		} else {
-			out.WriteString("OpenSSL supports default offers with system trust; HTTPS is HTTP/1.1 only.\n")
+			out.WriteString("OpenSSL supports default offers and configured trust; HTTPS is HTTP/1.1 only.\n")
 		}
 	}
 	out.WriteString("\n")

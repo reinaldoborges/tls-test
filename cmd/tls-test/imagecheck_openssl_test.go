@@ -26,7 +26,7 @@ func TestImageCheckOpenSSL(t *testing.T) {
 	for _, want := range []string{
 		"Go HTTPS verified", "Go custom-only trust isolated", "OpenSSL HTTPS verified",
 		"OpenSSL offered versions=", "OpenSSL discovery verified",
-		"OpenSSL custom trust rejected without fallback",
+		"OpenSSL custom trust isolated and verified",
 	} {
 		if !strings.Contains(string(output), want) {
 			t.Errorf("image check output missing %q: %s", want, output)
