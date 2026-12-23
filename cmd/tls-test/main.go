@@ -166,25 +166,25 @@ func imageCheck(stdout io.Writer) error {
 		return fmt.Errorf("OpenSSL HTTPS verification failed: %+v", opensslHTTPS)
 	}
 	fmt.Fprintln(stdout, "OpenSSL HTTPS verified against controlled peer")
-	before := handshakes.Load()
-	unsupportedTrust := service.Discover(ctx, httpscheck.DiscoveryConfig{
-		Config: httpscheck.Config{Backend: httpscheck.BackendOpenSSL, URL: server.URL,
-			CustomCARequested: true, AdditionalCAPEM: customRoot},
-		DefaultVersions: true,
-	})
-	if unsupportedTrust.Attempted != 0 || !strings.Contains(unsupportedTrust.Stopped, "no fallback") {
-		return fmt.Errorf("OpenSSL custom trust was not rejected locally: %+v", unsupportedTrust)
+	for _, customOnly := range []bool{false, true} {
+		config := httpscheck.Config{Backend: httpscheck.BackendOpenSSL, URL: customServer.URL,
+			CustomCARequested: true, AdditionalCAPEM: customRoot, TrustOnlyCustomRoots: customOnly}
+		https := service.Run(ctx, config)
+		if https.Failure != nil || https.Verification.Status != httpscheck.StatusSucceeded ||
+			https.HTTP.StatusCode != http.StatusNoContent {
+			return fmt.Errorf("OpenSSL HTTPS custom trust failed: %+v", https)
+		}
+		discovery := service.Discover(ctx, httpscheck.DiscoveryConfig{Config: config, DefaultVersions: true})
+		if discovery.Stopped != "" || discovery.Attempted != 1 || len(discovery.Observations) != 1 ||
+			discovery.Observations[0].Verification.Status != httpscheck.StatusSucceeded {
+			return fmt.Errorf("OpenSSL discovery custom trust failed: %+v", discovery)
+		}
 	}
-	unsupportedHTTPS := service.Run(ctx, httpscheck.Config{Backend: httpscheck.BackendOpenSSL,
-		URL: server.URL, CustomCARequested: true, AdditionalCAPEM: customRoot})
-	if unsupportedHTTPS.Failure == nil || unsupportedHTTPS.Failure.Stage != httpscheck.StageInput ||
-		!strings.Contains(unsupportedHTTPS.Failure.Message, "no fallback") {
-		return fmt.Errorf("OpenSSL HTTPS custom trust was not rejected locally: %+v", unsupportedHTTPS)
+	untrustedOpenSSL := service.Run(ctx, httpscheck.Config{Backend: httpscheck.BackendOpenSSL, URL: customServer.URL})
+	if untrustedOpenSSL.Failure == nil || untrustedOpenSSL.Failure.Stage != httpscheck.StageVerification {
+		return fmt.Errorf("OpenSSL custom trust changed system trust: %+v", untrustedOpenSSL)
 	}
-	if handshakes.Load() != before {
-		return fmt.Errorf("unsupported OpenSSL options contacted the peer")
-	}
-	fmt.Fprintln(stdout, "OpenSSL custom trust rejected without fallback or networking")
+	fmt.Fprintln(stdout, "OpenSSL custom trust isolated and verified for HTTPS and discovery")
 	return nil
 }
 

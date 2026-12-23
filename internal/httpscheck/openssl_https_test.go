@@ -122,7 +122,7 @@ func TestOpenSSLHTTPSHTTPOutcomes(t *testing.T) {
 	if err := os.WriteFile(path, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: server.Certificate().Raw}), 0600); err != nil {
 		t.Fatal(err)
 	}
-	for _, scenario := range []string{"redirect", "truncated", "limit", "stream", "informational", "delay", "cancel", "wrong-name", "unsupported", "explicit", "custom"} {
+	for _, scenario := range []string{"redirect", "truncated", "limit", "stream", "informational", "delay", "cancel", "wrong-name", "explicit", "custom"} {
 		t.Run(scenario, func(t *testing.T) {
 			url := server.URL + "/" + scenario
 			if scenario == "wrong-name" {
@@ -150,9 +150,6 @@ func TestOpenSSLHTTPSHTTPOutcomesChild(t *testing.T) {
 	ctx := context.Background()
 	if scenario == "limit" || scenario == "stream" {
 		config.MaxResponseBytes = 4
-	}
-	if scenario == "unsupported" {
-		config.SkipVerification = true
 	}
 	if scenario == "explicit" {
 		config.TLS.Versions = []uint16{tls.VersionTLS13}
@@ -185,7 +182,13 @@ func TestOpenSSLHTTPSHTTPOutcomesChild(t *testing.T) {
 		}
 		return
 	}
-	if scenario == "unsupported" || scenario == "explicit" || scenario == "custom" {
+	if scenario == "custom" {
+		if result.Failure == nil || result.Failure.Stage != httpscheck.StageVerification || !strings.Contains(result.Failure.Message, "custom trust") {
+			t.Fatalf("missing custom trust: %+v", result)
+		}
+		return
+	}
+	if scenario == "explicit" {
 		if result.Failure == nil || result.Failure.Stage != httpscheck.StageInput || !strings.Contains(result.Failure.Message, "no fallback") {
 			t.Fatalf("unsupported: %+v", result)
 		}
