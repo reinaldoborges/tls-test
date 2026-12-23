@@ -377,6 +377,11 @@ func validateCAPEM(data []byte) error {
 	return nil
 }
 
+// ValidateCAPEM checks that data contains only currently usable CA certificates.
+func ValidateCAPEM(data []byte) error {
+	return validateCAPEM(data)
+}
+
 func (settings TLSSettings) validate(backend httpscheck.Backend, operation Operation) error {
 	if settings.SignatureMode != "" && settings.SignatureMode != "default" && settings.SignatureMode != "explicit" {
 		return fmt.Errorf("unsupported TLS signature-scheme mode %q", settings.SignatureMode)

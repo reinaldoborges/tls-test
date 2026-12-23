@@ -59,6 +59,8 @@ type Model struct {
 	configOperation             testconfig.Operation
 	embeddedCAPEM               []byte
 	hasEmbeddedCA               bool
+	caSource                    string
+	caStatus                    string
 	signatureMode               string
 	signatureSelections         string
 	signatureInitialized        bool
@@ -79,10 +81,12 @@ func NewModel(service Service) Model {
 	caInput.Prompt = "CA PEM file: "
 	caInput.Placeholder = "path/to/ca.pem"
 	caInput.SetWidth(72)
-	return Model{
+	model := Model{
 		service: service, input: input, caInput: caInput, tlsInputs: newTLSInputs(),
 		focusCmd: focusCmd, persistence: newPersistencePrompt(), configOperation: testconfig.HTTPSOperation, backend: httpscheck.BackendGo,
 	}
+	model.persistence.baseline = model.formSnapshot()
+	return model
 }
 
 // Init returns the command that focuses the initial input.
@@ -107,6 +111,16 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.running = false
 		m.cancelDiscovery = nil
 		return m, nil
+	case tea.PasteMsg:
+		if m.persistence.mode == persistenceSavePath || m.persistence.mode == persistenceLoadPath {
+			var command tea.Cmd
+			m.persistence.path, command = m.persistence.path.Update(message)
+			return m, command
+		}
+		if m.persistence.mode != persistenceInactive || m.running {
+			return m, nil
+		}
+		return m.updateInput(message)
 	case tea.KeyPressMsg:
 		if m.persistence.mode != persistenceInactive {
 			return m.updatePersistence(message)
@@ -217,6 +231,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m.updateInput(message)
 		}
 	}
+	if m.persistence.mode != persistenceInactive || m.running {
+		return m, nil
+	}
 	return m.updateInput(msg)
 }
 
@@ -225,12 +242,7 @@ func (m Model) updateInput(msg tea.Msg) (tea.Model, tea.Cmd) {
 	if m.focused == 0 {
 		m.input, command = m.input.Update(msg)
 	} else if m.focused == len(m.tlsInputs)+1 {
-		previous := m.caInput.Value()
 		m.caInput, command = m.caInput.Update(msg)
-		if m.caInput.Value() != previous {
-			m.embeddedCAPEM = nil
-			m.hasEmbeddedCA = false
-		}
 	} else {
 		m.tlsInputs[m.focused-1], command = m.tlsInputs[m.focused-1].Update(msg)
 	}

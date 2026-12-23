@@ -3,6 +3,7 @@ package tui
 import (
 	"errors"
 	"fmt"
+	"reflect"
 	"strings"
 
 	"charm.land/bubbles/v2/textinput"
@@ -19,13 +20,16 @@ const (
 	persistenceSavePath
 	persistenceLoadPath
 	persistenceConfirmOverwrite
+	persistenceConfirmDiscard
 )
 
 type persistencePrompt struct {
-	mode   persistenceMode
-	path   textinput.Model
-	status string
-	config testconfig.Config
+	mode     persistenceMode
+	path     textinput.Model
+	status   string
+	config   testconfig.Config
+	baseline inputSnapshot
+	lastPath string
 }
 
 func newPersistencePrompt() persistencePrompt {
@@ -40,7 +44,6 @@ func newPersistencePrompt() persistencePrompt {
 func (m *Model) beginPersistence(mode persistenceMode) tea.Cmd {
 	m.persistence.mode = mode
 	m.persistence.status = ""
-	m.persistence.path.SetValue("")
 	return m.persistence.path.Focus()
 }
 
@@ -50,7 +53,7 @@ func (m Model) updatePersistence(message tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		m.persistence.status = "Configuration action cancelled."
 		return m, nil
 	}
-	if m.persistence.mode == persistenceConfirmOverwrite && message.Code != tea.KeyEnter {
+	if (m.persistence.mode == persistenceConfirmOverwrite || m.persistence.mode == persistenceConfirmDiscard) && message.Code != tea.KeyEnter {
 		return m, nil
 	}
 	if message.Code != tea.KeyEnter {
@@ -81,7 +84,7 @@ func (m Model) updatePersistence(message tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		if err != nil {
 			m.persistence.status = err.Error()
 		} else {
-			m.persistence.status = "Configuration saved."
+			m.finishSave(path, config)
 		}
 		return m, nil
 	case persistenceLoadPath:
@@ -91,9 +94,12 @@ func (m Model) updatePersistence(message tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			m.persistence.status = err.Error()
 			return m, nil
 		}
-		m.applyInputSnapshot(snapshotFromTestConfig(config))
-		m.persistence.mode = persistenceInactive
-		m.persistence.status = fmt.Sprintf("Loaded %s configuration into editable inputs. Choose an operation and start it explicitly.", config.Operation)
+		if m.configurationDirty() {
+			m.persistence.config = config
+			m.persistence.mode = persistenceConfirmDiscard
+			return m, nil
+		}
+		m.finishLoad(path, config)
 		return m, nil
 	case persistenceConfirmOverwrite:
 		err := testconfig.Save(path, m.persistence.config, true)
@@ -101,21 +107,52 @@ func (m Model) updatePersistence(message tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		if err != nil {
 			m.persistence.status = err.Error()
 		} else {
-			m.persistence.status = "Configuration saved."
+			m.finishSave(path, m.persistence.config)
 		}
+		return m, nil
+	case persistenceConfirmDiscard:
+		m.finishLoad(path, m.persistence.config)
 		return m, nil
 	default:
 		return m, nil
 	}
 }
 
-func (m Model) configurationForSave() (testconfig.Config, error) {
-	options, err := m.tlsOptions()
-	if err != nil {
-		return testconfig.Config{}, err
+func (m *Model) finishSave(path string, config testconfig.Config) {
+	if !m.hasEmbeddedCA && len(config.AdditionalCAPEM) > 0 {
+		m.caSource = m.caInput.Value()
+		m.embeddedCAPEM = append([]byte(nil), config.AdditionalCAPEM...)
+		m.hasEmbeddedCA = true
 	}
-	snapshot := m.inputSnapshot(options)
+	m.persistence.baseline = m.formSnapshot()
+	m.persistence.lastPath = path
+	m.persistence.status = fmt.Sprintf("Configuration saved to %s.", path)
+}
+
+func (m Model) formSnapshot() inputSnapshot {
+	snapshot := m.inputSnapshot(httpscheck.TLSOptions{})
+	if snapshot.hasEmbeddedCA {
+		snapshot.caPath = ""
+	}
+	return snapshot
+}
+
+func (m Model) configurationDirty() bool {
+	return !reflect.DeepEqual(m.formSnapshot(), m.persistence.baseline)
+}
+
+func (m *Model) finishLoad(path string, config testconfig.Config) {
+	m.applyInputSnapshot(snapshotFromTestConfig(config))
+	m.persistence.baseline = m.formSnapshot()
+	m.persistence.lastPath = path
+	m.persistence.mode = persistenceInactive
+	m.persistence.status = fmt.Sprintf("Loaded %s configuration from %s into editable inputs. Choose an operation and start it explicitly.", config.Operation, path)
+}
+
+func (m Model) configurationForSave() (testconfig.Config, error) {
+	snapshot := m.formSnapshot()
 	var ca []byte
+	var err error
 	if snapshot.hasEmbeddedCA {
 		ca = snapshot.embeddedCAPEM
 	} else if strings.TrimSpace(snapshot.caPath) != "" {
@@ -162,6 +199,8 @@ func (m *Model) applyInputSnapshot(snapshot inputSnapshot) {
 	m.configOperation = snapshot.operation
 	m.embeddedCAPEM = append([]byte(nil), snapshot.embeddedCAPEM...)
 	m.hasEmbeddedCA = snapshot.hasEmbeddedCA
+	m.caSource = ""
+	m.caStatus = ""
 	m.caInput.SetValue(snapshot.caPath)
 }
 
@@ -205,6 +244,9 @@ func (m Model) persistenceView() string {
 	case persistenceConfirmOverwrite:
 		fmt.Fprintf(&content, "\nWARNING: URLs and queries may contain sensitive data. Overwrite %q? Press Enter to confirm or Esc to cancel.\n", m.persistence.path.Value())
 		content.WriteString("[ Overwrite ]    [ Cancel ]\n")
+	case persistenceConfirmDiscard:
+		fmt.Fprintf(&content, "\nDiscard unsaved changes and load %q? Press Enter to confirm or Esc to cancel.\n", m.persistence.path.Value())
+		content.WriteString("[ Discard and load ]    [ Cancel ]\n")
 	case persistenceInactive:
 	}
 	if m.persistence.status != "" {

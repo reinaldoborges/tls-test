@@ -101,6 +101,32 @@ func TestSavingWarnsAndRequiresOverwriteConfirmation(t *testing.T) {
 	}
 }
 
+func TestPersistenceConfirmationDoesNotEditFormOnPaste(t *testing.T) {
+	path := filepath.Join(controlPaneTestDirectory(t), "existing.json")
+	config := testconfig.Config{
+		FormatVersion: testconfig.CurrentFormatVersion, Operation: testconfig.HTTPSOperation,
+		URL: "https://before.test/", TrustPolicy: testconfig.TrustSystem,
+	}
+	if err := testconfig.Save(path, config, false); err != nil {
+		t.Fatal(err)
+	}
+	model := NewModel(&testService{})
+	model.input.SetValue("https://after.test/")
+	next, _ := model.Update(tea.KeyPressMsg{Code: 'o', Mod: tea.ModCtrl})
+	model = next.(Model)
+	model.persistence.path.SetValue(path)
+	next, _ = model.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	model = next.(Model)
+	next, _ = model.Update(tea.PasteMsg{Content: "unexpected"})
+	model = next.(Model)
+	next, _ = model.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	model = next.(Model)
+	saved, err := testconfig.Load(path)
+	if err != nil || model.input.Value() != saved.URL || model.configurationDirty() {
+		t.Fatalf("confirmation changed form after snapshot: URL=%q saved=%q error=%v", model.input.Value(), saved.URL, err)
+	}
+}
+
 func TestSavingSurfacesFilesystemErrors(t *testing.T) {
 	model := NewModel(&testService{})
 	model.input.SetValue("https://example.test/")
@@ -212,7 +238,7 @@ func TestSavingResolvesCAFileAndResavesEmbeddedCA(t *testing.T) {
 		t.Fatal(err)
 	}
 	model.applyInputSnapshot(snapshotFromTestConfig(config))
-	if model.caInput.Value() != "[embedded CA certificates]" {
+	if model.caInput.Value() != "" {
 		t.Fatalf("loaded CA display = %q", model.caInput.Value())
 	}
 	resaved, err := model.configurationForSave()

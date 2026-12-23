@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -239,7 +240,8 @@ func TestControlPaneDiscoveryConfigurationPersistenceAndTrust(t *testing.T) {
 		model, _ = pressControlPaneKey(t, model, tea.KeyTab)
 	}
 	model, _ = pressControlPaneKey(t, model, tea.KeyEnter)
-	model, _ = pasteControlPaneText(t, model, path)
+	model, _ = replaceControlPanePath(t, model, path)
+	model, _ = pressControlPaneKey(t, model, tea.KeyEnter)
 	model, _ = pressControlPaneKey(t, model, tea.KeyEnter)
 	if model.configOperation != testconfig.DiscoveryOperation ||
 		model.input.Value() != "https://saved-discovery.example/" ||
@@ -674,7 +676,8 @@ func TestControlPaneSavesAndLoadsHTTPSConfigurationWithoutRunning(t *testing.T) 
 		model, _ = pressControlPaneKey(t, model, tea.KeyTab)
 	}
 	model, _ = pressControlPaneKey(t, model, tea.KeyEnter)
-	model, _ = pasteControlPaneText(t, model, path)
+	model, _ = replaceControlPanePath(t, model, path)
+	model, _ = pressControlPaneKey(t, model, tea.KeyEnter)
 	model, _ = pressControlPaneKey(t, model, tea.KeyEnter)
 	if model.input.Value() != "https://saved.example/path" ||
 		model.trust != trustUnverified ||
@@ -684,6 +687,341 @@ func TestControlPaneSavesAndLoadsHTTPSConfigurationWithoutRunning(t *testing.T) 
 	}
 	if service.calls != 0 || model.running {
 		t.Fatal("loading a configuration initiated a network request")
+	}
+}
+
+func TestControlPaneDirtyLoadRequiresDiscardConfirmation(t *testing.T) {
+	path := filepath.Join(controlPaneTestDirectory(t), "candidate.json")
+	config := testconfig.Config{
+		FormatVersion: testconfig.CurrentFormatVersion,
+		Operation:     testconfig.HTTPSOperation,
+		URL:           "https://loaded.example/",
+		TrustPolicy:   testconfig.TrustSystem,
+	}
+	if err := testconfig.Save(path, config, false); err != nil {
+		t.Fatal(err)
+	}
+	service := &controlPaneTestService{}
+	model := NewControlPaneModel(service)
+	model.input.SetValue("invalid draft")
+	for model.focus != controlPaneLoadFocus {
+		model, _ = pressControlPaneKey(t, model, tea.KeyTab)
+	}
+	model, _ = pressControlPaneKey(t, model, tea.KeyEnter)
+	model, _ = pasteControlPaneText(t, model, path)
+	model, _ = pressControlPaneKey(t, model, tea.KeyEnter)
+	if !strings.Contains(model.View().Content, "Discard") || model.input.Value() != "invalid draft" {
+		t.Fatalf("dirty load did not request confirmation: %s", model.View().Content)
+	}
+	model, _ = pressControlPaneKey(t, model, tea.KeyEscape)
+	if model.input.Value() != "invalid draft" {
+		t.Fatal("cancelling discarded the draft")
+	}
+	model, _ = pressControlPaneKey(t, model, tea.KeyEnter)
+	model, _ = replaceControlPanePath(t, model, path)
+	model, _ = pressControlPaneKey(t, model, tea.KeyEnter)
+	model, _ = pressControlPaneKey(t, model, tea.KeyEnter)
+	if model.input.Value() != config.URL || service.calls != 0 {
+		t.Fatalf("confirmed load failed or ran a request: %q, %d", model.input.Value(), service.calls)
+	}
+}
+
+func TestControlPaneInvalidLoadPreservesDraft(t *testing.T) {
+	dir := controlPaneTestDirectory(t)
+	for name, contents := range map[string]string{
+		"malformed":   `{`,
+		"unknown":     `{"format_version":1,"operation":"https","backend":"go","url":"https://example.test/","trust_policy":"system","tls":{"minimum":"","maximum":"","cipher_suites":"","allow_legacy":"","allow_insecure":"","groups":"","disable_hybrid":""},"unexpected":true}`,
+		"unsupported": `{"format_version":999,"operation":"https","backend":"go","url":"https://example.test/","trust_policy":"system","tls":{"minimum":"","maximum":"","cipher_suites":"","allow_legacy":"","allow_insecure":"","groups":"","disable_hybrid":""}}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			path := filepath.Join(dir, name+".json")
+			if err := os.WriteFile(path, []byte(contents), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			service := &controlPaneTestService{}
+			model := NewControlPaneModel(service)
+			model.input.SetValue("draft")
+			for model.focus != controlPaneLoadFocus {
+				model, _ = pressControlPaneKey(t, model, tea.KeyTab)
+			}
+			model, _ = pressControlPaneKey(t, model, tea.KeyEnter)
+			model, _ = pasteControlPaneText(t, model, path)
+			model, _ = pressControlPaneKey(t, model, tea.KeyEnter)
+			if model.input.Value() != "draft" || model.persistence.mode != persistenceInactive ||
+				model.persistence.status == "" || service.calls != 0 {
+				t.Fatalf("invalid load changed form or started a request: %q, %q", model.input.Value(), model.persistence.status)
+			}
+		})
+	}
+}
+
+func TestControlPaneNavigationAndCancelledSelectionLeaveBaselineClean(t *testing.T) {
+	dir := controlPaneTestDirectory(t)
+	path := filepath.Join(dir, "config.json")
+	model := NewControlPaneModel(&controlPaneTestService{})
+	model.input.SetValue("https://example.test/")
+	for model.focus != controlPaneSaveFocus {
+		model, _ = pressControlPaneKey(t, model, tea.KeyTab)
+	}
+	model, _ = pressControlPaneKey(t, model, tea.KeyEnter)
+	model, _ = pasteControlPaneText(t, model, path)
+	model, _ = pressControlPaneKey(t, model, tea.KeyEnter)
+	for model.focus != controlPaneMinimumFocus {
+		model, _ = pressControlPaneKey(t, model, tea.KeyTab)
+	}
+	model, _ = pressControlPaneKey(t, model, tea.KeyEnter)
+	model, _ = pressControlPaneKey(t, model, tea.KeySpace)
+	model, _ = pressControlPaneKey(t, model, tea.KeyEscape)
+	for model.focus != controlPaneLoadFocus {
+		model, _ = pressControlPaneKey(t, model, tea.KeyTab)
+	}
+	model, _ = pressControlPaneKey(t, model, tea.KeyEnter)
+	model, _ = replaceControlPanePath(t, model, path)
+	model, _ = pressControlPaneKey(t, model, tea.KeyEnter)
+	if model.persistence.mode != persistenceInactive || !strings.Contains(model.persistence.status, "Loaded ") {
+		t.Fatalf("cancelled selection was treated as a form edit: %s", model.View().Content)
+	}
+}
+
+func TestControlPaneConfigurationPathCanBeEnteredBeforeSave(t *testing.T) {
+	path := filepath.Join(controlPaneTestDirectory(t), "config.json")
+	service := &controlPaneTestService{}
+	model := NewControlPaneModel(service)
+	model.input.SetValue("https://example.test/")
+	for model.focus != controlPaneConfigPathFocus {
+		model, _ = pressControlPaneKey(t, model, tea.KeyTab)
+	}
+	model, _ = pressControlPaneKey(t, model, tea.KeyPressMsg{Code: 'x', Text: "x"})
+	if model.persistence.path.Value() != "x" {
+		t.Fatal("configuration path did not accept keyboard input")
+	}
+	model, _ = replaceControlPanePath(t, model, path)
+	if service.calls != 0 {
+		t.Fatal("typing a path started a request")
+	}
+	for model.focus != controlPaneSaveFocus {
+		model, _ = pressControlPaneKey(t, model, tea.KeyTab)
+	}
+	model, _ = pressControlPaneKey(t, model, tea.KeyEnter)
+	model, _ = pressControlPaneKey(t, model, tea.KeyEnter)
+	if _, err := testconfig.Load(path); err != nil {
+		t.Fatalf("save did not use entered configuration path: %v", err)
+	}
+}
+
+func TestControlPanePersistenceMouseAndKeyboardAtMinimumSize(t *testing.T) {
+	path := filepath.Join(controlPaneTestDirectory(t), "config.json")
+	service := &controlPaneTestService{}
+	model := NewControlPaneModel(service)
+	model, _ = pasteControlPaneText(t, model, "https://example.test/")
+	for model.focus != controlPaneConfigPathFocus {
+		model, _ = pressControlPaneKey(t, model, tea.KeyTab)
+	}
+	model, _ = pasteControlPaneText(t, model, path)
+	model, _ = pressControlPaneKey(t, model, tea.KeyTab)
+	assertControlPaneFitsMinimumTerminal(t, model)
+	lines := strings.Split(ansi.Strip(model.View().Content), "\n")
+	row := findRenderedRow(t, lines, "[ Save configuration ]")
+	col := strings.Index(lines[row], "[ Save configuration ]")
+	next, _ := model.Update(tea.MouseClickMsg{X: col + 3, Y: row, Button: tea.MouseLeft})
+	model = next.(ControlPaneModel)
+	model, _ = pressControlPaneKey(t, model, tea.KeyEnter)
+	for model.focus != controlPaneURLFocus {
+		model, _ = pressControlPaneKey(t, model, tea.KeyTab)
+	}
+	model, _ = replaceControlPanePath(t, model, "https://draft.test/")
+	for model.focus != controlPaneLoadFocus {
+		model, _ = pressControlPaneKey(t, model, tea.KeyTab)
+	}
+	lines = strings.Split(ansi.Strip(model.View().Content), "\n")
+	row = findRenderedRow(t, lines, "[ Load configuration ]")
+	col = strings.Index(lines[row], "[ Load configuration ]")
+	next, _ = model.Update(tea.MouseClickMsg{X: col + 3, Y: row, Button: tea.MouseLeft})
+	model = next.(ControlPaneModel)
+	model, _ = pressControlPaneKey(t, model, tea.KeyEnter)
+	lines = strings.Split(ansi.Strip(model.View().Content), "\n")
+	row = findRenderedRow(t, lines, "[ Cancel ]")
+	col = strings.Index(lines[row], "[ Cancel ]")
+	next, _ = model.Update(tea.MouseClickMsg{X: col + 3, Y: row, Button: tea.MouseLeft})
+	model = next.(ControlPaneModel)
+	if model.input.Value() != "https://draft.test/" || service.calls != 0 {
+		t.Fatal("mouse cancellation did not preserve the draft without running")
+	}
+}
+
+func TestControlPaneRoundTripsRetainedSelections(t *testing.T) {
+	dir := controlPaneTestDirectory(t)
+	source, destination := filepath.Join(dir, "source.json"), filepath.Join(dir, "saved.json")
+	config := testconfig.Config{
+		FormatVersion: testconfig.CurrentFormatVersion,
+		Operation:     testconfig.HTTPSOperation, Backend: httpscheck.BackendGo,
+		URL: "https://example.test/", TrustPolicy: testconfig.TrustSystem,
+		TLS: testconfig.TLSSettings{
+			VersionMode: "explicit", Versions: "1.3", VersionInitialized: true,
+			CipherMode: "explicit", CipherSuites: "TLS_FUTURE_SUITE", CipherInitialized: true,
+			TLS13CipherSuiteMode: "default", TLS13CipherSuites: "TLS_AES_128_GCM_SHA256", TLS13CipherSuiteInitialized: true,
+			GroupMode: "default", Groups: "default", GroupSelections: "X25519",
+			SignatureMode: "default", SignatureSchemes: "ed25519", SignatureInitialized: true,
+			AllowLegacy: "yes", AllowInsecure: "no", DisableHybrid: "yes",
+		},
+	}
+	if err := testconfig.Save(source, config, false); err != nil {
+		t.Fatal(err)
+	}
+	service := &controlPaneTestService{}
+	model := NewControlPaneModel(service)
+	for model.focus != controlPaneLoadFocus {
+		model, _ = pressControlPaneKey(t, model, tea.KeyTab)
+	}
+	model, _ = pressControlPaneKey(t, model, tea.KeyEnter)
+	model, _ = pasteControlPaneText(t, model, source)
+	model, _ = pressControlPaneKey(t, model, tea.KeyEnter)
+	for model.focus != controlPaneSaveFocus {
+		model, _ = pressControlPaneKey(t, model, tea.KeyTab)
+	}
+	model, _ = pressControlPaneKey(t, model, tea.KeyEnter)
+	model, _ = replaceControlPanePath(t, model, destination)
+	model, _ = pressControlPaneKey(t, model, tea.KeyEnter)
+	saved, err := testconfig.Load(destination)
+	if err != nil {
+		t.Fatalf("resave failed: %s: %v", model.persistence.status, err)
+	}
+	if !reflect.DeepEqual(saved, config) {
+		t.Fatalf("retained form changed: got %#v, want %#v", saved, config)
+	}
+	if service.calls != 0 {
+		t.Fatal("loading or saving started a request")
+	}
+	model = focusControlPaneStart(t, model)
+	model, command := pressControlPaneKey(t, model, tea.KeyEnter)
+	if command == nil {
+		t.Fatalf("inactive retained cipher blocked deliberate Start: %s", model.validation)
+	}
+	model, _ = applyControlPaneCommand(t, model, command)
+	if service.calls != 1 || service.config.TLS.CipherSuites != nil {
+		t.Fatal("Start did not preserve the active TLS 1.3-only offer")
+	}
+}
+
+func TestControlPaneCAReplacementFailurePreservesEmbeddedMaterial(t *testing.T) {
+	dir := controlPaneTestDirectory(t)
+	ca := persistenceTestCA(t)
+	source := filepath.Join(dir, "source.json")
+	config := testconfig.Config{
+		FormatVersion: testconfig.CurrentFormatVersion, Operation: testconfig.HTTPSOperation,
+		URL: "https://example.test/", TrustPolicy: testconfig.TrustCustomOnly, AdditionalCAPEM: ca,
+	}
+	if err := testconfig.Save(source, config, false); err != nil {
+		t.Fatal(err)
+	}
+	service := &controlPaneTestService{}
+	model := NewControlPaneModel(service)
+	for model.focus != controlPaneLoadFocus {
+		model, _ = pressControlPaneKey(t, model, tea.KeyTab)
+	}
+	model, _ = pressControlPaneKey(t, model, tea.KeyEnter)
+	model, _ = pasteControlPaneText(t, model, source)
+	model, _ = pressControlPaneKey(t, model, tea.KeyEnter)
+	for model.focus != controlPaneCAFocus {
+		model, _ = pressControlPaneKey(t, model, tea.KeyTab)
+	}
+	model, _ = pasteControlPaneText(t, model, filepath.Join(dir, "missing.pem"))
+	model, _ = pressControlPaneKey(t, model, tea.KeyTab)
+	model, _ = pressControlPaneKey(t, model, tea.KeyEnter)
+	if !strings.Contains(model.View().Content, "could not open CA file") {
+		t.Fatalf("replacement error not reported: %s", model.View().Content)
+	}
+	saved, err := model.configurationForSave()
+	if err != nil || !reflect.DeepEqual(saved.AdditionalCAPEM, ca) {
+		t.Fatalf("failed replacement lost material: %v", err)
+	}
+	invalidPath := filepath.Join(dir, "invalid.pem")
+	if err := os.WriteFile(invalidPath, []byte("not a certificate"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for model.focus != controlPaneCAFocus {
+		model, _ = pressControlPaneKey(t, model, tea.KeyTab)
+	}
+	model, _ = replaceControlPanePath(t, model, invalidPath)
+	model, _ = pressControlPaneKey(t, model, tea.KeyTab)
+	model, _ = pressControlPaneKey(t, model, tea.KeyEnter)
+	saved, err = model.configurationForSave()
+	if err != nil || !reflect.DeepEqual(saved.AdditionalCAPEM, ca) ||
+		!strings.Contains(model.View().Content, "CA replacement failed") {
+		t.Fatalf("invalid replacement lost material or lacked feedback: %v", err)
+	}
+	replacement := persistenceTestCA(t)
+	replacementPath := filepath.Join(dir, "replacement.pem")
+	if err := os.WriteFile(replacementPath, replacement, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for model.focus != controlPaneCAFocus {
+		model, _ = pressControlPaneKey(t, model, tea.KeyTab)
+	}
+	model, _ = replaceControlPanePath(t, model, replacementPath)
+	model, _ = pressControlPaneKey(t, model, tea.KeyTab)
+	model, _ = pressControlPaneKey(t, model, tea.KeyEnter)
+	if !strings.Contains(model.View().Content, "CA material replaced") {
+		t.Fatalf("replacement success not reported: %s", model.View().Content)
+	}
+	if err := os.Remove(replacementPath); err != nil {
+		t.Fatal(err)
+	}
+	saved, err = model.configurationForSave()
+	if err != nil || !reflect.DeepEqual(saved.AdditionalCAPEM, replacement) {
+		t.Fatalf("replacement did not survive source removal: %v", err)
+	}
+	model, _ = pressControlPaneKey(t, model, tea.KeyPressMsg{Code: 't', Mod: tea.ModCtrl})
+	model, _ = pressControlPaneKey(t, model, tea.KeyPressMsg{Code: 't', Mod: tea.ModCtrl})
+	for model.focus != controlPaneCAFocus {
+		model, _ = pressControlPaneKey(t, model, tea.KeyTab)
+	}
+	if !strings.Contains(model.View().Content, "(inactive") {
+		t.Fatalf("inactive CA status is missing: %s", model.View().Content)
+	}
+	model, _ = pressControlPaneKey(t, model, tea.KeyPressMsg{Code: 't', Mod: tea.ModCtrl})
+	model, _ = pressControlPaneKey(t, model, tea.KeyPressMsg{Code: 't', Mod: tea.ModCtrl})
+	model = focusControlPaneStart(t, model)
+	model, command := pressControlPaneKey(t, model, tea.KeyEnter)
+	if command == nil {
+		t.Fatalf("start rejected retained CA: %s", model.validation)
+	}
+	model, _ = applyControlPaneCommand(t, model, command)
+	if service.calls != 1 || !reflect.DeepEqual(service.config.AdditionalCAPEM, replacement) {
+		t.Fatal("deliberate start did not use retained replacement material")
+	}
+}
+
+func TestControlPaneSavingFileCAKeepsMaterialWhenSourceDisappears(t *testing.T) {
+	dir := controlPaneTestDirectory(t)
+	caPath, first, second := filepath.Join(dir, "ca.pem"), filepath.Join(dir, "first.json"), filepath.Join(dir, "second.json")
+	ca := persistenceTestCA(t)
+	if err := os.WriteFile(caPath, ca, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	model := NewControlPaneModel(&controlPaneTestService{})
+	model.input.SetValue("https://example.test/")
+	for model.focus != controlPaneTrustFocus {
+		model, _ = pressControlPaneKey(t, model, tea.KeyTab)
+	}
+	model, _ = pressControlPaneKey(t, model, tea.KeyEnter)
+	model, _ = pressControlPaneKey(t, model, tea.KeyTab)
+	model, _ = pasteControlPaneText(t, model, caPath)
+	for model.focus != controlPaneSaveFocus {
+		model, _ = pressControlPaneKey(t, model, tea.KeyTab)
+	}
+	model, _ = pressControlPaneKey(t, model, tea.KeyEnter)
+	model, _ = pasteControlPaneText(t, model, first)
+	model, _ = pressControlPaneKey(t, model, tea.KeyEnter)
+	if err := os.Remove(caPath); err != nil {
+		t.Fatal(err)
+	}
+	model, _ = pressControlPaneKey(t, model, tea.KeyEnter)
+	model, _ = replaceControlPanePath(t, model, second)
+	model, _ = pressControlPaneKey(t, model, tea.KeyEnter)
+	config, err := testconfig.Load(second)
+	if err != nil || !reflect.DeepEqual(config.AdditionalCAPEM, ca) {
+		t.Fatalf("resave after CA source removal failed: %v, %s", err, model.persistence.status)
 	}
 }
 
@@ -712,6 +1050,7 @@ func TestControlPaneLoadsDiscoveryConfigurationWithoutRunning(t *testing.T) {
 	}
 	model, _ = pressControlPaneKey(t, model, tea.KeyEnter)
 	model, _ = pasteControlPaneText(t, model, path)
+	model, _ = pressControlPaneKey(t, model, tea.KeyEnter)
 	model, _ = pressControlPaneKey(t, model, tea.KeyEnter)
 	if model.configOperation != testconfig.DiscoveryOperation ||
 		model.input.Value() != "https://discovery.example/" ||
@@ -779,7 +1118,7 @@ func TestControlPaneSaveRequiresOverwriteConfirmationAndShowsFilesystemErrors(t 
 		model, _ = pressControlPaneKey(t, model, tea.KeyTab)
 	}
 	model, _ = pressControlPaneKey(t, model, tea.KeyEnter)
-	model, _ = pasteControlPaneText(t, model, path)
+	model, _ = replaceControlPanePath(t, model, path)
 	model, _ = pressControlPaneKey(t, model, tea.KeyEnter)
 	model, _ = pressControlPaneKey(t, model, tea.KeyEnter)
 	replaced, err := testconfig.Load(path)
@@ -791,7 +1130,7 @@ func TestControlPaneSaveRequiresOverwriteConfirmationAndShowsFilesystemErrors(t 
 	}
 
 	model, _ = pressControlPaneKey(t, model, tea.KeyEnter)
-	model, _ = pasteControlPaneText(t, model, filepath.Join(directory, "missing", "config.json"))
+	model, _ = replaceControlPanePath(t, model, filepath.Join(directory, "missing", "config.json"))
 	model, _ = pressControlPaneKey(t, model, tea.KeyEnter)
 	if !strings.Contains(model.persistence.status, "could not create configuration") {
 		t.Fatalf("filesystem error was not surfaced: %s", model.View().Content)
@@ -920,6 +1259,35 @@ func TestControlPaneAreaNavigationAndResizeDoNotCancelRun(t *testing.T) {
 	if model.area != controlPaneConfig {
 		t.Fatalf("completion changed the selected area to %d", model.area)
 	}
+}
+
+func TestControlPanePersistenceIsLockedDuringRun(t *testing.T) {
+	model := NewControlPaneModel(&controlPaneTestService{})
+	next, _ := model.Update(tea.WindowSizeMsg{Width: 160, Height: 70})
+	model = next.(ControlPaneModel)
+	model, _ = pasteControlPaneText(t, model, "https://example.test/")
+	model = focusControlPaneStart(t, model)
+	model, command := pressControlPaneKey(t, model, tea.KeyEnter)
+	if command == nil || !model.running {
+		t.Fatal("start did not enter the running state")
+	}
+	model, _ = pressControlPaneKey(t, model, tea.KeyPressMsg{Code: tea.KeyF2})
+	for _, label := range []string{"[ Save configuration ]", "[ Load configuration ]"} {
+		lines := strings.Split(ansi.Strip(model.View().Content), "\n")
+		row := findRenderedRow(t, lines, label)
+		column := strings.Index(lines[row], label)
+		next, _ = model.Update(tea.MouseClickMsg{X: column + 3, Y: row, Button: tea.MouseLeft})
+		model = next.(ControlPaneModel)
+		if model.persistence.mode != persistenceInactive {
+			t.Fatalf("%s opened while running", label)
+		}
+	}
+	next, _ = model.Update(tea.PasteMsg{Content: "unexpected"})
+	model = next.(ControlPaneModel)
+	if model.input.Value() != "https://example.test/" || model.persistence.path.Value() != "" {
+		t.Fatal("paste changed configuration while running")
+	}
+	model, _ = applyControlPaneCommand(t, model, command)
 }
 
 func TestControlPaneShowsFailureReport(t *testing.T) {
@@ -1123,7 +1491,7 @@ func TestControlPaneHTTPSFixtureTabJourney(t *testing.T) {
 	model, _ = pressControlPaneKey(t, model, tea.KeyEnter)
 	model, _ = pressControlPaneKey(t, model, tea.KeyTab)
 	model, _ = pasteControlPaneText(t, model, caPath)
-	for range 3 {
+	for model.focus != controlPaneStartFocus {
 		model, _ = pressControlPaneKey(t, model, tea.KeyTab)
 	}
 	select {
@@ -1285,6 +1653,13 @@ func pasteControlPaneText(t *testing.T, model ControlPaneModel, text string) (Co
 	t.Helper()
 	next, command := model.Update(tea.PasteMsg{Content: text})
 	return next.(ControlPaneModel), command
+}
+
+func replaceControlPanePath(t *testing.T, model ControlPaneModel, path string) (ControlPaneModel, tea.Cmd) {
+	t.Helper()
+	model, _ = pressControlPaneKey(t, model, tea.KeyPressMsg{Code: 'a', Mod: tea.ModCtrl})
+	model, _ = pressControlPaneKey(t, model, tea.KeyPressMsg{Code: 'k', Mod: tea.ModCtrl})
+	return pasteControlPaneText(t, model, path)
 }
 
 func controlPaneTestDirectory(t *testing.T) string {

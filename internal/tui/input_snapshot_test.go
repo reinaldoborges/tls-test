@@ -80,7 +80,7 @@ func TestReusableConfigurationProjectsEditableInputs(t *testing.T) {
 		ca          []byte
 		placeholder string
 	}{
-		{name: "embedded CA", ca: []byte("certificate PEM"), placeholder: "[embedded CA certificates]"},
+		{name: "embedded CA", ca: []byte("certificate PEM")},
 		{name: "no CA"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

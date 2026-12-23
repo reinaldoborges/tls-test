@@ -35,9 +35,6 @@ func snapshotFromTestConfig(config testconfig.Config) inputSnapshot {
 		embeddedCAPEM:     append([]byte(nil), config.AdditionalCAPEM...),
 	}
 	snapshot.hasEmbeddedCA = len(snapshot.embeddedCAPEM) > 0
-	if snapshot.hasEmbeddedCA {
-		snapshot.caPath = "[embedded CA certificates]"
-	}
 	return snapshot
 }
 

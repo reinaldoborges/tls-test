@@ -322,17 +322,24 @@ reset for the next export.
 
 ## Test configurations
 
-Select Save or Load configuration and activate the focused button. Saving warns
-that URLs and queries may contain secrets, asks for a destination, and requires
+Enter a path in **Configuration file**, then activate **Save configuration** or
+**Load configuration**. Saving validates the reusable configuration without a
+test run, warns that URLs and queries may contain secrets, and requires
 confirmation before overwriting an existing file. Configuration files are
-created with owner-only permissions.
+created with owner-only permissions. Loading validates the whole file before
+changing the form; if the form has unsaved changes, confirm discard or cancel.
+The displayed baseline identifies the last successful save or load.
 
 Loading never starts a request. Both operations require activation of the
 focused Start button. Saved settings retain the URL, TLS and discovery
 selections, trust policy, and supplied CA certificate bytes, so an embedded CA
 remains available if its original file is removed. Private keys are rejected
-and never saved. A configuration that disables verification shows the
-unverified warning again after it is loaded.
+and never saved. The CA status distinguishes embedded material from a selected
+file and shows when it is inactive under the current trust policy. To replace
+existing material, enter a CA PEM path and activate **Replace CA from file**;
+an invalid or unreadable replacement leaves the previous material intact.
+Changing trust does not discard CA material. A configuration that disables
+verification shows the unverified warning again after it is loaded.
 
 ## Real-terminal keyboard and resize smoke check
 

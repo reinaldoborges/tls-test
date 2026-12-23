@@ -62,6 +62,8 @@ const (
 	controlPaneSaveFocus
 	controlPaneLoadFocus
 	controlPaneTLS13CipherFocus
+	controlPaneCAReplaceFocus
+	controlPaneConfigPathFocus
 )
 
 var controlPaneGroupNames = []string{
@@ -89,7 +91,8 @@ func (m *ControlPaneModel) scrollToReportExportAction() {
 
 func isTextInputFocus(focus int) bool {
 	switch focus {
-	case controlPaneURLFocus, controlPaneCAFocus, controlPaneDiscoveryVersionsFocus:
+	case controlPaneURLFocus, controlPaneCAFocus, controlPaneDiscoveryVersionsFocus,
+		controlPaneConfigPathFocus:
 		return true
 	default:
 		return false
@@ -365,6 +368,9 @@ func (m ControlPaneModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, command
 		}
 		if m.persistence.mode != persistenceInactive {
+			if m.persistence.mode == persistenceConfirmOverwrite || m.persistence.mode == persistenceConfirmDiscard {
+				return m, nil
+			}
 			var command tea.Cmd
 			m.persistence.path, command = m.persistence.path.Update(msg)
 			return m, command
@@ -385,6 +391,9 @@ func (m ControlPaneModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, command
 		}
 		if m.persistence.mode != persistenceInactive {
+			if m.persistence.mode == persistenceConfirmOverwrite || m.persistence.mode == persistenceConfirmDiscard {
+				return m, nil
+			}
 			var command tea.Cmd
 			m.persistence.path, command = m.persistence.path.Update(msg)
 			return m, command
@@ -418,9 +427,17 @@ func (m ControlPaneModel) updateKey(message tea.KeyPressMsg) (tea.Model, tea.Cmd
 		return m, m.updateSelector(message)
 	}
 	if m.persistence.mode != persistenceInactive {
+		previousMode := m.persistence.mode
 		next, command := m.Model.updatePersistence(message)
 		m.Model = next.(Model)
-		m.loadGroupSelection()
+		if (previousMode == persistenceLoadPath || previousMode == persistenceConfirmDiscard) &&
+			m.persistence.mode == persistenceInactive && strings.HasPrefix(m.persistence.status, "Loaded ") {
+			m.loadGroupSelection()
+			m.persistence.baseline = m.formSnapshot()
+		}
+		if m.persistence.mode == persistenceInactive {
+			m.scrollControlPaneToText("Configuration result:")
+		}
 		return m, command
 	}
 	if m.helpOpen {
@@ -620,7 +637,6 @@ func (m ControlPaneModel) updateKey(message tea.KeyPressMsg) (tea.Model, tea.Cmd
 		case controlPaneStartFocus:
 			return m.start()
 		case controlPaneSaveFocus:
-			m.syncGroupInput()
 			return m, m.Model.beginPersistence(persistenceSavePath)
 		case controlPaneLoadFocus:
 			return m, m.Model.beginPersistence(persistenceLoadPath)
@@ -629,6 +645,8 @@ func (m ControlPaneModel) updateKey(message tea.KeyPressMsg) (tea.Model, tea.Cmd
 			return m, nil
 		case controlPaneLegacyFocus, controlPaneInsecureFocus, controlPaneHybridFocus:
 			m.togglePolicyControl(m.focus)
+		case controlPaneCAReplaceFocus:
+			m.replaceCAFromFile()
 			return m, nil
 		}
 	case m.focus == controlPaneOperationFocus &&
@@ -650,7 +668,7 @@ func (m ControlPaneModel) updateKey(message tea.KeyPressMsg) (tea.Model, tea.Cmd
 		backward := message.Code == tea.KeyUp
 		return m.moveFocus(backward)
 	}
-	if m.focus >= controlPaneStartFocus {
+	if m.focus >= controlPaneStartFocus && !isTextInputFocus(m.focus) {
 		return m, nil
 	}
 	return m.updateFocusedInput(message)
@@ -847,11 +865,9 @@ func (m ControlPaneModel) updatePersistenceMouseClick(mouse tea.Mouse) (tea.Mode
 	if !ok {
 		return m, nil
 	}
-	if m.persistence.mode == persistenceConfirmOverwrite {
-		if clickInText(line, mouse.X, "[ Overwrite ]") {
-			next, command := m.Model.updatePersistence(tea.KeyPressMsg{Code: tea.KeyEnter})
-			m.Model = next.(Model)
-			return m, command
+	if m.persistence.mode == persistenceConfirmOverwrite || m.persistence.mode == persistenceConfirmDiscard {
+		if clickInText(line, mouse.X, "[ Overwrite ]") || clickInText(line, mouse.X, "[ Discard and load ]") {
+			return m.updateKey(tea.KeyPressMsg{Code: tea.KeyEnter})
 		}
 		if clickInText(line, mouse.X, "[ Cancel ]") {
 			next, command := m.Model.updatePersistence(tea.KeyPressMsg{Code: tea.KeyEscape})
@@ -912,10 +928,10 @@ func (m ControlPaneModel) clickConfigurationLine(line string, x int) (tea.Model,
 		m.setFocus(controlPaneCAFocus)
 		setClickedInputCursor(&m.caInput, line, x, m.caInput.Prompt)
 		return m, m.focusCommand()
-	case strings.Contains(line, "Allow legacy TLS 1.0/1.1:") && clickInText(line, x, "Yes"):
-		m.setFocus(controlPaneLegacyFocus)
-		m.setPolicyControl(controlPaneLegacyFocus, true)
-		return m, nil
+	case clickInInput(line, x, m.persistence.path.Prompt):
+		m.setFocus(controlPaneConfigPathFocus)
+		setClickedInputCursor(&m.persistence.path, line, x, m.persistence.path.Prompt)
+		return m, m.focusCommand()
 	case strings.Contains(line, "Allow legacy TLS 1.0/1.1:") && clickInText(line, x, "No"):
 		m.setFocus(controlPaneLegacyFocus)
 		m.setPolicyControl(controlPaneLegacyFocus, false)
@@ -968,6 +984,8 @@ func (m ControlPaneModel) clickConfigurationLine(line string, x int) (tea.Model,
 		action = controlPaneSaveFocus
 	case clickInText(line, x, "[ Load configuration ]"):
 		action = controlPaneLoadFocus
+	case clickInText(line, x, "[ Replace CA from file ]"):
+		action = controlPaneCAReplaceFocus
 	}
 	if action < 0 {
 		return m, nil
@@ -1077,11 +1095,14 @@ func (m ControlPaneModel) updateFocusedInput(message tea.Msg) (tea.Model, tea.Cm
 		var command tea.Cmd
 		m.caInput, command = m.caInput.Update(message)
 		if m.caInput.Value() != previous {
-			m.embeddedCAPEM = nil
-			m.hasEmbeddedCA = false
+			m.caStatus = ""
 			m.validation = ""
 			m.ensureControlFocusVisible()
 		}
+		return m, command
+	case controlPaneConfigPathFocus:
+		var command tea.Cmd
+		m.persistence.path, command = m.persistence.path.Update(message)
 		return m, command
 	default:
 		return m, nil
@@ -1119,19 +1140,18 @@ func (m ControlPaneModel) focusOrder() []int {
 		controlPaneLegacyFocus, controlPaneInsecureFocus,
 		controlPaneGroupsFocus, controlPaneHybridFocus, controlPaneSignatureFocus, controlPaneTrustFocus,
 	}
-	if m.trust.usesCA() {
-		fields = append(fields, controlPaneCAFocus)
-	}
+	fields = append(fields, controlPaneCAFocus, controlPaneCAReplaceFocus)
 	fields = append(fields, controlPaneBackendFocus, controlPaneOperationFocus)
 	if m.configOperation == testconfig.DiscoveryOperation && m.versionMode == "" && m.tlsInputs[7].Value() != "" {
 		fields = append(fields, controlPaneDiscoveryVersionsFocus)
 	}
-	return append(fields, controlPaneStartFocus, controlPaneSaveFocus, controlPaneLoadFocus)
+	return append(fields, controlPaneStartFocus, controlPaneConfigPathFocus, controlPaneSaveFocus, controlPaneLoadFocus)
 }
 
 func (m *ControlPaneModel) setFocus(focus int) {
 	m.input.Blur()
 	m.caInput.Blur()
+	m.persistence.path.Blur()
 	for i := range m.tlsInputs {
 		m.tlsInputs[i].Blur()
 	}
@@ -1143,6 +1163,8 @@ func (m *ControlPaneModel) setFocus(focus int) {
 		m.tlsInputs[focus-controlPaneMinimumFocus].Focus()
 	case controlPaneCAFocus:
 		m.caInput.Focus()
+	case controlPaneConfigPathFocus:
+		m.persistence.path.Focus()
 	case controlPaneDiscoveryVersionsFocus:
 		m.tlsInputs[7].Focus()
 	}
@@ -1203,6 +1225,10 @@ func (m ControlPaneModel) focusedControlLine(lines []string) int {
 		label = "TLS signature schemes:"
 	case controlPaneCAFocus:
 		label = "CA PEM file:"
+	case controlPaneCAReplaceFocus:
+		label = "[ Replace CA from file ]"
+	case controlPaneConfigPathFocus:
+		label = "Configuration file:"
 	case controlPaneOperationFocus:
 		label = "Operation:"
 	case controlPaneBackendFocus:
@@ -1249,6 +1275,8 @@ func (m ControlPaneModel) focusCommand() tea.Cmd {
 		return m.tlsInputs[m.focus-controlPaneMinimumFocus].Focus()
 	case controlPaneCAFocus:
 		return m.caInput.Focus()
+	case controlPaneConfigPathFocus:
+		return m.persistence.path.Focus()
 	case controlPaneDiscoveryVersionsFocus:
 		return m.tlsInputs[7].Focus()
 	default:
@@ -1264,21 +1292,40 @@ func (m *ControlPaneModel) cycleTrust(direction int) {
 	m.validation = ""
 }
 
+func (m *ControlPaneModel) replaceCAFromFile() {
+	path := strings.TrimSpace(m.caInput.Value())
+	data, err := readCAFile(path)
+	if err == nil {
+		err = testconfig.ValidateCAPEM(data)
+	}
+	if err != nil {
+		m.caStatus = "CA replacement failed: " + err.Error()
+		m.scrollControlPaneToText("CA replacement failed:")
+	} else {
+		m.embeddedCAPEM = append([]byte(nil), data...)
+		m.hasEmbeddedCA = true
+		m.caSource = path
+		m.caStatus = "CA material replaced from " + path + "."
+		m.scrollControlPaneToText("CA material replaced from")
+	}
+}
+
 func (m *ControlPaneModel) loadGroupSelection() {
 	value := strings.TrimSpace(m.tlsInputs[5].Value())
-	if m.groupMode == "" {
-		m.groupMode = "default"
+	mode, selections := m.groupMode, m.groupSelections
+	if mode == "" {
+		mode = "default"
 		if value != "" && !strings.EqualFold(value, "default") {
-			m.groupMode = "explicit"
-			m.groupSelections = value
+			mode = "explicit"
+			selections = value
 		}
 	}
-	if m.groupSelections == "" && m.groupMode == "explicit" {
-		m.groupSelections = value
+	if selections == "" && mode == "explicit" {
+		selections = value
 	}
-	m.defaultGroupSelected = m.groupMode != "explicit"
+	m.defaultGroupSelected = mode != "explicit"
 	m.selectedGroups = make([]bool, len(controlPaneGroupNames))
-	for _, name := range strings.Split(m.groupSelections, ",") {
+	for _, name := range strings.Split(selections, ",") {
 		for index, group := range controlPaneGroupNames {
 			if strings.TrimSpace(name) == group {
 				m.selectedGroups[index] = true
@@ -1902,9 +1949,6 @@ func (m ControlPaneModel) configurationContent() string {
 		}
 	}
 	out.WriteString("\n")
-	if m.persistence.status != "" && m.persistence.mode == persistenceInactive {
-		fmt.Fprintf(&out, "%s\n\n", m.persistence.status)
-	}
 	trust := "Trust: " + m.trust.String()
 	if m.focus == controlPaneTrustFocus {
 		trust += " (←/→ or Enter to change)"
@@ -1970,8 +2014,25 @@ func (m ControlPaneModel) configurationContent() string {
 		writeControlField(&out, m.focus == controlPaneDiscoveryVersionsFocus, m.tlsInputs[7].View())
 		out.WriteString("Discovery TLS versions must be explicit and inside the selected TLS range.\n")
 	}
-	if m.trust.usesCA() {
-		writeControlField(&out, m.focus == controlPaneCAFocus, m.caInput.View())
+	if m.hasEmbeddedCA {
+		if m.caSource == "" {
+			out.WriteString("CA material: embedded in configuration")
+		} else {
+			fmt.Fprintf(&out, "CA material: selected file %s", m.caSource)
+		}
+	} else if strings.TrimSpace(m.caInput.Value()) != "" {
+		out.WriteString("CA material: file path pending; read on Save or Replace, and on Start when active")
+	} else {
+		out.WriteString("CA material: none selected")
+	}
+	if !m.trust.usesCA() {
+		out.WriteString(" (inactive under current trust policy)")
+	}
+	out.WriteString(". Saved configurations embed CA material.\n")
+	writeControlField(&out, m.focus == controlPaneCAFocus, m.caInput.View())
+	writeControlButton(&out, m.focus == controlPaneCAReplaceFocus, "[ Replace CA from file ]")
+	if m.caStatus != "" {
+		fmt.Fprintf(&out, "%s\n", m.caStatus)
 	}
 	out.WriteString("\nGo HTTPS requires contiguous versions; discovery probes exact versions. SSL is unsupported.")
 	out.WriteString("\nLegacy TLS/insecure suites need opt-in; local policy applies. Go cannot set exact TLS 1.3 suites.")
@@ -1999,11 +2060,27 @@ func (m ControlPaneModel) configurationContent() string {
 	}
 	if m.running {
 		writeLockedControlButton(&out, "[ Start "+controlPaneStartLabel(m.configOperation)+" ]")
+		fmt.Fprintf(&out, "Configuration file: %s (locked: operation active)\n",
+			m.persistence.path.Value())
 		writeLockedControlButton(&out, "[ Save configuration ]")
 		writeLockedControlButton(&out, "[ Load configuration ]")
 	} else {
 		writeControlButton(&out, m.focus == controlPaneStartFocus,
 			"[ Start "+controlPaneStartLabel(m.configOperation)+" ]")
+		writeControlField(&out, m.focus == controlPaneConfigPathFocus,
+			"Configuration file: "+m.persistence.path.View())
+		if m.persistence.status != "" && m.persistence.mode == persistenceInactive {
+			fmt.Fprintf(&out, "Configuration result: %s\n", m.persistence.status)
+		}
+		if m.persistence.lastPath != "" {
+			fmt.Fprintf(&out, "Baseline: %s", m.persistence.lastPath)
+		} else {
+			out.WriteString("Baseline: unsaved configuration")
+		}
+		if m.configurationDirty() {
+			out.WriteString(" (modified)")
+		}
+		out.WriteByte('\n')
 		writeControlButton(&out, m.focus == controlPaneSaveFocus, "[ Save configuration ]")
 		writeControlButton(&out, m.focus == controlPaneLoadFocus, "[ Load configuration ]")
 	}

@@ -53,9 +53,6 @@ func parseTLSInputsWithoutCiphers(inputs []textinput.Model) (httpscheck.TLSOptio
 	if options.Groups, _, err = testconfig.ParseGroups(inputs[5].Value()); err != nil {
 		return options, err
 	}
-	if options.CipherSuites, _, err = testconfig.ParseCipherSuites(inputs[2].Value()); err != nil {
-		return options, err
-	}
 	options.SignatureSchemes, _, err = httpscheck.ParseSignatureSchemes(inputs[8].Value())
 	return options, err
 }
