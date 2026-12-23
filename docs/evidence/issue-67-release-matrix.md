@@ -1,15 +1,16 @@
 # Issue #67: release-candidate validation matrix
 
-**Release status: BLOCKED for all three artifacts.** No release-candidate
-archive or image was supplied or exercised on any required native target in
-this run. Source tests and earlier evidence are not release approval. If any
+**Release status: BLOCKED for all three artifacts.** An Ubuntu archive was
+built and partially exercised in an Ubuntu container on a Debian host, not on
+the required native Ubuntu host. No Omarchy archive or native ARM64 image was
+exercised. Source tests and partial evidence are not release approval. If any
 required case is failed, skipped or unverified, do not release that target;
 if compatibility cannot be established, explicitly revisit packaging or the
 backend strategy. Never disable OpenSSL, weaken host policy, or fall back.
 
 | Target | Required candidate and native execution | Current evidence |
 |---|---|---|
-| `ubuntu-24.04-amd64` | Ubuntu 24.04 AMD64 archive, clean native Ubuntu 24.04 AMD64 | BLOCKED: no candidate/native run. See [#51](issue-51-private-openssl.md). |
+| `ubuntu-24.04-amd64` | Ubuntu 24.04 AMD64 archive, clean native Ubuntu 24.04 AMD64 | BLOCKED: container-only candidate checks; native host and full matrix missing. See below and [#51](issue-51-private-openssl.md). |
 | `omarchy-amd64` | Omarchy AMD64 archive, clean native Omarchy AMD64 | BLOCKED: no candidate/native run or validated release recipe. See [#53](issue-53-omarchy.md). |
 | `linux-arm64-image` | ARM64 image, native ARM64 host **and** daemon; no emulation | BLOCKED: no candidate/native run. See [#52](issue-52-arm64-image.md). |
 
@@ -168,7 +169,7 @@ shares, discovery limits, PQC, image trust installation, or the rest of the
 matrix. For a container, explicitly make the peer and custom certificate
 reachable without altering its system trust; document the network and mount.
 
-## This implementation run
+## Earlier implementation run
 
 On 2026-12-23, source base `ed07cffa02d5fa58fbecfe3e6205f7b31c08a0d1`
 ran on Debian-based Docker Hardened Images 13, Linux x86-64, Go 1.27.5,
@@ -181,3 +182,162 @@ The Ubuntu packager and ARM64 validator each refused this host with exit 1,
 as required. No Ubuntu, Omarchy, or native ARM64 candidate was built, installed
 or tested, no target configuration is newly claimed as supported, and no
 release is approved.
+
+## 2026-12-23: resumed validation of b155ecf
+
+**Still blocked:** none of the required native target environments was
+available. The host was Debian 13 x86-64, Docker daemon Linux x86-64 29.10.0,
+Go 1.27.5, and host OpenSSL 3.5.10. The local integration branch was at
+`b155ecfa87cad10e8aa64d0f9b74eaa02a504cb4`; the remote had no
+`integration/spec-46` branch when queried. The evidence below is for that
+source revision, not this later documentation commit. It does not complete
+any manifest row and does not approve any artifact.
+
+### Ubuntu container candidate
+
+The actual package script ran successfully in the AMD64
+`ubuntu:24.04` container image
+`sha256:541f4bc68ba6724c7bbf055e3f8e9fd1be134f690a5521a22e7904249ed82f09`.
+This was **container execution on a Debian kernel**, not a native Ubuntu host.
+The script's OS/architecture guard accepts this container; its success does
+not establish the native-host requirement. The resulting archive was
+`dist/tls-test-ubuntu-24.04-amd64.tar.gz`, SHA-256
+`ec64e93ea9f888845aaa1da99588eda5c5ad77236e2626bcf77e7e5d7c7201ca`;
+it is a local ignored artifact, not a published release. It recorded Ubuntu
+24.04.5, libc `2.39-0ubuntu8.13`, GCC `13.3.0`, Go `1.27.5`, and pinned
+OpenSSL `3.5.10`. The script's embedded checker passed archive integrity,
+private RPATH and provider dependency checks, diagnostics and the known
+signature-name self-test, custom CA and TLS 1.3 minimum configuration,
+unavailable provider refusal and preloaded system-library refusal. These are
+the checks implemented by that script, not proof of all same-SONAME scenarios.
+
+To reproduce the build in an isolated worktree, mount that worktree at the
+same absolute path and mount its parent repository's `.git` read-only at the
+path named by the worktree's `.git` file. For example, with `WORKTREE` and
+`PARENT_GIT` set to those absolute paths:
+
+```sh
+mkdir -p "$WORKTREE/.tmp"
+docker run --rm --platform linux/amd64 \
+  -v "$WORKTREE:$WORKTREE" -v "$PARENT_GIT:$PARENT_GIT:ro" \
+  -w "$WORKTREE" -e TMPDIR="$WORKTREE/.tmp" \
+  -e DEBIAN_FRONTEND=noninteractive \
+  ubuntu@sha256:541f4bc68ba6724c7bbf055e3f8e9fd1be134f690a5521a22e7904249ed82f09 \
+  sh -ec 'apt-get update -qq
+    apt-get install -y build-essential curl binutils ca-certificates openssl git
+    git config --global --add safe.directory "$PWD"
+    ./scripts/package-ubuntu2404-amd64.sh'
+sha256sum dist/tls-test-ubuntu-24.04-amd64.tar.gz
+```
+
+In a separate fresh Ubuntu container, the archive was extracted and its
+launcher ran with Ubuntu CA package `20261130ubuntu0.24.04.1`, system
+OpenSSL `3.0.13-0ubuntu3.18`, and libc `2.39-0ubuntu8.13`. Diagnostics
+reported the private 3.5.10 libraries (libssl build ID
+`869d588b8fd7f902e945d497a91859c71bb29a44`, libcrypto build ID
+`a83ba8bb32a4438440ba8030c8c0d7a50f169452`), 112 trusted certificates,
+default and legacy-provider checks and the signature-name self-test.
+The packaged `--image-check-ca` fixture was appended to a copy of the
+container CA bundle, passed through `SSL_CERT_FILE` with an empty
+`SSL_CERT_DIR`, and `--image-check` passed both backends' verified HTTPS,
+custom trust and untrusted cases. Its in-process Go peer observed OpenSSL
+versions `0304,0303`, TLS 1.3 and `rsa_pss_rsae_sha256`; discovery did not
+send HTTP. This peer is not independent and this is not default unmodified
+system trust. The commands, after installing `ca-certificates openssl` in the
+fresh container and mounting the worktree, were:
+
+```sh
+mkdir -p .tmp/ubuntu-clean/extract .tmp/ubuntu-clean/empty
+tar -xzf dist/tls-test-ubuntu-24.04-amd64.tar.gz -C .tmp/ubuntu-clean/extract
+app="$PWD/.tmp/ubuntu-clean/extract/dist/tls-test-ubuntu-24.04-amd64/tls-test"
+"$app" --openssl-diagnostics
+"$app" --image-check-ca > .tmp/ubuntu-clean/fixture.pem
+cat /etc/ssl/certs/ca-certificates.crt .tmp/ubuntu-clean/fixture.pem \
+  > .tmp/ubuntu-clean/bundle.pem
+SSL_CERT_FILE="$PWD/.tmp/ubuntu-clean/bundle.pem" \
+  SSL_CERT_DIR="$PWD/.tmp/ubuntu-clean/empty" "$app" --image-check
+```
+
+With the same bundle and empty directory in another Ubuntu container with
+networking disabled, an explicit `OPENSSL_CONF` activating the default and
+legacy providers and setting `system_default.MinProtocol = TLSv1.3` made the
+packaged executable's controlled peer observe only OpenSSL version `0304`;
+both backends' HTTPS and the OpenSSL discovery checks passed. Setting
+`OPENSSL_MODULES` to an empty directory under that policy made diagnostics
+fail with `cannot load configured OpenSSL provider: legacy; no fallback to
+Go`. The policy file and command were:
+
+```sh
+cat > .tmp/ubuntu-clean/strict.cnf <<'EOF'
+config_diagnostics = 1
+openssl_conf = init
+[init]
+providers = providers
+ssl_conf = ssl
+[providers]
+default = default_provider
+legacy = legacy_provider
+[default_provider]
+activate = 1
+[legacy_provider]
+activate = 1
+[ssl]
+system_default = policy
+[policy]
+MinProtocol = TLSv1.3
+EOF
+mkdir -p .tmp/ubuntu-clean/no-modules
+OPENSSL_CONF="$PWD/.tmp/ubuntu-clean/strict.cnf" \
+  SSL_CERT_FILE="$PWD/.tmp/ubuntu-clean/bundle.pem" \
+  SSL_CERT_DIR="$PWD/.tmp/ubuntu-clean/empty" "$app" --image-check
+OPENSSL_CONF="$PWD/.tmp/ubuntu-clean/strict.cnf" \
+  OPENSSL_MODULES="$PWD/.tmp/ubuntu-clean/no-modules" \
+  SSL_CERT_FILE="$PWD/.tmp/ubuntu-clean/bundle.pem" \
+  SSL_CERT_DIR="$PWD/.tmp/ubuntu-clean/empty" "$app" --openssl-diagnostics
+```
+
+The extracted launcher was also run **on the Debian host**, using a tmux
+terminal and a separate loopback `openssl s_server` 3.5.10 process, with a
+short-lived P-256 self-signed CA/server certificate for `localhost` and
+`127.0.0.1`. The process-wide `SSL_CERT_FILE` pointed to that certificate
+and `SSL_CERT_DIR` to an empty directory; no system trust was modified. A
+readiness `curl` preceded the application tests. Both backends reported
+verified HTTP/1.1 200, TLS 1.3 and `X25519MLKEM768`. Go reported
+`TLS_AES_128_GCM_SHA256`; OpenSSL reported `TLS_AES_256_GCM_SHA384`.
+The peer's `-msg -state` trace showed separate ServerHello cipher IDs
+`1301` and `1302` respectively, selected version `0304`, group `11ec`,
+and `ALPN protocols selected: http/1.1`. This is a narrow independent-peer
+smoke check, not Ubuntu-native or complete offer, trust, discovery or TUI
+evidence. The peer was started with the fixture commands in the evidence
+procedure above, substituting port `18467`; in the TUI the URL was entered,
+Start activated, then Backend changed explicitly and Start activated again.
+
+### Source and guard checks
+
+On the Debian host, both commands passed (the verbose HTTPS test run also
+showed independent-peer tests skipped without their fixture variables):
+
+```sh
+TMPDIR="$PWD/.tmp" go test -mod=readonly -count=1 ./...
+TMPDIR="$PWD/.tmp" CGO_ENABLED=1 go test -mod=readonly -tags openssl -count=1 ./...
+./scripts/test-arm64-image-guard.sh
+```
+
+In separate controlled **source-client** tests, pinned independent
+OpenSSL 3.4.0/OQS provider 0.8.0 peers negotiated verified
+`X25519MLKEM768` and `MLKEM1024` with ECDSA certificates. A separate
+Rustls 0.23.49/AWS-LC 1.20.0 peer completed verified ML-DSA-65 certificate
+authentication over TLS 1.3/X25519; OpenSSL/OQS also verified the generated
+chain. The reproducible peer images, fixture setup and test names are in
+`scripts/interop-test.sh`. These tests did not use the packaged executable.
+On this x86-64 host the Ubuntu native-host packager, ARM64 builder,
+diagnostics and validator correctly refused; ARM64 emulation was not used.
+
+Remaining blockers include the complete per-backend artifact matrix on a
+native Ubuntu 24.04 host, an Omarchy release recipe and native target run,
+and an ARM64 image build and complete validation on a native ARM64 host
+and daemon. In particular, the independent PQ peers have not been tested
+against the packaged TUI on those targets, nor have the required offer,
+failure, limits, policy and export subcases all been observed there.
+Issue #67 remains open; revisit packaging/backend strategy if compatibility
+cannot be established rather than weakening a guard or falling back.
