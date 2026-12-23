@@ -59,14 +59,15 @@ The interface can save and load HTTPS or discovery configurations. Switching
 operations retains the shared TLS version selection and trust settings.
 The Backend control selects Go (the default) or OpenSSL for either operation.
 The standard build uses Go only. An experimental Linux cgo build may run
-OpenSSL **default-offer discovery and HTTPS GET** with system trust and hostname/IP
-verification. OpenSSL HTTPS advertises HTTP/2 and HTTP/1.1, uses the negotiated
+OpenSSL **default-offer discovery and HTTPS GET** with system, system plus custom,
+or custom-only trust and hostname/IP verification. Explicit unverified mode
+disables verification with a warning. OpenSSL HTTPS advertises HTTP/2 and HTTP/1.1, uses the negotiated
 ALPN (or HTTP/1.1 when ALPN is absent), and reports it. HTTP/2 over TLS 1.2
 is supported with ECDHE RSA or ECDSA AES-GCM or ChaCha20-Poly1305 suites;
 other TLS 1.2 suites are explicitly refused for HTTP/2 after the handshake.
 An OpenSSL write requiring further TLS input is also refused, not retried
-with another backend. This experimental path does not establish release readiness. Explicit TLS selections,
-custom trust and verification opt-out fail locally. There is no automatic fallback to Go. The
+with another backend. This experimental path does not establish release readiness.
+Explicit TLS selections fail locally. There is no automatic fallback to Go. The
 selected backend is saved and restored; files missing a backend or containing
 an unknown backend are rejected.
 
@@ -78,8 +79,8 @@ libraries are missing; install the matching libraries or use the Go-only build.
 The experimental build requires the runtime libcrypto version to match its
 headers exactly, requires the resolved libssl and libcrypto paths to be in the
 same directory, reports both paths and their loaded ELF build IDs, validates
-a restricted OpenSSL configuration and loads system trust. It refuses an
-empty eagerly loaded trust store. It constrains the offer to TLS 1.2–1.3
+a restricted OpenSSL configuration and loads system trust when selected. It refuses an
+empty eagerly loaded system trust store. It constrains the offer to TLS 1.2–1.3
 without weakening a stricter configured protocol range.
 Before contacting the target, an in-process controlled TLS 1.3 handshake
 checks the peer-signature-name API against a known signature; its temporary

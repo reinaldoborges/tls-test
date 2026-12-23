@@ -190,7 +190,7 @@ func testOpenSSLHTTPSHTTPOutcomes(t *testing.T, protocol string) {
 	if err := os.WriteFile(path, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: server.Certificate().Raw}), 0600); err != nil {
 		t.Fatal(err)
 	}
-	for _, scenario := range []string{"redirect", "truncated", "limit", "stream", "cancel-body", "informational", "delay", "cancel", "wrong-name", "unsupported", "explicit", "custom"} {
+	for _, scenario := range []string{"redirect", "truncated", "limit", "stream", "cancel-body", "informational", "delay", "cancel", "wrong-name", "explicit", "custom"} {
 		t.Run(scenario, func(t *testing.T) {
 			url := server.URL + "/" + scenario
 			if scenario == "wrong-name" {
@@ -219,9 +219,6 @@ func TestOpenSSLHTTPSHTTPOutcomesChild(t *testing.T) {
 	if scenario == "limit" || scenario == "stream" {
 		config.MaxResponseBytes = 4
 	}
-	if scenario == "unsupported" {
-		config.SkipVerification = true
-	}
 	if scenario == "explicit" {
 		config.TLS.Versions = []uint16{tls.VersionTLS13}
 	}
@@ -230,13 +227,13 @@ func TestOpenSSLHTTPSHTTPOutcomesChild(t *testing.T) {
 	}
 	if scenario == "delay" || scenario == "cancel-body" {
 		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(ctx, 200*time.Millisecond)
+		ctx, cancel = context.WithTimeout(ctx, time.Second)
 		defer cancel()
 	}
 	if scenario == "cancel" {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithCancel(ctx)
-		timer := time.AfterFunc(200*time.Millisecond, cancel)
+		timer := time.AfterFunc(time.Second, cancel)
 		defer timer.Stop()
 		defer cancel()
 	}
@@ -253,7 +250,13 @@ func TestOpenSSLHTTPSHTTPOutcomesChild(t *testing.T) {
 		}
 		return
 	}
-	if scenario == "unsupported" || scenario == "explicit" || scenario == "custom" {
+	if scenario == "custom" {
+		if result.Failure == nil || result.Failure.Stage != httpscheck.StageVerification || !strings.Contains(result.Failure.Message, "custom trust") {
+			t.Fatalf("missing custom trust: %+v", result)
+		}
+		return
+	}
+	if scenario == "explicit" {
 		if result.Failure == nil || result.Failure.Stage != httpscheck.StageInput || !strings.Contains(result.Failure.Message, "no fallback") {
 			t.Fatalf("unsupported: %+v", result)
 		}

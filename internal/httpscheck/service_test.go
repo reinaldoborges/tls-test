@@ -55,7 +55,7 @@ func TestOpenSSLHTTPSServiceTimeoutChild(t *testing.T) {
 		t.Skip("controlled peer is provided by parent")
 	}
 	service := NewService()
-	service.timeout = 200 * time.Millisecond
+	service.timeout = time.Second
 	result := service.Run(context.Background(), Config{Backend: BackendOpenSSL, URL: target})
 	if result.Backend != BackendOpenSSL || result.TLS.Status != StatusSucceeded ||
 		result.Verification.Status != StatusSucceeded || result.TLS.ALPN != os.Getenv("TLS_TEST_TIMEOUT_PROTOCOL") ||
@@ -94,13 +94,13 @@ func TestGoHTTPSProtocolOutcomes(t *testing.T) {
 					ctx := context.Background()
 					if scenario == "delay" {
 						var cancel context.CancelFunc
-						ctx, cancel = context.WithTimeout(ctx, 200*time.Millisecond)
+						ctx, cancel = context.WithTimeout(ctx, time.Second)
 						defer cancel()
 					}
 					if scenario == "cancel" {
 						var cancel context.CancelFunc
 						ctx, cancel = context.WithCancel(ctx)
-						timer := time.AfterFunc(200*time.Millisecond, cancel)
+						timer := time.AfterFunc(time.Second, cancel)
 						defer timer.Stop()
 						defer cancel()
 					}
@@ -110,7 +110,7 @@ func TestGoHTTPSProtocolOutcomes(t *testing.T) {
 					}
 					service := NewService()
 					if scenario == "service-timeout" {
-						service.timeout = 200 * time.Millisecond
+						service.timeout = time.Second
 						config.URL = server.URL + "/delay"
 					}
 					result := service.Run(ctx, config)

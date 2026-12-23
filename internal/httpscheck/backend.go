@@ -40,9 +40,5 @@ func ValidateOpenSSLDiscoveryConfig(config DiscoveryConfig) error {
 		opts.SignatureSchemes != nil || opts.DisableHybrid || opts.AllowLegacy || opts.AllowInsecureCiphers {
 		return fmt.Errorf("OpenSSL currently supports only the default TLS offer; no fallback to Go")
 	}
-	if config.Config.SkipVerification || config.Config.CustomCARequested ||
-		config.Config.TrustOnlyCustomRoots || len(config.Config.AdditionalCAPEM) != 0 {
-		return fmt.Errorf("OpenSSL currently requires system trust and hostname verification; no fallback to Go")
-	}
 	return nil
 }

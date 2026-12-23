@@ -191,8 +191,6 @@ func TestOpenSSLUnsupportedOptionsFailBeforeNetworking(t *testing.T) {
 		"explicit version": func(c *httpscheck.DiscoveryConfig) {
 			c.DefaultVersions, c.Versions = false, []uint16{tls.VersionTLS13}
 		},
-		"unverified":   func(c *httpscheck.DiscoveryConfig) { c.Config.SkipVerification = true },
-		"custom trust": func(c *httpscheck.DiscoveryConfig) { c.Config.CustomCARequested = true },
 	} {
 		t.Run(name, func(t *testing.T) {
 			listener, err := net.Listen("tcp", "127.0.0.1:0")
