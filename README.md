@@ -21,3 +21,5 @@ checks, ARM64, trust, TLS/PQC limitations, privacy, and build details.
 **Release is not verified:** native Linux ARM64 execution and workflow gates
 remain unmet. See [release evidence](docs/evidence/issue-18-release-validation.md)
 and [PQC interoperability evidence](docs/evidence/issue-14-pqc-interoperability.md).
+An unreleased [ARM64 image candidate](docs/arm64-image.md) has additional native
+validation and backend implementation blockers.
