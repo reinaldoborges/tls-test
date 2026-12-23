@@ -157,34 +157,91 @@ func (m *model) size() (int, int) {
 
 func (m *model) bodyHeight() int {
 	_, h := m.size()
-	return max(1, h-11)
+	return max(1, h-9)
 }
 
 func (m *model) boxStyle(focused bool) lipgloss.Style {
 	style := lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).Padding(0, 1)
 	if !m.noColor {
-		style = style.BorderForeground(lipgloss.Color("8"))
+		style = style.BorderForeground(lipgloss.Color("#34475e")).
+			Background(lipgloss.Color("#142033")).Foreground(lipgloss.Color("#dce6f2"))
 	}
 	if focused {
 		style = style.Bold(true)
 		if !m.noColor {
-			style = style.BorderForeground(lipgloss.Color("6")).
-				Background(lipgloss.Color("6")).Foreground(lipgloss.Color("0"))
+			style = style.BorderForeground(lipgloss.Color("#67e8f9")).
+				Background(lipgloss.Color("#67e8f9")).Foreground(lipgloss.Color("#0b1725"))
 		}
 	}
 	return style
 }
 
+func (m *model) buttonStyle(id string, focused bool) lipgloss.Style {
+	style := m.boxStyle(false)
+	if !m.noColor {
+		style = style.Background(lipgloss.Color("#1d3048"))
+		if id == "start" {
+			style = style.Bold(true).Background(lipgloss.Color("#67e8f9")).
+				Foreground(lipgloss.Color("#0b1725")).BorderForeground(lipgloss.Color("#67e8f9"))
+		} else if id == "cancel" {
+			style = style.Foreground(lipgloss.Color("#fca5a5")).
+				BorderForeground(lipgloss.Color("#ad5266")).Background(lipgloss.Color("#332234"))
+		}
+	}
+	if focused {
+		style = style.Bold(true)
+		if !m.noColor && id != "start" {
+			style = style.BorderForeground(lipgloss.Color("#67e8f9")).
+				Foreground(lipgloss.Color("#a5f3fc")).Background(lipgloss.Color("#234259"))
+		}
+	}
+	return style
+}
+
+func (m *model) field(label, value string, input bool) string {
+	style := lipgloss.NewStyle().Padding(0, 1)
+	if input {
+		w, _ := m.size()
+		style = style.Width(max(12, w-24))
+	}
+	if !m.noColor {
+		style = style.Background(lipgloss.Color("#22354d")).Foreground(lipgloss.Color("#edf5ff"))
+	}
+	if !input {
+		value += "  v"
+	}
+	return m.style(fmt.Sprintf("%-14s", label), "muted") + style.Render(value)
+}
+
+func (m *model) modeLabel(o offer) string {
+	label := fmt.Sprintf("%-23s", o.name)
+	for _, mode := range []string{"Default", "Explicit"} {
+		text := " " + mode + " "
+		style := lipgloss.NewStyle()
+		if mode == o.mode {
+			text = "[" + mode + "]"
+			style = style.Bold(true)
+			if !m.noColor {
+				style = style.Background(lipgloss.Color("#234259")).Foreground(lipgloss.Color("#67e8f9"))
+			}
+		} else if !m.noColor {
+			style = style.Foreground(lipgloss.Color("#8196b1"))
+		}
+		label += style.Render(text) + " "
+	}
+	return label
+}
+
 func (m *model) style(s string, kind string) string {
 	st := lipgloss.NewStyle()
 	if !m.noColor {
-		palette := map[string]string{"accent": "6", "muted": "8", "error": "1", "good": "2"}
+		palette := map[string]string{"accent": "#67e8f9", "muted": "#91a4bc", "error": "#fca5a5", "good": "#6ee7b7", "warning": "#fcd88d"}
 		if c, ok := palette[kind]; ok {
 			st = st.Foreground(lipgloss.Color(c))
 		}
 	}
 	if kind == "accent" {
-		st = st.Bold(true).Underline(true)
+		st = st.Bold(true)
 	}
 	return st.Render(s)
 }
@@ -202,7 +259,7 @@ func action(id, text string) row {
 	}
 	return row{id: id, text: text, kind: kind}
 }
-func heading(text string) row { return row{text: "\n" + text, kind: "accent"} }
+func heading(text string) row { return row{text: text, kind: "heading"} }
 func mark(b bool) string {
 	if b {
 		return "[x]"
@@ -280,29 +337,32 @@ func (m *model) offerStatus(i int) string {
 
 func (m *model) configRows() []row {
 	c := m.config
-	r := []row{heading("TEST / TARGET"), action("operation", "Operation: "+c.operation), action("backend", "Backend: "+c.backend),
-		action("target", "HTTPS URL: "+m.inputView("target", c.target)), heading("TRUST"), action("trust", "Trust policy: "+c.trust)}
+	r := []row{heading("Test / target"), action("operation", m.field("Operation", c.operation, false)), action("backend", m.field("Backend", c.backend, false)),
+		action("target", m.field("HTTPS URL", m.inputView("target", c.target), true)), heading("Trust"), action("trust", m.field("Trust policy", c.trust, false))}
 	ca := c.ca
 	if ca == "" {
 		ca = "No custom CA material"
 	}
-	r = append(r, info("CA source: "+ca), action("ca", "Replace CA from file (simulated)"))
+	r = append(r, info(m.style(fmt.Sprintf("%-15s", "CA source"), "muted")+ca), action("ca", "Replace CA from file"))
 	if c.trust == "System" || c.trust == "Unverified" {
 		r = append(r, info("INACTIVE: current trust policy does not use custom CA material."))
 	}
-	r = append(r, heading("TLS OFFERS - mode is always visible"))
+	r = append(r, heading("TLS offers"))
 	for i, o := range c.offers {
-		r = append(r, action(fmt.Sprintf("mode:%d", i), o.name+" mode: [ "+o.mode+" ]"),
-			action(fmt.Sprintf("edit:%d", i), "Edit selections: "+strings.Join(o.values, ", ")),
-			info(m.offerStatus(i)))
+		r = append(r, action(fmt.Sprintf("mode:%d", i), m.modeLabel(o)),
+			action(fmt.Sprintf("edit:%d", i), fmt.Sprintf("Edit selections (%d)", len(o.values))))
+		if len(o.values) > 0 {
+			r = append(r, info("Selected: "+strings.Join(o.values, ", ")))
+		}
+		r = append(r, info(m.offerStatus(i)))
 	}
-	r = append(r, heading("POLICY OPTIONS"),
+	r = append(r, heading("Policy options"),
 		action("legacy", mark(c.legacy)+" Allow legacy versions"),
 		action("insecure", mark(c.insecure)+" Allow insecure suites"),
 		action("hybrid", mark(c.hybrid)+" Disable hybrid groups"),
 		info("CURRENT RULES: some suite checks use the legacy opt-in; toggles are stored separately. No policy-engine fix is simulated."),
-		heading("CONFIGURATION FILE / ACTIONS"),
-		action("path", "File: "+m.inputView("path", c.path)), action("save", "Save configuration"), action("load", "Load configuration"), action("start", "Start run"),
+		heading("Configuration / actions"),
+		action("path", m.field("File", m.inputView("path", c.path), true)), action("save", "Save configuration"), action("load", "Load configuration"), action("start", "Start run"),
 		info("Discovery limits (read-only): 32 attempts; 30s overall; 5s/attempt."),
 		info("Compatibility: imported range/discovery constraints use existing normalization; internal flags are not editable."))
 	return r
@@ -313,7 +373,7 @@ func (m *model) executionRows() []row {
 	if m.running() {
 		activity = m.spin.View() + " "
 	}
-	r := []row{heading(activity + "EXECUTION - " + m.state),
+	r := []row{heading(activity + "Execution"),
 		info(fmt.Sprintf("Run %d | Elapsed %ds | Scenario: %s", m.run, m.elapsed, m.scenario))}
 	if m.run > 0 {
 		r = append(r, info("Snapshot: "+m.snapshot.operation+" / "+m.snapshot.backend+" / "+m.snapshot.target))
@@ -327,7 +387,7 @@ func (m *model) executionRows() []row {
 	if m.running() {
 		r = append(r, action("cancel", "Cancel run [Ctrl+X]"), action("complete", "SIMULATION: deliver terminal result now [F8]"))
 	}
-	r = append(r, heading("DIAGNOSTIC EVENTS"),
+	r = append(r, heading("Diagnostic events"),
 		action("follow", fmt.Sprintf("Follow latest: %v | Unread %d | Discarded %d", m.follow, m.unread, m.discarded)),
 		info("Events only. No raw traffic, query/header values, body contents, or CA material."))
 	for _, line := range m.logs {
@@ -363,7 +423,7 @@ func (m *model) markdown(s string, width int) string {
 func (m *model) reportRows(width int) []row {
 	m.matchRows = nil
 	m.matchCount = 0
-	r := []row{heading("REPORT")}
+	r := []row{heading("Test report")}
 	if m.result == nil {
 		if m.running() {
 			return append(r, info("Current run is pending. Actual report details appear on its terminal result."))
@@ -470,6 +530,17 @@ func (m *model) layout(rows []row) []line {
 	for at := 0; at < len(rows); at++ {
 		r := rows[at]
 		focused := r.id != "" && r.id == m.panels[m.tab].focus && m.dialog == nil
+		if r.kind == "heading" {
+			style := lipgloss.NewStyle().Bold(true).Width(w - 2).
+				BorderStyle(lipgloss.NormalBorder()).BorderBottom(true)
+			if !m.noColor {
+				style = style.Foreground(lipgloss.Color("#dce6f2")).BorderForeground(lipgloss.Color("#34475e"))
+			}
+			for _, text := range strings.Split(style.Render(r.text), "\n") {
+				lines = append(lines, line{text: "  " + text})
+			}
+			continue
+		}
 		if r.kind == "button" {
 			var boxes []string
 			var hits []hit
@@ -488,7 +559,7 @@ func (m *model) layout(rows []row) []line {
 				if active {
 					label = "> " + button.text
 				}
-				boxes = append(boxes, m.boxStyle(active).Width(width).Render(label))
+				boxes = append(boxes, m.buttonStyle(button.id, active).Width(width).Render(label))
 				hits = append(hits, hit{x, x + width, button.id})
 				x += width + 1
 				at = next
@@ -513,7 +584,14 @@ func (m *model) layout(rows []row) []line {
 		}
 		text := r.text
 		if r.kind != "rendered" {
-			text = m.style(text, r.kind)
+			kind := r.kind
+			if r.id == "" && kind == "" {
+				kind = "muted"
+				if strings.HasPrefix(text, "INCOMPLETE") || strings.HasPrefix(text, "UNAVAILABLE") {
+					kind = "warning"
+				}
+			}
+			text = m.style(text, kind)
 		}
 		wrapped := strings.Split(ansi.Wrap(text, max(5, w-len(prefix)), ""), "\n")
 		for i, part := range wrapped {
@@ -888,6 +966,7 @@ func (m *model) inspect() {
 		m.tab+1, m.panels[m.tab].focus, m.run, m.state, m.scenario, m.elapsed, m.completed,
 		m.dirty, m.quitting, len(m.logs), m.discarded, m.unread, m.follow, m.search, m.match+1, m.matchCount)
 	fmt.Fprintf(&text, "Last feedback: %s\n", m.notice)
+	fmt.Fprintf(&text, "Last key received: %s\n", m.lastKey)
 	for _, entry := range []struct {
 		name string
 		c    configuration
@@ -1346,7 +1425,7 @@ func (m *model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 		if msg.Y >= 1 && msg.Y <= 3 && msg.X < 72 {
 			tab := min(2, msg.X/24)
 			m.switchTab(tab)
-		} else if msg.X >= 2 && msg.X < w-2 && msg.Y >= 6 && msg.Y < h-5 {
+		} else if msg.X >= 2 && msg.X < w-2 && msg.Y >= 6 && msg.Y < h-3 {
 			lines := m.layout(m.rows())
 			at := msg.Y - 6 + m.panels[m.tab].offset
 			if at < len(lines) && lines[at].idAt(msg.X-2) != "" {
@@ -1371,7 +1450,7 @@ func (m *model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 		} else {
 			_, h := m.size()
 			w, _ := m.size()
-			if msg.X >= 2 && msg.X < w-2 && msg.Y >= 6 && msg.Y < h-5 {
+			if msg.X >= 2 && msg.X < w-2 && msg.Y >= 6 && msg.Y < h-3 {
 				if msg.Button == tea.MouseWheelUp {
 					m.scroll(-3)
 				} else {
@@ -1434,14 +1513,14 @@ func (m *model) dialogLines() []line {
 		}
 		r = append(r, info(d.message))
 	case "multi":
+		r = r[:1]
 		d.input.SetWidth(max(10, w-12))
 		filter := d.input.Value()
 		if d.editing {
 			filter = inputText(d.input)
 		}
 		r = append(r, action("filter", fmt.Sprintf("Filter [/]: %s | %d selected (including hidden)", filter, len(d.chosen))),
-			info("Up/Down: option | Space: toggle | Enter/Apply: commit | Esc/Cancel: discard"),
-			info("Filter edit: Enter returns to options. Existing mode stays on Config."))
+			info("Up/Down move   Space toggle   Enter apply   Esc cancel"))
 		fallthrough
 	default:
 		options := m.filtered()
@@ -1469,7 +1548,7 @@ func (m *model) dialogLines() []line {
 			}
 		}
 		if d.kind == "multi" {
-			r = append(r, action("apply", "[ Apply selections ]"), action("cancelDialog", "[ Cancel ]"))
+			r = append(r, action("apply", "Apply selections"), action("cancelDialog", "Cancel"))
 		}
 	}
 	lines := m.layout(r)
@@ -1485,7 +1564,7 @@ func (m *model) dialogLines() []line {
 func (m *model) dialogClick(x, y int) tea.Cmd {
 	_, h := m.size()
 	w, _ := m.size()
-	if x < 2 || x >= w-2 || y < 6 || y >= h-5 {
+	if x < 2 || x >= w-2 || y < 6 || y >= h-3 {
 		return nil
 	}
 	lines := m.dialogLines()
@@ -1525,7 +1604,9 @@ func (m *model) View() tea.View {
 		v.AltScreen, v.MouseMode = true, tea.MouseModeCellMotion
 		return v
 	}
-	title := " TLS TEST  /  INTERACTION PROTOTYPE  /  SIMULATED"
+	title := m.style(" TLS TEST", "accent") + m.style("   Interaction prototype", "muted")
+	badge := m.style(" SIMULATED ", "warning")
+	title += strings.Repeat(" ", max(1, w-ansi.StringWidth(title)-ansi.StringWidth(badge))) + badge
 	var tabs []string
 	for i, name := range []string{"F2 Config", "F3 Execution", "F4 Report"} {
 		label := "  " + name
@@ -1541,12 +1622,20 @@ func (m *model) View() tea.View {
 		tabStyle := m.boxStyle(i == m.tab).Width(23)
 		tabs = append(tabs, tabStyle.Render(label))
 	}
-	status := fmt.Sprintf(" %s | Draft changed: %v | ", m.state, m.dirty)
-	if m.running() {
-		status += "CONFIG READ-ONLY"
-	} else {
-		status += "Enter edits focused field / activates action"
+	draft := "Saved draft"
+	if m.dirty {
+		draft = "Unsaved changes"
 	}
+	stateKind := "muted"
+	if m.running() {
+		stateKind = "warning"
+		draft = "Configuration read-only"
+	} else if m.state == "Completed" {
+		stateKind = "good"
+	} else if m.state == "Failed" {
+		stateKind = "error"
+	}
+	status := " " + m.style("[ "+m.state+" ]", stateKind) + "   " + m.style(draft, "muted")
 	lines := m.layout(m.rows())
 	offset := &m.panels[m.tab].offset
 	if m.dialog != nil {
@@ -1555,8 +1644,10 @@ func (m *model) View() tea.View {
 	}
 	bodyHeight := m.bodyHeight()
 	*offset = max(0, min(*offset, max(0, len(lines)-bodyHeight)))
+	position := fmt.Sprintf("%d-%d / %d", *offset+1, min(*offset+bodyHeight, len(lines)), len(lines))
+	status += strings.Repeat(" ", max(1, w-ansi.StringWidth(status)-len(position)-1)) + m.style(position, "muted")
 	var content strings.Builder
-	content.WriteString(ansi.Truncate(m.style(title, "accent"), w, "") + "\n")
+	content.WriteString(ansi.Truncate(title, w, "") + "\n")
 	content.WriteString(lipgloss.JoinHorizontal(lipgloss.Top, tabs[0], " ", tabs[1], " ", tabs[2]) + "\n")
 	content.WriteString(ansi.Truncate(status, w, "") + "\n")
 	var body []string
@@ -1568,22 +1659,50 @@ func (m *model) View() tea.View {
 		}
 	}
 	content.WriteString(m.boxStyle(false).Width(w).Render(strings.Join(body, "\n")) + "\n")
-	footer := []string{
-		fmt.Sprintf(" Lines %d-%d/%d | F1 Help | F5 Scenarios | F9 State | key: %s", *offset+1, min(*offset+bodyHeight, len(lines)), len(lines), m.lastKey),
-		" Tab focus | Enter/Space action | PgUp/Dn scroll | ^X cancel | ^C quit",
-		" " + m.notice,
-		fmt.Sprintf(" STATE: tab=%d focus=%s run=%d state=%s log=%d unread=%d search=%q", m.tab+1, m.panels[m.tab].focus, m.run, m.state, len(m.logs), m.unread, m.search),
-	}
+	footer := []string{m.style(" "+m.footerHint(), "muted"), " " + m.notice}
 	for i, s := range footer {
 		content.WriteString(ansi.Truncate(s, w, ""))
 		if i < len(footer)-1 {
 			content.WriteByte('\n')
 		}
 	}
-	v := tea.NewView(content.String())
+	surface := lipgloss.NewStyle().Width(w)
+	if !m.noColor {
+		surface = surface.Background(lipgloss.Color("#0b1321")).Foreground(lipgloss.Color("#dce6f2"))
+	}
+	v := tea.NewView(surface.Render(content.String()))
 	v.AltScreen, v.MouseMode = true, tea.MouseModeCellMotion
 	v.KeyboardEnhancements.ReportAllKeysAsEscapeCodes = true
+	if !m.noColor {
+		v.BackgroundColor = lipgloss.Color("#0b1321")
+		v.ForegroundColor = lipgloss.Color("#dce6f2")
+	}
 	return v
+}
+
+func (m *model) footerHint() string {
+	if m.dialog != nil {
+		if m.dialog.editing && m.dialog.kind != "input" {
+			return "Type to edit   Enter return to options   Esc leave input"
+		}
+		switch m.dialog.kind {
+		case "input":
+			return "Type to edit   Enter apply   Esc cancel"
+		case "help", "inspect":
+			return "PgUp/Dn scroll   Enter/Esc return"
+		default:
+			return "Arrows choose   Space toggle   Enter apply   Esc cancel"
+		}
+	}
+	hint := "Tab focus  Enter action  PgUp/Dn scroll"
+	if m.running() {
+		hint = "^X Cancel  F8 Simulate result"
+	} else if m.tab == 0 && (m.panels[0].focus == "target" || m.panels[0].focus == "path") {
+		hint = "Type to edit  Tab next"
+	} else if m.tab == 2 {
+		hint = "/ Search  n/N match  PgUp/Dn scroll"
+	}
+	return hint + " | F1 Help F5 Demo F9 State | ^C Quit"
 }
 
 func main() {
