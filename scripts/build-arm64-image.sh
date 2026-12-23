@@ -19,6 +19,13 @@ if [ -n "$(git -C "$root" status --porcelain)" ]; then
 fi
 revision=$(git -C "$root" rev-parse HEAD)
 
-exec docker build --no-cache --platform linux/arm64 --file "$root/Dockerfile.arm64" \
+mkdir -p "$root/.tmp"
+archive="$root/.tmp/arm64-build-$$.tar"
+[ ! -e "$archive" ] || { echo "Refusing to overwrite $archive." >&2; exit 1; }
+cleanup() { rm -f "$archive"; }
+trap cleanup EXIT
+trap 'exit 1' HUP INT TERM
+git -C "$root" archive --format=tar --output="$archive" "$revision"
+docker build --no-cache --platform linux/arm64 --file Dockerfile.arm64 \
 	--build-arg "VCS_REF=$revision" \
-	--tag "${IMAGE:-tls-test:arm64}" "$root"
+	--tag "${IMAGE:-tls-test:arm64}" - < "$archive"

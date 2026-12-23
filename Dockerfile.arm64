@@ -23,7 +23,10 @@ COPY go.mod go.sum ./
 RUN go mod download
 COPY . .
 RUN go build -mod=readonly -trimpath -tags openssl -o /out/tls-test ./cmd/tls-test \
-    && go test -mod=readonly -tags openssl -c -o /out/httpscheck.test ./internal/httpscheck
+    && go test -mod=readonly -tags openssl -c -o /out/httpscheck.test ./internal/httpscheck \
+    && go test -mod=readonly -tags openssl -c -o /out/cmd.test ./cmd/tls-test \
+    && { go version -m /out/tls-test; go env GOOS GOARCH; gcc --version | head -n 1; \
+         sha256sum go.mod go.sum /work/openssl.tar.gz; } > /out/build-provenance.txt
 
 FROM debian:bookworm-slim@sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c AS trust
 # Snapshot inputs are immutable. Rebuild with a newer snapshot to update the CA store.
@@ -35,7 +38,6 @@ RUN rm -f /etc/apt/sources.list.d/debian.sources \
        > /etc/apt/sources.list \
     && apt-get -o Acquire::Check-Valid-Until=false -o APT::Update::Error-Mode=any update \
     && apt-get install -y --no-install-recommends ca-certificates \
-    && ln -s certs/ca-certificates.crt /etc/ssl/cert.pem \
     && dpkg-query -W ca-certificates > /ca-certificates-version.txt \
     && rm -rf /var/lib/apt/lists/*
 
@@ -47,7 +49,7 @@ LABEL org.opencontainers.image.source="https://github.com/reinaldoborges/tls-tes
       org.opencontainers.image.description="TLS Test with OpenSSL 3.5.7; native Linux ARM64"
 
 COPY --from=trust /etc/ssl/certs/ /etc/ssl/certs/
-COPY --from=trust /etc/ssl/cert.pem /etc/ssl/cert.pem
+RUN ln -s certs/ca-certificates.crt /etc/ssl/cert.pem
 COPY --from=trust /usr/share/ca-certificates/ /usr/share/ca-certificates/
 COPY --from=trust /usr/share/doc/ca-certificates/copyright /usr/share/doc/tls-test/ca-certificates-copyright
 COPY --from=trust /ca-certificates-version.txt /usr/share/doc/tls-test/ca-certificates-version.txt
@@ -56,12 +58,15 @@ COPY --from=build /opt/tls-test/openssl/lib/libcrypto.so.3 /opt/tls-test/openssl
 COPY --from=build /opt/tls-test/openssl/bin/openssl /opt/tls-test/openssl/bin/openssl
 COPY --from=build /out/tls-test /usr/local/bin/tls-test
 COPY --from=build /out/openssl-LICENSE.txt /usr/share/doc/tls-test/openssl-LICENSE.txt
+COPY --from=build /out/build-provenance.txt /usr/share/doc/tls-test/build-provenance.txt
 COPY LICENSE /usr/share/doc/tls-test/LICENSE.txt
 
 # Exercise the compiled test against the actual runtime filesystem and trust store.
 RUN --mount=type=bind,from=build,source=/out/httpscheck.test,target=/httpscheck.test \
+    --mount=type=bind,from=build,source=/out/cmd.test,target=/cmd.test \
     mkdir /work && TMPDIR=/work /httpscheck.test -test.v \
-      -test.run='^(TestOpenSSLDiscovery(UsesSystemTrust|RejectsUntrustedPeer)|TestOpenSSLInvalidProviderConfigurationFailsClosed)$' \
+      -test.run='^(TestOpenSSLDiscovery(UsesSystemTrust|RejectsUntrustedPeer)|TestOpenSSLInvalidProviderConfigurationFailsClosed|TestOpenSSLUnsupportedOptionsFailBeforeNetworking)$' \
+    && TMPDIR=/work /cmd.test -test.v -test.run='^TestImageCheck' \
     && rm -rf /work
 
 ENTRYPOINT ["/usr/local/bin/tls-test"]

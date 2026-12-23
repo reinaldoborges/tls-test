@@ -14,18 +14,39 @@ checkout, run:
 ```sh
 ./scripts/build-arm64-image.sh
 ./scripts/diagnose-arm64-image.sh
+./scripts/validate-arm64-image.sh --implemented-only
 docker run --rm -it tls-test:arm64
 ```
 
-Set `IMAGE` for another local tag. The build script refuses emulation, a remote
-non-ARM64 daemon and a dirty checkout. It embeds the source revision as an OCI
-label and disables build caching so its tests are run. Save the build log,
-`docker image inspect` output, image digest, host and
-Docker versions, and diagnostic output as evidence. The build runs controlled
+Set `IMAGE` for another local tag. The build script requires both the host and
+Docker daemon to report ARM64 and refuses a dirty checkout. Architecture
+strings alone do not exclude full-system emulation: independently record
+native hardware/runner evidence. The script embeds the source revision as an
+OCI label and disables build caching so its tests are run. Save the build log,
+`docker image inspect` output, image digest, host and Docker versions, and
+diagnostic output as evidence. The build runs controlled
 OpenSSL discovery tests in the runtime filesystem; these exercise trust,
 runtime identity, peer-signature-name behavior and invalid provider
-configuration. They do not replace testing the actual application workflow on
-the native release image or the full #46 validation matrix.
+configuration, and reject unsupported options before networking. The build
+context is a Git archive of the recorded revision, excluding ignored local files.
+
+The validation script requires the image's source revision to match a clean
+checkout, uses its immutable local image ID, and exercises the actual packaged
+executable with networking disabled except loopback. It appends a controlled
+fixture root to a copy of the image CA bundle in a disposable container, then
+checks Go HTTPS and OpenSSL discovery through the default trust paths. It also
+checks Go custom-only trust using a different root, a TLS-1.3-minimum OpenSSL
+policy against the peer-observed ClientHello, and fail-closed handling of an
+explicitly missing provider. It records
+the app's Go architecture/version, OpenSSL identity and ELF build IDs and
+verifies the observed signature name. The fixture CA and key are publicly
+known; never add them to a real trust store. The modified bundle exists only in
+the disposable container and never changes the image or host trust.
+
+`--implemented-only` returns success for those implemented checks while
+explicitly reporting skipped release requirements. Without that option the
+script fails after the checks to prevent interpreting partial evidence as
+release approval. Neither mode substitutes for the full #46 validation matrix.
 
 `diagnose-arm64-image.sh` reports the image ID, revision, runtime architecture,
 linked library paths and OpenSSL version and providers. The app reports its
@@ -36,6 +57,9 @@ private libraries through the ARM64 loader; it does not prove which libraries
 another process loaded. A missing shared dependency can prevent the application
 from starting at all; run the diagnostic script and rebuild or replace the
 image, rather than modifying the host's libraries or loader configuration.
+The image includes build-tool/module provenance and the CA package version
+under `/usr/share/doc/tls-test`; diagnostics print these and SHA-256 hashes of
+the app, libraries and original CA bundle.
 
 ## Trust and policy
 
