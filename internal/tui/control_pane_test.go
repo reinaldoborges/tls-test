@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -1074,6 +1075,108 @@ func TestControlPaneHTTPSFixtureUsesExistingServiceSemantics(t *testing.T) {
 	}
 	if result := model.result; result == nil || result.Verification.Status != httpscheck.StatusSucceeded {
 		t.Fatalf("fixture trust verification did not succeed: %+v", result)
+	}
+}
+
+func TestControlPaneHTTPSFixtureTabJourney(t *testing.T) {
+	requestStarted := make(chan struct{})
+	releaseRequest := make(chan struct{})
+	var releaseOnce sync.Once
+	release := func() { releaseOnce.Do(func() { close(releaseRequest) }) }
+	fixture := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		close(requestStarted)
+		<-releaseRequest
+		w.WriteHeader(http.StatusAccepted)
+	}))
+	defer fixture.Close()
+	defer release()
+
+	caPath := filepath.Join(controlPaneTestDirectory(t), "fixture-ca.pem")
+	fixtureCA := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: fixture.Certificate().Raw})
+	if err := os.WriteFile(caPath, fixtureCA, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	model := NewControlPaneModel(httpscheck.NewService())
+	model, _ = pasteControlPaneText(t, model, fixture.URL+"/tab-journey")
+	for range 9 {
+		model, _ = pressControlPaneKey(t, model, tea.KeyTab)
+	}
+	model, _ = pressControlPaneKey(t, model, tea.KeyEnter)
+	model, _ = pressControlPaneKey(t, model, tea.KeyTab)
+	model, _ = pasteControlPaneText(t, model, caPath)
+	for range 3 {
+		model, _ = pressControlPaneKey(t, model, tea.KeyTab)
+	}
+	select {
+	case <-requestStarted:
+		t.Fatal("request started before the Start action")
+	default:
+	}
+	model, command := pressControlPaneKey(t, model, tea.KeyEnter)
+	if command == nil {
+		t.Fatalf("Start did not schedule the HTTPS request: %s", model.View().Content)
+	}
+	batch, ok := command().(tea.BatchMsg)
+	if !ok || len(batch) < 2 {
+		t.Fatal("Start did not schedule the spinner and HTTPS commands")
+	}
+	done := make(chan tea.Msg, 1)
+	go func() { done <- batch[len(batch)-1]() }()
+	select {
+	case <-requestStarted:
+	case <-time.After(5 * time.Second):
+		t.Fatal("HTTPS fixture did not receive the request")
+	}
+
+	assertTabs := func(view string) {
+		t.Helper()
+		for _, tab := range []string{"F2 Config", "F3 Execution", "F4 Report"} {
+			if !strings.Contains(view, tab) {
+				t.Fatalf("persistent tab %q missing: %s", tab, view)
+			}
+		}
+	}
+	for _, tab := range []struct {
+		key     rune
+		marker  string
+		content string
+	}{
+		{tea.KeyF2, "* F2 Config", "Running one HTTPS GET"},
+		{tea.KeyF3, "* F3 Execution", "Running one bounded HTTPS GET"},
+		{tea.KeyF4, "* F4 Report", "No HTTPS test report yet"},
+		{tea.KeyF2, "* F2 Config", "Running one HTTPS GET"},
+	} {
+		model, _ = pressControlPaneKey(t, model, tea.KeyPressMsg{Code: tab.key})
+		view := ansi.Strip(model.View().Content)
+		assertTabs(view)
+		if !strings.Contains(view, tab.marker) || !strings.Contains(view, tab.content) {
+			t.Fatalf("active request: %s tab not selected or content missing: %s", tab.marker, view)
+		}
+	}
+
+	release()
+	select {
+	case message := <-done:
+		next, _ := model.Update(message)
+		model = next.(ControlPaneModel)
+	case <-time.After(5 * time.Second):
+		t.Fatal("HTTPS request did not complete")
+	}
+	view := ansi.Strip(model.View().Content)
+	assertTabs(view)
+	if !strings.Contains(view, "* F2 Config") {
+		t.Fatalf("completion changed the selected tab: %s", view)
+	}
+	model, _ = pressControlPaneKey(t, model, tea.KeyPressMsg{Code: tea.KeyF3})
+	if view := ansi.Strip(model.View().Content); !strings.Contains(view, "* F3 Execution") {
+		t.Fatalf("Execution tab unavailable after completion: %s", view)
+	}
+	model, _ = pressControlPaneKey(t, model, tea.KeyPressMsg{Code: tea.KeyF4})
+	if view := ansi.Strip(model.View().Content); !strings.Contains(view, "* F4 Report") ||
+		!strings.Contains(view, "HTTP: succeeded (202)") ||
+		!strings.Contains(view, fixture.URL+"/tab-journey") {
+		t.Fatalf("Report did not show the actual fixture outcome: %s", view)
 	}
 }
 

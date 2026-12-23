@@ -59,6 +59,28 @@ func TestControlPaneTabsSupportFunctionKeysAndFocusedKeyboardNavigation(t *testi
 	}
 }
 
+func TestPlainTextKeepsTabFocusAndOutcomesDistinct(t *testing.T) {
+	model := NewControlPaneModel(&controlPaneTestService{})
+	model.width, model.height = 80, 25
+	plain := ansi.Strip(model.View().Content)
+	if !strings.Contains(plain, "* F2 Config") {
+		t.Fatalf("plain rendering does not mark the active tab: %s", plain)
+	}
+
+	model, _ = pressControlPaneKey(t, model, tea.KeyPressMsg{Code: tea.KeyTab, Mod: tea.ModShift})
+	plain = ansi.Strip(model.View().Content)
+	if !strings.Contains(plain, "> * F2 Config") {
+		t.Fatalf("plain rendering does not distinguish tab focus from active state: %s", plain)
+	}
+
+	model.selectArea(controlPaneReport)
+	model.result = &httpscheck.Result{HTTP: httpscheck.HTTPResult{Status: httpscheck.StatusSucceeded}}
+	plain = ansi.Strip(model.View().Content)
+	if !strings.Contains(plain, "Outcome: HTTPS test completed") {
+		t.Fatalf("plain rendering omitted the report outcome: %s", plain)
+	}
+}
+
 func TestPageKeysScrollTheActivePaneWithoutChangingFocus(t *testing.T) {
 	model := NewControlPaneModel(&controlPaneTestService{})
 	model.catalog = true
@@ -226,6 +248,12 @@ func TestControlPaneMouseCanFocusAFieldAndActivateStart(t *testing.T) {
 	}
 	if model.input.Position() != 5 {
 		t.Fatalf("clicking the URL field did not place the native cursor: %d", model.input.Position())
+	}
+	next, _ = model.Update(tea.MouseClickMsg{X: 34, Y: urlRow, Button: tea.MouseLeft})
+	model = next.(ControlPaneModel)
+	model, _ = pressControlPaneKey(t, model, tea.KeyPressMsg{Code: 'x', Text: "x"})
+	if model.input.Value() != "https://127.0.0.1/x" {
+		t.Fatalf("native editing did not insert at the mouse-positioned cursor: %q", model.input.Value())
 	}
 
 	model = focusControlPaneStart(t, model)

@@ -566,18 +566,10 @@ func (m ControlPaneModel) updateMouseClick(message tea.MouseClickMsg) (tea.Model
 		}
 		return m, nil
 	}
-	if m.width < controlPaneMinimumWidth || m.height < controlPaneMinimumHeight ||
-		mouse.X < 2 || mouse.X >= m.width-2 || mouse.Y < 6 || mouse.Y >= m.height-4 {
+	line, ok := m.mouseContentLine(mouse)
+	if !ok {
 		return m, nil
 	}
-	rows := max(4, m.height-12)
-	content := m.visibleAreaContent(rows, max(1, m.width-12))
-	lines := strings.Split(ansi.Strip(content), "\n")
-	lineIndex := mouse.Y - 6
-	if lineIndex < 0 || lineIndex >= len(lines) {
-		return m, nil
-	}
-	line := lines[lineIndex]
 	switch m.area {
 	case controlPaneConfig:
 		if m.running {
@@ -601,18 +593,26 @@ func (m ControlPaneModel) updateMouseClick(message tea.MouseClickMsg) (tea.Model
 	return m, nil
 }
 
-func (m ControlPaneModel) updateSelectorMouseClick(mouse tea.Mouse) (tea.Model, tea.Cmd) {
-	if mouse.Y < 6 || mouse.Y >= m.height-4 || mouse.X < 2 || mouse.X >= m.width-2 {
-		return m, nil
+func (m ControlPaneModel) mouseContentLine(mouse tea.Mouse) (string, bool) {
+	if m.width < controlPaneMinimumWidth || m.height < controlPaneMinimumHeight ||
+		mouse.X < 2 || mouse.X >= m.width-2 || mouse.Y < 6 || mouse.Y >= m.height-4 {
+		return "", false
 	}
 	rows := max(4, m.height-12)
 	content := m.visibleAreaContent(rows, max(1, m.width-12))
 	lines := strings.Split(ansi.Strip(content), "\n")
 	row := mouse.Y - 6
 	if row < 0 || row >= len(lines) {
+		return "", false
+	}
+	return lines[row], true
+}
+
+func (m ControlPaneModel) updateSelectorMouseClick(mouse tea.Mouse) (tea.Model, tea.Cmd) {
+	line, ok := m.mouseContentLine(mouse)
+	if !ok {
 		return m, nil
 	}
-	line := lines[row]
 	s := m.selector
 	if clickInText(line, mouse.X, "Filter:") || strings.Contains(line, "type to filter choices") {
 		filterIndex := strings.Index(line, "Filter: ")
@@ -653,17 +653,10 @@ func (m ControlPaneModel) updateSelectorMouseClick(mouse tea.Mouse) (tea.Model, 
 }
 
 func (m ControlPaneModel) updatePersistenceMouseClick(mouse tea.Mouse) (tea.Model, tea.Cmd) {
-	if mouse.Y < 6 || mouse.Y >= m.height-4 || mouse.X < 2 || mouse.X >= m.width-2 {
+	line, ok := m.mouseContentLine(mouse)
+	if !ok {
 		return m, nil
 	}
-	rows := max(4, m.height-12)
-	content := m.visibleAreaContent(rows, max(1, m.width-12))
-	lines := strings.Split(ansi.Strip(content), "\n")
-	row := mouse.Y - 6
-	if row < 0 || row >= len(lines) {
-		return m, nil
-	}
-	line := lines[row]
 	if m.persistence.mode == persistenceConfirmOverwrite {
 		if clickInText(line, mouse.X, "[ Overwrite ]") {
 			next, command := m.Model.updatePersistence(tea.KeyPressMsg{Code: tea.KeyEnter})
@@ -686,17 +679,10 @@ func (m ControlPaneModel) updatePersistenceMouseClick(mouse tea.Mouse) (tea.Mode
 }
 
 func (m ControlPaneModel) updateExportMouseClick(mouse tea.Mouse) (tea.Model, tea.Cmd) {
-	if mouse.Y < 6 || mouse.Y >= m.height-4 || mouse.X < 2 || mouse.X >= m.width-2 {
+	line, ok := m.mouseContentLine(mouse)
+	if !ok {
 		return m, nil
 	}
-	rows := max(4, m.height-12)
-	content := m.visibleAreaContent(rows, max(1, m.width-12))
-	lines := strings.Split(ansi.Strip(content), "\n")
-	row := mouse.Y - 6
-	if row < 0 || row >= len(lines) {
-		return m, nil
-	}
-	line := lines[row]
 	if m.exportConfirm {
 		if clickInText(line, mouse.X, "[ Overwrite ]") {
 			return m.updateControlPaneExport(tea.KeyPressMsg{Code: 'y'})
@@ -1483,7 +1469,7 @@ func (m ControlPaneModel) renderedTabs() []string {
 		label := fmt.Sprintf("%s %s %s", marker, keys[index], name)
 		style := controlPaneStyles.tab
 		if m.tabFocus && index == m.tabHeading {
-			label = "> " + keys[index] + " " + name
+			label = fmt.Sprintf("> %s %s %s", marker, keys[index], name)
 			style = controlPaneStyles.tabFocus
 		} else if index == m.area {
 			style = style.Bold(true).Foreground(lipgloss.Color("6"))

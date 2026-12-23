@@ -435,9 +435,8 @@ func (m *ControlPaneModel) updateSelector(message tea.KeyPressMsg) tea.Cmd {
 		case tea.KeyLeft, tea.KeyRight:
 			if s.focus == selectorApplyFocus {
 				return m.setSelectorFocus(selectorCancelFocus)
-			} else {
-				return m.setSelectorFocus(selectorApplyFocus)
 			}
+			return m.setSelectorFocus(selectorApplyFocus)
 		case tea.KeyUp:
 			return m.setSelectorFocus(selectorListFocus)
 		case tea.KeyEnter, tea.KeySpace:
