@@ -60,6 +60,24 @@ OpenSSL is not implemented yet: selecting it produces a local error before
 networking, with no automatic fallback. Select Go to run a test. The selected
 backend is saved and restored; files missing a backend or containing an
 unknown backend are rejected.
+
+This capability gate applies to both cgo-enabled and cgo-disabled builds;
+having an `openssl` executable or a library with the expected SONAME does not
+enable it. In the issue #49 development environment, cgo and a C compiler
+were available, and `openssl version` reported 3.5.7, but
+`pkg-config --modversion openssl` failed and compiling a source containing
+`#include <openssl/ssl.h>` failed because the OpenSSL development headers were
+absent. A matching Debian development package was subsequently downloaded and
+extracted locally, and a basic native compile and execution succeeded against
+the system libraries. This only establishes that a native build is possible;
+the application integration and its runtime library identity have not been
+validated. In particular, the executable's version does not validate the
+library pair loaded by the application, provider and policy configuration,
+system trust, or the 3.5 peer-signature-name API. Installing headers alone does
+not remove this gate: those checks and controlled-peer verification must be
+implemented and passed before OpenSSL can be enabled. Existing release builds
+use `CGO_ENABLED=0`.
+
 Saving warns about sensitive URLs and queries, uses owner-only file permissions,
 and confirms overwrites; loading restores the saved operation and inputs but
 never starts a connection. Embedded CA certificates remain reusable and
