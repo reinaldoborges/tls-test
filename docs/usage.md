@@ -70,10 +70,10 @@ OpenSSL. A binary linked to OpenSSL may fail at process startup if its shared
 libraries are missing; install the matching libraries or use the Go-only build.
 The experimental build requires the runtime libcrypto version to match its
 headers exactly, requires the resolved libssl and libcrypto paths to be in the
-same directory, reports both paths and their loaded ELF build IDs, loads OpenSSL
-configuration and system trust, and refuses an empty eagerly loaded trust
-store. It constrains the offer to TLS 1.2–1.3 without weakening a stricter
-configured protocol range.
+same directory, reports both paths and their loaded ELF build IDs, validates
+a restricted OpenSSL configuration and loads system trust. It refuses an
+empty eagerly loaded trust store. It constrains the offer to TLS 1.2–1.3
+without weakening a stricter configured protocol range.
 Before contacting the target, an in-process controlled TLS 1.3 handshake
 checks the peer-signature-name API against a known signature; its temporary
 test root exists only in that self-test's context. Provider,
@@ -83,11 +83,16 @@ safe same-SONAME coexistence, exact libssl patch identity, target packaging,
 or release readiness. A local policy that prevents the TLS 1.3 self-test also
 prevents discovery, even if TLS 1.2 alone might otherwise work.
 
-An explicitly named `OPENSSL_CONF` must be a readable regular file or
-OpenSSL is refused; this does not establish that its contents or included
-policy were honored. An invalid policy was observed to be silently ignored
-without configuration diagnostics. Omarchy packaging is therefore blocked;
-see [Omarchy investigation and diagnostics](evidence/issue-53-omarchy.md).
+The configuration must be a readable regular file, at most 1 MiB. The
+experimental backend supports the built-in default provider and an optional
+`system_default` policy containing only `MinProtocol` and `MaxProtocol`.
+Includes, pragmas, escapes, environment expansions, other provider settings,
+configuration modules and TLS commands are refused, not ignored. The backend
+uses an isolated OpenSSL library context and applies the supported policy
+explicitly; it disables OpenSSL's automatic configuration loading within this
+process. It does not edit the host's configuration. A changed configuration
+requires restarting the program. These checks do not validate arbitrary host
+policy or an Omarchy archive; see [Omarchy investigation and diagnostics](evidence/issue-53-omarchy.md).
 
 In the issue #49 development environment, system OpenSSL 3.5.7 was present but
 its development headers were absent. Testing used matching locally extracted

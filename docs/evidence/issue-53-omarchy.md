@@ -50,12 +50,19 @@ can be used separately. Once the program starts, an explicit Go selection does
 not use OpenSSL and no automatic fallback is performed.
 
 OpenSSL's normal configuration and provider settings must be preserved. The
-backend now refuses a missing or non-regular explicitly named `OPENSSL_CONF`,
-but this is **not** a complete validation of configuration, included files,
-providers or policy. Inspect `OPENSSL_CONF`, `OPENSSL_MODULES`, package
-ownership, and the actual host's provider/configuration setup when diagnosing
-failures; do not silently override them. `SSL_CERT_FILE` and `SSL_CERT_DIR` are
-OpenSSL trust overrides, not the application's custom-trust implementation.
+backend parses a bounded snapshot of the default configuration path or
+`OPENSSL_CONF`, and applies the supported subset in an isolated library
+context. It refuses configurations it cannot verify: includes, pragmas,
+escapes, environment expansion, non-default providers, unsupported modules or
+TLS commands, and a pre-existing global `system_default`. Only the built-in
+default provider and `MinProtocol`/`MaxProtocol` in `system_default` are
+supported. A changed file or path requires a restart. Automatic OpenSSL
+configuration loading is disabled within this process; host files and loader
+settings are not changed. This does not claim support for other host policies.
+Inspect `OPENSSL_CONF`, `OPENSSL_MODULES`, package ownership, and the actual
+host's provider/configuration setup when diagnosing failures; do not silently
+override them. `SSL_CERT_FILE` and `SSL_CERT_DIR` are OpenSSL trust overrides,
+not the application's custom-trust implementation.
 
 ## Investigation evidence, 2026-12-23 UTC
 
@@ -74,8 +81,8 @@ OpenSSL trust overrides, not the application's custom-trust implementation.
   `InvalidOption = invalid`, without `config_diagnostics = 1`. It reached the
   peer (`Attempted: 1`) instead of refusing the unverified policy. An attempted
   strict-initialization change did not correct this and was not retained.
-  Until invalid or unverifiable required policy is reliably rejected before
-  networking, this is a release blocker.
+  The subsequent policy-validation work rejects this case before networking;
+  see the regression tests below.
 * An Arch base container (`archlinux:base`, digest
   `sha256:ff915a70e9b20e35d4bd0b596df4d5955ad252c3df03b9fcc8f71890ea5ae334`)
   was started on x86-64, but its clean `pacman` install of `openssl-3`, a
@@ -84,8 +91,48 @@ OpenSSL trust overrides, not the application's custom-trust implementation.
   `openssl-3` package or provider was tested there. A container would not by
   itself establish Omarchy host policy compatibility.
 
-Before shipping, implement and validate the missing policy handling and
-OpenSSL features; run the full #46/#43 matrix on a clean Omarchy host against
+The failed installation used an HTTPS mirror with the environment's proxy and
+CA bundle. The command below reproduces that **container-only** attempt when
+the same network and proxy are available; it does not install anything on the
+host. HTTP 403 or inaccessible repositories block validation, not TLS checks
+to bypass or a reason to use an unverified substitute.
+
+```sh
+docker run --rm --network host \
+  -e HTTP_PROXY -e HTTPS_PROXY -e http_proxy -e https_proxy -e NO_PROXY \
+  -v /etc/ssl/certs/ca-certificates.crt:/etc/ssl/certs/ca-certificates.crt:ro \
+  archlinux@sha256:ff915a70e9b20e35d4bd0b596df4d5955ad252c3df03b9fcc8f71890ea5ae334 \
+  sh -c 'printf "Server = https://mirror.moson.org/arch/\$repo/os/\$arch\n" > /etc/pacman.d/mirrorlist
+         pacman -Syu --noconfirm --needed openssl-3 base-devel go ca-certificates'
+```
+
+### Policy regression checks
+
+On the Debian x86-64 environment above, the locally extracted matching
+`libssl-dev` headers and system OpenSSL 3.5.7 were used, without installing or
+replacing libraries. From a clean checkout, the same local setup and tests are:
+
+```sh
+mkdir -p .tmp
+(cd .tmp && TMPDIR="$PWD" apt-get download 'libssl-dev=3.5.7-1~deb13u3+dhi1'
+ dpkg-deb -x libssl-dev_*.deb ssl-dev
+ ln -sf /usr/lib/x86_64-linux-gnu/libssl.so.3 ssl-dev/usr/lib/x86_64-linux-gnu/libssl.so.3
+ ln -sf /usr/lib/x86_64-linux-gnu/libcrypto.so.3 ssl-dev/usr/lib/x86_64-linux-gnu/libcrypto.so.3)
+TMPDIR="$PWD/.tmp" \
+CGO_CFLAGS="-I$PWD/.tmp/ssl-dev/usr/include -I$PWD/.tmp/ssl-dev/usr/include/x86_64-linux-gnu" \
+CGO_LDFLAGS="-L$PWD/.tmp/ssl-dev/usr/lib/x86_64-linux-gnu" \
+CGO_ENABLED=1 go test -mod=readonly -tags openssl ./internal/httpscheck -count=1
+```
+
+The suite checks the supported default provider, trust override, restrictive
+TLS 1.3 minimum and peer-signature-name behavior, and rejects invalid policy
+without diagnostics, missing includes, a soft-loaded missing provider,
+unsupported configuration, and a changed configuration before target
+networking. It also checks explicit Go operation. These results validate neither
+Omarchy's package nor an archive.
+
+Before shipping, implement the remaining OpenSSL features and validate
+the full #46/#43 matrix on a clean Omarchy host against
 the exact archive, including both backends, system and custom trust, an
 applicable restrictive host policy, invalid/unavailable providers and library
 versions, and actual runtime/provider identity. Record package revisions,
