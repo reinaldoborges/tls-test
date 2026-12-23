@@ -19,6 +19,8 @@ import (
 	"github.com/charmbracelet/x/ansi"
 )
 
+const background = "#0b1321"
+
 type offer struct {
 	name, mode string
 	values     []string
@@ -164,13 +166,13 @@ func (m *model) boxStyle(focused bool) lipgloss.Style {
 	style := lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).Padding(0, 1)
 	if !m.noColor {
 		style = style.BorderForeground(lipgloss.Color("#34475e")).
-			Background(lipgloss.Color("#142033")).Foreground(lipgloss.Color("#dce6f2"))
+			Background(lipgloss.Color(background)).Foreground(lipgloss.Color("#dce6f2"))
 	}
 	if focused {
 		style = style.Bold(true)
 		if !m.noColor {
 			style = style.BorderForeground(lipgloss.Color("#67e8f9")).
-				Background(lipgloss.Color("#67e8f9")).Foreground(lipgloss.Color("#0b1725"))
+				Foreground(lipgloss.Color("#67e8f9"))
 		}
 	}
 	return style
@@ -179,20 +181,19 @@ func (m *model) boxStyle(focused bool) lipgloss.Style {
 func (m *model) buttonStyle(id string, focused bool) lipgloss.Style {
 	style := m.boxStyle(false)
 	if !m.noColor {
-		style = style.Background(lipgloss.Color("#1d3048"))
 		if id == "start" {
-			style = style.Bold(true).Background(lipgloss.Color("#67e8f9")).
-				Foreground(lipgloss.Color("#0b1725")).BorderForeground(lipgloss.Color("#67e8f9"))
+			style = style.Bold(true).
+				Foreground(lipgloss.Color("#67e8f9")).BorderForeground(lipgloss.Color("#67e8f9"))
 		} else if id == "cancel" {
 			style = style.Foreground(lipgloss.Color("#fca5a5")).
-				BorderForeground(lipgloss.Color("#ad5266")).Background(lipgloss.Color("#332234"))
+				BorderForeground(lipgloss.Color("#ad5266"))
 		}
 	}
 	if focused {
 		style = style.Bold(true)
 		if !m.noColor && id != "start" {
 			style = style.BorderForeground(lipgloss.Color("#67e8f9")).
-				Foreground(lipgloss.Color("#a5f3fc")).Background(lipgloss.Color("#234259"))
+				Foreground(lipgloss.Color("#a5f3fc"))
 		}
 	}
 	return style
@@ -205,7 +206,7 @@ func (m *model) field(label, value string, input bool) string {
 		style = style.Width(max(12, w-24))
 	}
 	if !m.noColor {
-		style = style.Background(lipgloss.Color("#22354d")).Foreground(lipgloss.Color("#edf5ff"))
+		style = style.Background(lipgloss.Color(background)).Foreground(lipgloss.Color("#edf5ff"))
 	}
 	if !input {
 		value += "  v"
@@ -222,7 +223,7 @@ func (m *model) modeLabel(o offer) string {
 			text = "[" + mode + "]"
 			style = style.Bold(true)
 			if !m.noColor {
-				style = style.Background(lipgloss.Color("#234259")).Foreground(lipgloss.Color("#67e8f9"))
+				style = style.Foreground(lipgloss.Color("#67e8f9"))
 			}
 		} else if !m.noColor {
 			style = style.Foreground(lipgloss.Color("#8196b1"))
@@ -287,18 +288,12 @@ func (m *model) focusInputs() {
 func (m *model) inputView(id, fallback string) string {
 	input := m.inputs[id]
 	w, _ := m.size()
-	input.SetWidth(max(10, w-22))
+	input.SetWidth(max(10, w-26))
 	m.inputs[id] = input
 	if m.panels[0].focus == id && !m.running() && m.dialog == nil {
-		return inputText(input)
+		return input.View()
 	}
-	return fallback
-}
-
-func inputText(input textinput.Model) string {
-	value := []rune(input.Value())
-	at := min(input.Position(), len(value))
-	return string(value[:at]) + "|" + string(value[at:])
+	return ansi.Truncate(fallback, max(10, w-26), "...")
 }
 
 func (m *model) log(message string) {
@@ -655,7 +650,8 @@ func (m *model) switchTab(tab int) {
 func newInput(value string) textinput.Model {
 	input := textinput.New()
 	input.Prompt = ""
-	input.SetVirtualCursor(true)
+	input.SetVirtualCursor(false)
+	input.SetStyles(textinput.Styles{Cursor: textinput.CursorStyle{Shape: tea.CursorBlock, Blink: true}})
 	input.SetValue(value)
 	input.CursorEnd()
 	return input
@@ -708,6 +704,7 @@ func (m *model) validate(execute bool) string {
 
 func (m *model) error(message string) {
 	m.notice = "ERROR: " + message
+	m.focusInputs()
 	m.focusVisible()
 }
 
@@ -1468,8 +1465,8 @@ func (m *model) dialogLines() []line {
 	r := []row{heading(d.title), info("SIMULATION ONLY - no network or disk writes")}
 	switch d.kind {
 	case "input":
-		d.input.SetWidth(max(10, w-10))
-		r = append(r, info(inputText(d.input)), info("Enter: apply | Esc: cancel"))
+		d.input.SetWidth(max(10, w-8))
+		r = append(r, row{id: "dialogInput", text: d.input.View()}, info("Enter: apply | Esc: cancel"))
 	case "inspect":
 		r = append(r, info(d.message), info("Esc/Enter: return | PgUp/PgDn or wheel: scroll state"))
 	case "help":
@@ -1492,10 +1489,10 @@ func (m *model) dialogLines() []line {
 				r = append(r, row{id: fmt.Sprintf("dialog:%d", i), text: label, kind: "button"})
 			}
 		} else {
-			d.input.SetWidth(max(10, w-12))
+			d.input.SetWidth(max(10, w-26))
 			path := d.input.Value()
 			if d.editing {
-				path = inputText(d.input)
+				path = d.input.View()
 			}
 			for i, label := range []string{"Destination: " + path, mark(d.query) + " Include full URL query", mark(d.headers) + " Include full response-header values", "Export complete report", "Cancel export"} {
 				prefix := "  "
@@ -1514,10 +1511,10 @@ func (m *model) dialogLines() []line {
 		r = append(r, info(d.message))
 	case "multi":
 		r = r[:1]
-		d.input.SetWidth(max(10, w-12))
+		d.input.SetWidth(max(10, w-52))
 		filter := d.input.Value()
 		if d.editing {
-			filter = inputText(d.input)
+			filter = d.input.View()
 		}
 		r = append(r, action("filter", fmt.Sprintf("Filter [/]: %s | %d selected (including hidden)", filter, len(d.chosen))),
 			info("Up/Down move   Space toggle   Enter apply   Esc cancel"))
@@ -1668,16 +1665,64 @@ func (m *model) View() tea.View {
 	}
 	surface := lipgloss.NewStyle().Width(w)
 	if !m.noColor {
-		surface = surface.Background(lipgloss.Color("#0b1321")).Foreground(lipgloss.Color("#dce6f2"))
+		surface = surface.Background(lipgloss.Color(background)).Foreground(lipgloss.Color("#dce6f2"))
 	}
 	v := tea.NewView(surface.Render(content.String()))
 	v.AltScreen, v.MouseMode = true, tea.MouseModeCellMotion
 	v.KeyboardEnhancements.ReportAllKeysAsEscapeCodes = true
+	v.Cursor = m.nativeCursor(lines, *offset)
 	if !m.noColor {
-		v.BackgroundColor = lipgloss.Color("#0b1321")
+		v.BackgroundColor = lipgloss.Color(background)
 		v.ForegroundColor = lipgloss.Color("#dce6f2")
 	}
 	return v
+}
+
+func (m *model) nativeCursor(lines []line, offset int) *tea.Cursor {
+	var input textinput.Model
+	var id string
+	x := 4
+	if m.dialog != nil {
+		d := m.dialog
+		if !d.editing {
+			return nil
+		}
+		input = d.input
+		switch d.kind {
+		case "input":
+			id = "dialogInput"
+		case "multi":
+			id, x = "filter", x+ansi.StringWidth("Filter [/]: ")
+		case "export":
+			id, x = "dialog:0", x+2+ansi.StringWidth("Destination: ")
+		default:
+			return nil
+		}
+	} else {
+		if m.tab != 0 || m.running() {
+			return nil
+		}
+		id = m.panels[0].focus
+		if id != "target" && id != "path" {
+			return nil
+		}
+		input, x = m.inputs[id], x+15
+	}
+	cursor := input.Cursor()
+	if cursor == nil {
+		return nil
+	}
+	for i, line := range lines {
+		if line.hasID(id) {
+			if i < offset || i >= offset+m.bodyHeight() {
+				return nil
+			}
+			cursor.X += x
+			cursor.Y += 6 + i - offset
+			return cursor
+		}
+	}
+	return nil
 }
 
 func (m *model) footerHint() string {
