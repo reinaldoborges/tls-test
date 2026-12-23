@@ -2,6 +2,10 @@
 
 When writing or reviewing Go code, follow [Effective Go](https://go.dev/doc/effective_go). Consult current Go documentation for features it does not cover.
 
+## TUI configuration
+
+When backends or specifications change, review the TUI configuration: expose new options, remove deprecated controls, and align backend-specific availability, validation, help, and save/load behavior. Finish only when every affected option is accounted for, preserving required compatibility with existing configuration files.
+
 ## Temporary artifacts
 
 Create all task files and artifacts inside the repository. Store temporary prototypes, tests, and architecture-review artifacts under the Git-ignored repository-root `.tmp/`; do not create files in OS temp directories or elsewhere outside the repository.
