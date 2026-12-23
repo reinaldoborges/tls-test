@@ -188,10 +188,7 @@ func (s *Service) Run(ctx context.Context, config Config) Result {
 		return result
 	}
 	if result.Backend == BackendOpenSSL {
-		err := "OpenSSL HTTPS tests are not implemented; no fallback to Go"
-		markTLSBackendUnavailable(&result.TLS, err)
-		result.Failure = &Failure{Stage: StageInput, Message: err}
-		return result
+		return s.runOpenSSL(ctx, config, result)
 	}
 	target, err := validateURL(config.URL)
 	if err != nil {

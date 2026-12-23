@@ -51,7 +51,7 @@ func TestBackendControlAndPersistence(t *testing.T) {
 }
 
 func TestBackendIdentifiedInReports(t *testing.T) {
-	config := httpscheck.Config{URL: "https://example.test/", Backend: httpscheck.BackendOpenSSL}
+	config := httpscheck.Config{URL: "https://127.0.0.1:1/", Backend: httpscheck.BackendOpenSSL, CustomCARequested: true}
 	service := httpscheck.NewService()
 	result := service.Run(context.Background(), config)
 	discoveryConfig := httpscheck.DiscoveryConfig{Config: config}
@@ -59,7 +59,7 @@ func TestBackendIdentifiedInReports(t *testing.T) {
 	m := NewControlPaneModel(service)
 	m.reportURL = config.URL
 	m.requestedConfig, m.reportConfig, m.result = config, config, &result
-	if text := m.reportContent(); !strings.Contains(text, "Backend: openssl") || !strings.Contains(text, "TLS: not attempted") || !strings.Contains(text, "ALPN: unavailable") {
+	if text := m.reportContent(); !strings.Contains(text, "Backend: openssl") || !strings.Contains(text, "TLS: not attempted") || !strings.Contains(text, "ALPN:") {
 		t.Fatalf("HTTPS report missing backend or handshake status: %s", text)
 	}
 
@@ -81,8 +81,8 @@ func TestBackendIdentifiedInReports(t *testing.T) {
 func TestSelectedOpenSSLIsRejectedAtBothStarts(t *testing.T) {
 	for _, operation := range []testconfig.Operation{testconfig.HTTPSOperation, testconfig.DiscoveryOperation} {
 		t.Run(string(operation), func(t *testing.T) {
-			if operation == testconfig.DiscoveryOperation && httpscheck.ValidateBackend(httpscheck.BackendOpenSSL) == nil {
-				t.Skip("native OpenSSL default discovery is available")
+			if httpscheck.ValidateBackend(httpscheck.BackendOpenSSL) == nil {
+				t.Skip("native OpenSSL default operations are available")
 			}
 			m := NewControlPaneModel(httpscheck.NewService())
 			m.input.SetValue("https://127.0.0.1:1/")

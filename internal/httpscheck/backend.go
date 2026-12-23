@@ -31,18 +31,18 @@ func ValidateBackend(backend Backend) error {
 }
 
 // ValidateOpenSSLDiscoveryConfig rejects options not yet implemented by the
-// experimental OpenSSL discovery backend.
+// experimental OpenSSL default-offer backend.
 func ValidateOpenSSLDiscoveryConfig(config DiscoveryConfig) error {
 	opts := config.Config.TLS
 	if !config.DefaultVersions || len(config.Versions) != 0 ||
 		opts.MinVersion != 0 || opts.MaxVersion != 0 || opts.Versions != nil ||
 		opts.CipherSuites != nil || opts.TLS13CipherSuites != nil || opts.Groups != nil ||
 		opts.SignatureSchemes != nil || opts.DisableHybrid || opts.AllowLegacy || opts.AllowInsecureCiphers {
-		return fmt.Errorf("OpenSSL discovery currently supports only the default TLS offer; no fallback to Go")
+		return fmt.Errorf("OpenSSL currently supports only the default TLS offer; no fallback to Go")
 	}
 	if config.Config.SkipVerification || config.Config.CustomCARequested ||
 		config.Config.TrustOnlyCustomRoots || len(config.Config.AdditionalCAPEM) != 0 {
-		return fmt.Errorf("OpenSSL discovery currently requires system trust and hostname verification; no fallback to Go")
+		return fmt.Errorf("OpenSSL currently requires system trust and hostname verification; no fallback to Go")
 	}
 	return nil
 }

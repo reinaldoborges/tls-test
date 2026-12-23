@@ -49,6 +49,23 @@ func TestOpenSSLChangedPolicyChild(t *testing.T) {
 	if err := httpscheck.ValidateBackend(httpscheck.BackendOpenSSL); err != nil {
 		t.Fatal(err)
 	}
+	oldModules, modulesSet := os.LookupEnv("OPENSSL_MODULES")
+	if err := os.Setenv("OPENSSL_MODULES", t.TempDir()); err != nil {
+		t.Fatal(err)
+	}
+	changedModules := httpscheck.NewService().Discover(context.Background(), httpscheck.DiscoveryConfig{
+		Config: httpscheck.Config{Backend: httpscheck.BackendOpenSSL, URL: url}, DefaultVersions: true,
+	})
+	if changedModules.Attempted != 0 || !strings.Contains(changedModules.Stopped, "configuration changed") {
+		t.Fatalf("changed provider path did not fail locally: %+v", changedModules)
+	}
+	if modulesSet {
+		if err := os.Setenv("OPENSSL_MODULES", oldModules); err != nil {
+			t.Fatal(err)
+		}
+	} else if err := os.Unsetenv("OPENSSL_MODULES"); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.WriteFile(os.Getenv("OPENSSL_CONF"), []byte("# changed configuration\n"), 0600); err != nil {
 		t.Fatal(err)
 	}

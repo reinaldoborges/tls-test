@@ -82,7 +82,8 @@ func TestOpenSSLDiscoveryUsesSystemTrust(t *testing.T) {
 	}
 	policyFile := filepath.Join(dir, "openssl.cnf")
 	policy := "openssl_conf = init\n[init]\nproviders = providers\nssl_conf = ssl\n" +
-		"[providers]\ndefault = default_provider\n[default_provider]\nactivate = 1\n" +
+		"[providers]\ndefault = default_provider\nlegacy = legacy_provider\n" +
+		"[default_provider]\nactivate = 1\n[legacy_provider]\nactivate = 1\n" +
 		"[ssl]\nsystem_default = policy\n[policy]\nMinProtocol = TLSv1.3\n"
 	if err := os.WriteFile(policyFile, []byte(policy), 0600); err != nil {
 		t.Fatal(err)

@@ -52,4 +52,12 @@ func TestOpenSSLInvalidProviderChild(t *testing.T) {
 	if result.Attempted != 0 || !strings.Contains(result.Stopped, "OpenSSL") || !strings.Contains(result.Stopped, "no fallback") {
 		t.Fatalf("invalid OpenSSL provider configuration did not fail locally: %+v", result)
 	}
+	run := httpscheck.NewService().Run(context.Background(), httpscheck.Config{Backend: httpscheck.BackendOpenSSL, URL: url})
+	if run.Failure == nil || run.Failure.Stage != httpscheck.StageInput ||
+		!strings.Contains(run.Failure.Message, "no fallback") {
+		t.Fatalf("invalid OpenSSL configuration did not refuse HTTPS locally: %+v", run)
+	}
+	if _, err := httpscheck.OpenSSLRuntimeDiagnostics(); err == nil || !strings.Contains(err.Error(), "no fallback") {
+		t.Fatalf("invalid OpenSSL configuration did not refuse diagnostics: %v", err)
+	}
 }

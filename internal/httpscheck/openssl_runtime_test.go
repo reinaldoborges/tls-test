@@ -30,3 +30,32 @@ func TestOpenSSLRuntimeMismatchFailsClosed(t *testing.T) {
 		t.Fatalf("mismatched runtime did not fail locally: %+v", result)
 	}
 }
+
+func TestOpenSSLRuntimeMustMatchApplicationPrivateDirectory(t *testing.T) {
+	t.Setenv("TLS_TEST_PRIVATE_OPENSSL_DIR", t.TempDir())
+	err := httpscheck.ValidateBackend(httpscheck.BackendOpenSSL)
+	if err == nil || !strings.Contains(err.Error(), "do not match application-private directory") {
+		t.Fatalf("OpenSSL runtime outside the application bundle was not rejected: %v", err)
+	}
+}
+
+func TestOpenSSLRuntimeDiagnosticsReportsLoadedIdentityAndChecks(t *testing.T) {
+	info, err := httpscheck.OpenSSLRuntimeDiagnostics()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, expected := range []string{
+		"OpenSSL 3.5.",
+		"libssl:",
+		"libcrypto:",
+		"default provider available",
+		"legacy provider load self-test passed",
+		"configured TLS bounds:",
+		"trusted certificates loaded:",
+		"peer-signature-name self-test passed",
+	} {
+		if !strings.Contains(info, expected) {
+			t.Errorf("diagnostics omitted %q: %s", expected, info)
+		}
+	}
+}

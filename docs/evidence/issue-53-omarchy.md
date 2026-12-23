@@ -3,7 +3,7 @@
 **Status: BLOCKED. Do not publish an Omarchy archive.** No Omarchy clean
 installation, Omarchy `openssl-3` headers, runtime, or provider configuration
 was tested. The current backend is experimental and does not implement
-OpenSSL HTTPS tests or application-configured custom trust. A packaging or
+application-configured custom trust. A packaging or
 backend decision is required if the missing compatibility cannot be established;
 the Go backend is not a substitute for this gate.
 
@@ -53,10 +53,11 @@ OpenSSL's normal configuration and provider settings must be preserved. The
 backend parses a bounded snapshot of the default configuration path or
 `OPENSSL_CONF`, and applies the supported subset in an isolated library
 context. It refuses configurations it cannot verify: includes, pragmas,
-escapes, environment expansion, non-default providers, unsupported modules or
-TLS commands, and a pre-existing global `system_default`. Only the built-in
-default provider and `MinProtocol`/`MaxProtocol` in `system_default` are
-supported. A changed file or path requires a restart. Automatic OpenSSL
+escapes, environment expansion, providers other than the built-in default and
+OpenSSL legacy providers, unsupported modules or TLS commands, and a
+pre-existing global `system_default`. Only simple provider activation and
+`MinProtocol`/`MaxProtocol` in `system_default` are supported. A changed file,
+path or `OPENSSL_MODULES` requires a restart. Automatic OpenSSL
 configuration loading is disabled within this process; host files and loader
 settings are not changed. This does not claim support for other host policies.
 Inspect `OPENSSL_CONF`, `OPENSSL_MODULES`, package ownership, and the actual
@@ -128,8 +129,13 @@ The suite checks the supported default provider, trust override, restrictive
 TLS 1.3 minimum and peer-signature-name behavior, and rejects invalid policy
 without diagnostics, missing includes, a soft-loaded missing provider,
 unsupported configuration, and a changed configuration before target
-networking. It also checks explicit Go operation. These results validate neither
-Omarchy's package nor an archive.
+networking, for both discovery and HTTPS. It also checks diagnostics and
+explicit Go operation. After integrating `e06d553`, a Debian-built diagnostic
+using explicit default and legacy provider activation and `MinProtocol =
+TLSv1.3` reported the TLS 1.3 minimum and passed the signature-name self-test.
+The installed `openssl-provider-legacy` module and built-in default provider
+both reported OpenSSL 3.5.7. These results validate neither Omarchy's package
+nor an archive.
 
 Before shipping, implement the remaining OpenSSL features and validate
 the full #46/#43 matrix on a clean Omarchy host against
