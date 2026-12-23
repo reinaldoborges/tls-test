@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 
+	"charm.land/bubbles/v2/textinput"
 	tea "charm.land/bubbletea/v2"
 
 	"github.com/reinaldoborges/tls-test/internal/discoveryversions"
@@ -21,6 +22,13 @@ type capabilityChoice struct {
 	tls13Only   bool
 }
 
+const (
+	selectorFilterFocus = iota
+	selectorListFocus
+	selectorApplyFocus
+	selectorCancelFocus
+)
+
 // capabilitySelector is a draft: applying it is the only way to change inputs.
 type capabilitySelector struct {
 	kind        string
@@ -32,8 +40,19 @@ type capabilitySelector struct {
 	snapshot    bool
 	searching   bool
 	query       string
+	filterInput textinput.Model
 	cursor      int
+	focus       int
 	message     string
+}
+
+func newSelectorFilter() textinput.Model {
+	filter := textinput.New()
+	filter.Prompt = ""
+	filter.Placeholder = "type to filter choices"
+	filter.SetWidth(36)
+	filter.Blur()
+	return filter
 }
 
 func (m *ControlPaneModel) openCipherSelector() {
@@ -70,7 +89,9 @@ func (m *ControlPaneModel) openCipherSelector() {
 	m.selector = &capabilitySelector{
 		kind: "cipher", title: "TLS 1.0–1.2 cipher suites", choices: choices, selected: selected,
 		mode: mode, initialized: m.cipherInitialized || mode == "explicit" || len(selected) != 0,
+		filterInput: newSelectorFilter(), focus: selectorListFocus,
 	}
+	m.configScroll = 0
 }
 
 func (m ControlPaneModel) cipherCategoryStatus() string {
@@ -168,7 +189,9 @@ func (m *ControlPaneModel) openVersionSelector() {
 	m.selector = &capabilitySelector{
 		kind: "versions", title: "TLS versions", choices: versionChoices, selected: selected,
 		mode: mode, initialized: initialized || mode == "explicit", snapshot: m.versionSnapshot,
+		filterInput: newSelectorFilter(), focus: selectorListFocus,
 	}
+	m.configScroll = 0
 }
 
 func (m *ControlPaneModel) openTLS13CipherSuiteSelector() {
@@ -188,7 +211,9 @@ func (m *ControlPaneModel) openTLS13CipherSuiteSelector() {
 		choices: tls13CipherSuiteChoices, selected: selected, mode: mode,
 		initialized: m.tls13CipherSuiteInitialized || len(selected) > 0,
 		snapshot:    m.tls13CipherSuiteSnapshot,
+		filterInput: newSelectorFilter(), focus: selectorListFocus,
 	}
+	m.configScroll = 0
 }
 
 func (m *ControlPaneModel) openSignatureSelector() {
@@ -221,8 +246,10 @@ func (m *ControlPaneModel) openSignatureSelector() {
 	m.selector = &capabilitySelector{
 		kind: "signatures", title: "TLS signature schemes", choices: choices, selected: selected,
 		mode: mode, initialized: m.signatureInitialized || len(selected) > 0,
-		cursor: cursor,
+		cursor:      cursor,
+		filterInput: newSelectorFilter(), focus: selectorListFocus,
 	}
+	m.configScroll = 0
 }
 
 func (m ControlPaneModel) signatureCategoryStatus() string {
@@ -300,7 +327,9 @@ func (m *ControlPaneModel) openGroupSelector() {
 	m.selector = &capabilitySelector{
 		kind: "groups", title: "Key exchange groups", choices: groupChoices,
 		selected: selected, mode: mode, initialized: mode == "explicit",
+		filterInput: newSelectorFilter(), focus: selectorListFocus,
 	}
+	m.configScroll = 0
 }
 
 func (m ControlPaneModel) versionCategoryStatus() string {
@@ -378,31 +407,63 @@ func (m ControlPaneModel) activeVersionsForTLS13Suites() ([]uint16, error) {
 	return settings.ActiveVersions()
 }
 
-func (m *ControlPaneModel) updateSelector(message tea.KeyPressMsg) {
+func (m *ControlPaneModel) updateSelector(message tea.KeyPressMsg) tea.Cmd {
 	s := m.selector
-	if s.searching {
-		switch message.Code {
-		case tea.KeyEscape, tea.KeyEnter:
-			s.searching = false
-		case tea.KeyBackspace:
-			runes := []rune(s.query)
-			if len(runes) > 0 {
-				s.query = string(runes[:len(runes)-1])
-			}
-			s.cursor = 0
-		default:
-			if message.Mod == 0 {
-				s.query += message.Text
-				s.cursor = 0
+	if message.Code == tea.KeyEscape {
+		s.filterInput.Blur()
+		m.selector = nil
+		m.ensureControlFocusVisible()
+		return nil
+	}
+	if message.Code == tea.KeyTab {
+		direction := 1
+		if message.Mod&tea.ModShift != 0 {
+			direction = -1
+		}
+		order := []int{selectorFilterFocus, selectorListFocus, selectorApplyFocus, selectorCancelFocus}
+		position := 0
+		for i, focus := range order {
+			if focus == s.focus {
+				position = i
+				break
 			}
 		}
-		return
+		return m.setSelectorFocus(order[(position+direction+len(order))%len(order)])
+	}
+	if s.focus == selectorApplyFocus || s.focus == selectorCancelFocus {
+		switch message.Code {
+		case tea.KeyLeft, tea.KeyRight:
+			if s.focus == selectorApplyFocus {
+				return m.setSelectorFocus(selectorCancelFocus)
+			} else {
+				return m.setSelectorFocus(selectorApplyFocus)
+			}
+		case tea.KeyUp:
+			return m.setSelectorFocus(selectorListFocus)
+		case tea.KeyEnter, tea.KeySpace:
+			if s.focus == selectorApplyFocus {
+				m.applySelector()
+			} else {
+				s.filterInput.Blur()
+				m.selector = nil
+			}
+		}
+		return nil
+	}
+	if s.focus == selectorFilterFocus {
+		if message.Code == tea.KeyEnter {
+			return m.setSelectorFocus(selectorListFocus)
+		}
+		var command tea.Cmd
+		s.filterInput, command = s.filterInput.Update(message)
+		s.query = s.filterInput.Value()
+		s.cursor = 0
+		return command
+	}
+	if message.Code == '/' {
+		return m.setSelectorFocus(selectorFilterFocus)
 	}
 	switch message.Code {
-	case tea.KeyEscape:
-		m.selector = nil
-	case '/':
-		s.searching = true
 	case 'd':
 		s.mode = "default"
 		s.message = ""
@@ -457,7 +518,7 @@ func (m *ControlPaneModel) updateSelector(message tea.KeyPressMsg) {
 			} else if s.kind == "groups" {
 				if reason := m.groupChoiceUnavailable(choice.id); reason != "" && !s.selected[choice.id] {
 					s.message = reason
-					return
+					return nil
 				}
 				s.selected[choice.id] = !s.selected[choice.id]
 				s.message = ""
@@ -467,40 +528,67 @@ func (m *ControlPaneModel) updateSelector(message tea.KeyPressMsg) {
 			}
 		}
 	case tea.KeyEnter:
-		var values []string
-		for _, choice := range s.choices {
-			if s.selected[choice.id] {
-				values = append(values, choice.id)
-			}
-		}
-		if s.kind == "cipher" {
-			m.cipherMode, m.cipherInitialized = s.mode, s.initialized
-			m.tlsInputs[2].SetValue(strings.Join(values, ","))
-		} else if s.kind == "tls13-cipher-suites" {
-			m.tls13CipherSuiteMode = s.mode
-			m.tls13CipherSuites = strings.Join(values, ",")
-			m.tls13CipherSuiteInitialized = s.initialized
-			m.tls13CipherSuiteSnapshot = s.snapshot
-		} else if s.kind == "signatures" {
-			m.signatureMode, m.signatureSelections, m.signatureInitialized = s.mode, strings.Join(values, ","), s.initialized
-			m.tlsInputs[8].SetValue(signatureSelectorInput(m.signatureMode, m.signatureSelections))
-		} else if s.kind == "groups" {
-			m.groupMode, m.groupSelections = s.mode, strings.Join(values, ",")
-			m.selectedGroups = make([]bool, len(groupChoices))
-			for index, choice := range groupChoices {
-				m.selectedGroups[index] = s.selected[choice.id]
-			}
-			m.defaultGroupSelected = s.mode != "explicit"
-			m.syncGroupInput()
-		} else {
-			m.versionMode, m.versionSelections, m.versionInitialized = s.mode, strings.Join(values, ","), s.initialized
-			m.versionSnapshot = s.snapshot
-			m.tlsInputs[0].SetValue("")
-			m.tlsInputs[1].SetValue("")
-		}
-		m.validation = ""
-		m.selector = nil
+		m.applySelector()
 	}
+	return nil
+}
+
+func (m *ControlPaneModel) setSelectorFocus(focus int) tea.Cmd {
+	s := m.selector
+	if s.focus == selectorFilterFocus {
+		s.filterInput.Blur()
+	}
+	s.focus = focus
+	if focus == selectorFilterFocus {
+		m.configScroll = 0
+		return s.filterInput.Focus()
+	}
+	if focus == selectorListFocus {
+		m.configScroll = 0
+	} else {
+		m.scrollControlPaneToText("[ Apply ]")
+	}
+	return nil
+}
+
+func (m *ControlPaneModel) applySelector() {
+	s := m.selector
+	var values []string
+	for _, choice := range s.choices {
+		if s.selected[choice.id] {
+			values = append(values, choice.id)
+		}
+	}
+	switch s.kind {
+	case "cipher":
+		m.cipherMode, m.cipherInitialized = s.mode, s.initialized
+		m.tlsInputs[2].SetValue(strings.Join(values, ","))
+	case "tls13-cipher-suites":
+		m.tls13CipherSuiteMode = s.mode
+		m.tls13CipherSuites = strings.Join(values, ",")
+		m.tls13CipherSuiteInitialized = s.initialized
+		m.tls13CipherSuiteSnapshot = s.snapshot
+	case "signatures":
+		m.signatureMode, m.signatureSelections, m.signatureInitialized = s.mode, strings.Join(values, ","), s.initialized
+		m.tlsInputs[8].SetValue(signatureSelectorInput(m.signatureMode, m.signatureSelections))
+	case "groups":
+		m.groupMode, m.groupSelections = s.mode, strings.Join(values, ",")
+		m.selectedGroups = make([]bool, len(groupChoices))
+		for index, choice := range groupChoices {
+			m.selectedGroups[index] = s.selected[choice.id]
+		}
+		m.defaultGroupSelected = s.mode != "explicit"
+		m.syncGroupInput()
+	default:
+		m.versionMode, m.versionSelections, m.versionInitialized = s.mode, strings.Join(values, ","), s.initialized
+		m.versionSnapshot = s.snapshot
+		m.tlsInputs[0].SetValue("")
+		m.tlsInputs[1].SetValue("")
+	}
+	s.filterInput.Blur()
+	m.validation = ""
+	m.selector = nil
+	m.ensureControlFocusVisible()
 }
 
 func (m ControlPaneModel) selectorContent() string {
@@ -533,10 +621,11 @@ func (m ControlPaneModel) selectorContent() string {
 	if s.mode == "default" {
 		out.WriteString(" (retained; defaults active)")
 	}
-	fmt.Fprintf(&out, ". Filter: %s", s.query)
-	if s.searching {
-		out.WriteString("_ (Enter/Esc to finish)")
+	out.WriteString(". Filter: ")
+	if s.focus == selectorFilterFocus {
+		out.WriteString("› ")
 	}
+	out.WriteString(s.filterInput.View())
 	out.WriteByte('\n')
 	if s.message != "" {
 		fmt.Fprintf(&out, "%s\n", s.message)
@@ -580,6 +669,15 @@ func (m ControlPaneModel) selectorContent() string {
 		}
 		fmt.Fprintf(&out, "%s [%s] %s%s\n", cursor, mark, choice.label, note)
 	}
-	out.WriteString("/: search • ↑/↓: move • Space: toggle\nEnter: Apply • Esc: Cancel")
+	out.WriteString("/: filter • Tab: Filter → list → Apply → Cancel\n")
+	out.WriteString("↑/↓: move • Space: toggle • Enter: Apply shortcut • Esc: cancel\n")
+	apply := "[ Apply ]"
+	cancel := "[ Cancel ]"
+	if s.focus == selectorApplyFocus {
+		apply = "› " + apply
+	} else if s.focus == selectorCancelFocus {
+		cancel = "› " + cancel
+	}
+	fmt.Fprintf(&out, "%s    %s", apply, cancel)
 	return out.String()
 }

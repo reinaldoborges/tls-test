@@ -193,6 +193,9 @@ func (m Model) exportContent() string {
 		fmt.Fprintf(&out, "%s\n\n", m.exportMessage)
 	}
 	out.WriteString(m.exportInput.View())
+	if m.exportConfirm {
+		out.WriteString("\n[ Overwrite ]    [ Cancel ]")
+	}
 	fmt.Fprintf(&out, "\nCtrl+B: full response headers: %t\nCtrl+Q: original URL queries: %t\n", m.exportHeaders, m.exportQueries)
 	out.WriteString("WARNING: Full headers may contain URL queries and other sensitive data.\n")
 	out.WriteString("WARNING: certificate and test details may still contain sensitive data.\n")

@@ -81,7 +81,7 @@ func TestVersionSelectorKeyboardFilteringRetainsHiddenChoices(t *testing.T) {
 	model, _ = pressControlPaneKey(t, model, '/')
 	next, _ := model.Update(tea.PasteMsg{Content: "1.3"})
 	model = next.(ControlPaneModel)
-	model, _ = pressControlPaneKey(t, model, tea.KeyEscape)
+	model, _ = pressControlPaneKey(t, model, tea.KeyEnter)
 	model, _ = pressControlPaneKey(t, model, ' ')
 	model, _ = pressControlPaneKey(t, model, 'd')
 	model, _ = pressControlPaneKey(t, model, 'e')
@@ -177,7 +177,7 @@ func TestCipherSelectorRetainsFilteredChoicesAndDefaultMode(t *testing.T) {
 	}
 	model, _ = pressControlPaneKey(t, model, '/')
 	model, _ = pasteControlPaneText(t, model, "ECDHE_RSA_WITH_AES_128_GCM")
-	model, _ = pressControlPaneKey(t, model, tea.KeyEscape)
+	model, _ = pressControlPaneKey(t, model, tea.KeyEnter)
 	model, _ = pressControlPaneKey(t, model, ' ')
 	model, _ = pressControlPaneKey(t, model, 'd')
 	model, _ = pressControlPaneKey(t, model, tea.KeyEnter)
@@ -210,7 +210,7 @@ func TestTLS13CipherSuiteSelectorFiltersRetainedChoicesAndRejectsGoWhenActive(t 
 
 	model, _ = pressControlPaneKey(t, model, '/')
 	model, _ = pasteControlPaneText(t, model, "TLS_AES_128_GCM_SHA256")
-	model, _ = pressControlPaneKey(t, model, tea.KeyEscape)
+	model, _ = pressControlPaneKey(t, model, tea.KeyEnter)
 	model, _ = pressControlPaneKey(t, model, ' ')
 	model, _ = pressControlPaneKey(t, model, tea.KeyEnter)
 	if service.calls != 0 || strings.Contains(model.tls13CipherSuites, "TLS_AES_128_GCM_SHA256") {
@@ -288,7 +288,7 @@ func TestTLS13CipherSuiteSelectorFlagsUnavailableOpenSSLAndRequiresChoices(t *te
 	}
 	model, _ = pressControlPaneKey(t, model, '/')
 	model, _ = pasteControlPaneText(t, model, "TLS_AES_128_GCM_SHA256")
-	model, _ = pressControlPaneKey(t, model, tea.KeyEscape)
+	model, _ = pressControlPaneKey(t, model, tea.KeyEnter)
 	model, _ = pressControlPaneKey(t, model, ' ')
 	model, _ = pressControlPaneKey(t, model, tea.KeyEnter)
 	if model.tls13CipherSuiteMode != "explicit" ||

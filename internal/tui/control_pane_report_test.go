@@ -16,7 +16,7 @@ import (
 
 func TestControlPaneDoesNotOfferExportBeforeAReportExists(t *testing.T) {
 	model := NewControlPaneModel(&controlPaneTestService{})
-	model, _ = pressControlPaneKey(t, model, tea.KeyPressMsg{Code: '3', Mod: tea.ModAlt})
+	model, _ = pressControlPaneKey(t, model, tea.KeyPressMsg{Code: tea.KeyF4})
 	model, _ = pressControlPaneKey(t, model, tea.KeyPressMsg{Code: tea.KeyTab})
 	model, _ = pressControlPaneKey(t, model, tea.KeyPressMsg{Code: tea.KeyEnter})
 	view := model.View().Content
@@ -77,7 +77,7 @@ func TestControlPaneDiscoveryReportIncludesCompleteObservations(t *testing.T) {
 	model = focusControlPaneStart(t, model)
 	model, command := pressControlPaneKey(t, model, tea.KeyPressMsg{Code: tea.KeyEnter})
 	model, _ = applyControlPaneCommand(t, model, command)
-	model, _ = pressControlPaneKey(t, model, tea.KeyPressMsg{Code: '3', Mod: tea.ModAlt})
+	model, _ = pressControlPaneKey(t, model, tea.KeyPressMsg{Code: tea.KeyF4})
 
 	view := model.View().Content
 	for range 12 {
@@ -123,7 +123,7 @@ func TestControlPaneExportsHTTPSReportThroughFocusedAction(t *testing.T) {
 	model = focusControlPaneStart(t, model)
 	model, command := pressControlPaneKey(t, model, tea.KeyPressMsg{Code: tea.KeyEnter})
 	model, _ = applyControlPaneCommand(t, model, command)
-	model, _ = pressControlPaneKey(t, model, tea.KeyPressMsg{Code: '3', Mod: tea.ModAlt})
+	model, _ = pressControlPaneKey(t, model, tea.KeyPressMsg{Code: tea.KeyF4})
 	if !strings.Contains(model.View().Content, "Outcome:") {
 		t.Fatal("report did not start with the outcome summary")
 	}
@@ -293,7 +293,7 @@ func TestControlPaneCanExportFailedHTTPSReport(t *testing.T) {
 	model = focusControlPaneStart(t, model)
 	model, command := pressControlPaneKey(t, model, tea.KeyPressMsg{Code: tea.KeyEnter})
 	model, _ = applyControlPaneCommand(t, model, command)
-	model, _ = pressControlPaneKey(t, model, tea.KeyPressMsg{Code: '3', Mod: tea.ModAlt})
+	model, _ = pressControlPaneKey(t, model, tea.KeyPressMsg{Code: tea.KeyF4})
 	model, _ = pressControlPaneKey(t, model, tea.KeyPressMsg{Code: tea.KeyTab})
 	model, _ = pressControlPaneKey(t, model, tea.KeyPressMsg{Code: tea.KeyEnter})
 	path := filepath.Join(controlPaneReportTestDirectory(t), "failed.md")
@@ -318,7 +318,7 @@ func TestControlPaneExportConfirmsOverwriteAndReportsFilesystemErrors(t *testing
 	model = focusControlPaneStart(t, model)
 	model, command := pressControlPaneKey(t, model, tea.KeyPressMsg{Code: tea.KeyEnter})
 	model, _ = applyControlPaneCommand(t, model, command)
-	model, _ = pressControlPaneKey(t, model, tea.KeyPressMsg{Code: '3', Mod: tea.ModAlt})
+	model, _ = pressControlPaneKey(t, model, tea.KeyPressMsg{Code: tea.KeyF4})
 	model, _ = pressControlPaneKey(t, model, tea.KeyPressMsg{Code: tea.KeyTab})
 	model, _ = pressControlPaneKey(t, model, tea.KeyPressMsg{Code: tea.KeyEnter})
 
@@ -390,7 +390,7 @@ func TestControlPaneCanExportPartialDiscoveryReport(t *testing.T) {
 	model = focusControlPaneStart(t, model)
 	model, command := pressControlPaneKey(t, model, tea.KeyEnter)
 	model, _ = applyControlPaneCommand(t, model, command)
-	model, _ = pressControlPaneKey(t, model, tea.KeyPressMsg{Code: '3', Mod: tea.ModAlt})
+	model, _ = pressControlPaneKey(t, model, tea.KeyPressMsg{Code: tea.KeyF4})
 	model, _ = pressControlPaneKey(t, model, tea.KeyRight)
 	model, _ = pressControlPaneKey(t, model, tea.KeyPressMsg{Code: ' '})
 	model, _ = pressControlPaneKey(t, model, tea.KeyPressMsg{Code: '/'})

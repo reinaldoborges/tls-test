@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/x/ansi"
 
 	"github.com/reinaldoborges/tls-test/internal/httpscheck"
 	"github.com/reinaldoborges/tls-test/internal/tui"
@@ -31,12 +32,12 @@ func TestDefaultModelIsControlPaneAndDoesNotStartRequest(t *testing.T) {
 		t.Fatal("constructing the default model started a request")
 	}
 	for _, expected := range []string{"Configuration", "Execution", "Report"} {
-		if !strings.Contains(pane.View().Content, expected) {
+		if !strings.Contains(ansi.Strip(pane.View().Content), expected) {
 			t.Errorf("default view omitted %q: %s", expected, pane.View().Content)
 		}
 	}
 	for range 15 {
-		if strings.Contains(pane.View().Content, "Start HTTPS test") {
+		if strings.Contains(ansi.Strip(pane.View().Content), "Start HTTPS test") {
 			if service.calls != 0 {
 				t.Fatal("navigating the default model started a request")
 			}

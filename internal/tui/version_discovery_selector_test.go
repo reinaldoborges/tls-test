@@ -22,7 +22,7 @@ func TestDiscoveryUsesExactNoncontiguousSelection(t *testing.T) {
 	model, _ = pressControlPaneKey(t, model, '/')
 	next, _ := model.Update(tea.PasteMsg{Content: "1.2"})
 	model = next.(ControlPaneModel)
-	model, _ = pressControlPaneKey(t, model, tea.KeyEscape)
+	model, _ = pressControlPaneKey(t, model, tea.KeyEnter)
 	model, _ = pressControlPaneKey(t, model, ' ')
 	model, _ = pressControlPaneKey(t, model, tea.KeyEnter)
 	model = focusControlPaneStart(t, model)

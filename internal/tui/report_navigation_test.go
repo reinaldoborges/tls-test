@@ -20,7 +20,7 @@ func TestReportSummaryShowsObservedConnection(t *testing.T) {
 	model = focusControlPaneStart(t, model)
 	model, command := pressControlPaneKey(t, model, tea.KeyEnter)
 	model, _ = applyControlPaneCommand(t, model, command)
-	model, _ = pressControlPaneKey(t, model, tea.KeyPressMsg{Code: '3', Mod: tea.ModAlt})
+	model, _ = pressControlPaneKey(t, model, tea.KeyPressMsg{Code: tea.KeyF4})
 	view := model.View().Content
 	for _, want := range []string{"Outcome:", "summary.example", "Backend: go", "Test type: HTTPS test", "TLS 1.3", "fixture-suite", "Verification: succeeded"} {
 		if !strings.Contains(view, want) {
@@ -46,7 +46,7 @@ func TestReportSearchFindsCollapsedDiscoveryAttemptAndSurvivesResize(t *testing.
 	model = focusControlPaneStart(t, model)
 	model, command := pressControlPaneKey(t, model, tea.KeyEnter)
 	model, _ = applyControlPaneCommand(t, model, command)
-	model, _ = pressControlPaneKey(t, model, tea.KeyPressMsg{Code: '3', Mod: tea.ModAlt})
+	model, _ = pressControlPaneKey(t, model, tea.KeyPressMsg{Code: tea.KeyF4})
 	model, _ = pressControlPaneKey(t, model, tea.KeyPressMsg{Code: ' '})
 	model, _ = pressControlPaneKey(t, model, tea.KeyRight)
 	model, _ = pressControlPaneKey(t, model, tea.KeyRight)
@@ -80,7 +80,7 @@ func TestReportSectionNavigationAndSearchFeedback(t *testing.T) {
 	model = focusControlPaneStart(t, model)
 	model, command := pressControlPaneKey(t, model, tea.KeyEnter)
 	model, _ = applyControlPaneCommand(t, model, command)
-	model, _ = pressControlPaneKey(t, model, tea.KeyPressMsg{Code: '3', Mod: tea.ModAlt})
+	model, _ = pressControlPaneKey(t, model, tea.KeyPressMsg{Code: tea.KeyF4})
 	model, _ = pressControlPaneKey(t, model, tea.KeyRight)
 	if !strings.Contains(model.View().Content, "› [-] Certificate / verification") {
 		t.Fatalf("certificate section not selected: %s", model.View().Content)
@@ -116,7 +116,7 @@ func TestReportSummaryIncludesOtherObservedParameters(t *testing.T) {
 	model = focusControlPaneStart(t, model)
 	model, command := pressControlPaneKey(t, model, tea.KeyEnter)
 	model, _ = applyControlPaneCommand(t, model, command)
-	model, _ = pressControlPaneKey(t, model, tea.KeyPressMsg{Code: '3', Mod: tea.ModAlt})
+	model, _ = pressControlPaneKey(t, model, tea.KeyPressMsg{Code: tea.KeyF4})
 	view := model.View().Content
 	for _, want := range []string{"X25519", "sig", "h2"} {
 		if !strings.Contains(view, want) {
@@ -133,7 +133,7 @@ func TestReportExportFocusIsVisibleAfterScrolling(t *testing.T) {
 	model = focusControlPaneStart(t, model)
 	model, command := pressControlPaneKey(t, model, tea.KeyEnter)
 	model, _ = applyControlPaneCommand(t, model, command)
-	model, _ = pressControlPaneKey(t, model, tea.KeyPressMsg{Code: '3', Mod: tea.ModAlt})
+	model, _ = pressControlPaneKey(t, model, tea.KeyPressMsg{Code: tea.KeyF4})
 	model, _ = pressControlPaneKey(t, model, tea.KeyRight)
 	model, _ = pressControlPaneKey(t, model, tea.KeyTab)
 	if !strings.Contains(model.View().Content, "› [ Export report ]") {

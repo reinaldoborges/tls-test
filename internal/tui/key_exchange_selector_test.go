@@ -26,17 +26,19 @@ func TestKeyExchangeSelectorUsesSharedModesSearchAndRetainsSelection(t *testing.
 	}
 	model, _ = pressControlPaneKey(t, model, '/')
 	model, _ = pasteControlPaneText(t, model, "X25519MLKEM768")
-	model, _ = pressControlPaneKey(t, model, tea.KeyEscape)
+	model, _ = pressControlPaneKey(t, model, tea.KeyEnter)
 	model, _ = pressControlPaneKey(t, model, ' ')
+	model, _ = pressControlPaneKey(t, model, tea.KeyTab)
+	model, _ = pressControlPaneKey(t, model, tea.KeyEnter)
+	model, _ = pressControlPaneKey(t, model, tea.KeyEnter)
 	model, _ = pressControlPaneKey(t, model, '/')
 	model, _ = pasteControlPaneText(t, model, "MLKEM1024")
 	if !strings.Contains(model.View().Content, "Selected: 1 / 8") {
 		t.Fatalf("filtering hid or discarded the selected group: %s", model.View().Content)
 	}
 	model, _ = pressControlPaneKey(t, model, tea.KeyEscape)
-	model, _ = pressControlPaneKey(t, model, tea.KeyEnter)
 	if model.selector != nil || model.tlsInputs[5].Value() != "X25519MLKEM768" {
-		t.Fatalf("applying the selector changed the exact group set: %q", model.tlsInputs[5].Value())
+		t.Fatalf("cancelling the filtered selector changed the applied group set: %q", model.tlsInputs[5].Value())
 	}
 	model, _ = pressControlPaneKey(t, model, tea.KeyEnter)
 	model, _ = pressControlPaneKey(t, model, 'd')
@@ -80,8 +82,9 @@ func TestKeyExchangeSelectionPersistsInDefaultMode(t *testing.T) {
 	model, _ = pressControlPaneKey(t, model, 'e')
 	model, _ = pressControlPaneKey(t, model, '/')
 	model, _ = pasteControlPaneText(t, model, "X25519MLKEM768")
-	model, _ = pressControlPaneKey(t, model, tea.KeyEscape)
+	model, _ = pressControlPaneKey(t, model, tea.KeyEnter)
 	model, _ = pressControlPaneKey(t, model, ' ')
+	model, _ = pressControlPaneKey(t, model, tea.KeyTab)
 	model, _ = pressControlPaneKey(t, model, tea.KeyEnter)
 	model, _ = pressControlPaneKey(t, model, tea.KeyEnter)
 	model, _ = pressControlPaneKey(t, model, 'd')

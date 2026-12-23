@@ -204,6 +204,7 @@ func (m Model) persistenceView() string {
 		content.WriteString("\nPress Enter to load; Esc cancels.\n")
 	case persistenceConfirmOverwrite:
 		fmt.Fprintf(&content, "\nWARNING: URLs and queries may contain sensitive data. Overwrite %q? Press Enter to confirm or Esc to cancel.\n", m.persistence.path.Value())
+		content.WriteString("[ Overwrite ]    [ Cancel ]\n")
 	case persistenceInactive:
 	}
 	if m.persistence.status != "" {

@@ -68,7 +68,7 @@ func TestDiscoveryIsSeparateAndCancellable(t *testing.T) {
 	if service.discoveryCalls != 1 || service.calls != 0 || len(service.config.Versions) != 1 || service.config.Versions[0] != tls.VersionTLS12 {
 		t.Fatalf("unexpected discovery config: %+v", service.config)
 	}
-	model, _ = pressControlPaneKey(t, model, tea.KeyPressMsg{Code: '3', Mod: tea.ModAlt})
+	model, _ = pressControlPaneKey(t, model, tea.KeyPressMsg{Code: tea.KeyF4})
 	view := ""
 	for range 10 {
 		view += model.View().Content
