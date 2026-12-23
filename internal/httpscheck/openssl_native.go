@@ -7,6 +7,7 @@ package httpscheck
 #define _GNU_SOURCE
 #include <openssl/ssl.h>
 #include <openssl/err.h>
+#include <openssl/provider.h>
 #include <openssl/x509v3.h>
 #include <dlfcn.h>
 #include <link.h>
@@ -102,7 +103,7 @@ static int find_build_id(struct dl_phdr_info *info, size_t size, void *arg) {
 	return 1;
 }
 
-static int runtime_identity(char *out, size_t size) {
+static int runtime_identity(const char *expected_dir, char *out, size_t size) {
 	Dl_info ssl_info, crypto_info;
 	if (OpenSSL_version_num() != OPENSSL_VERSION_NUMBER) {
 		snprintf(out, size, "OpenSSL header/runtime version mismatch (headers %s; runtime %s)",
@@ -130,6 +131,17 @@ static int runtime_identity(char *out, size_t size) {
 		snprintf(out, size, "loaded libssl and libcrypto are in different directories");
 		return 0;
 	}
+	if (expected_dir && expected_dir[0]) {
+		char expected_path[PATH_MAX];
+		if (!realpath(expected_dir, expected_path)) {
+			snprintf(out, size, "cannot resolve application-private OpenSSL directory");
+			return 0;
+		}
+		if (strcmp(ssl_path, expected_path)) {
+			snprintf(out, size, "loaded OpenSSL libraries do not match application-private directory");
+			return 0;
+		}
+	}
 	build_id_lookup ssl_id = {.base = ssl_info.dli_fbase}, crypto_id = {.base = crypto_info.dli_fbase};
 	dl_iterate_phdr(find_build_id, &ssl_id);
 	dl_iterate_phdr(find_build_id, &crypto_id);
@@ -143,6 +155,72 @@ static int runtime_identity(char *out, size_t size) {
 		snprintf(out, size, "loaded OpenSSL library identity exceeds the reporting limit");
 		return 0;
 	}
+	return 1;
+}
+
+static int default_provider_available(void) {
+	return OSSL_PROVIDER_available(NULL, "default");
+}
+
+static int legacy_provider_loadable(char *error, size_t size) {
+	ERR_clear_error();
+	OSSL_PROVIDER *provider = OSSL_PROVIDER_load(NULL, "legacy");
+	if (!provider) {
+		ssl_error(error, size, "cannot load OpenSSL legacy provider");
+		return 0;
+	}
+	if (!OSSL_PROVIDER_unload(provider)) {
+		ssl_error(error, size, "cannot release OpenSSL legacy provider");
+		return 0;
+	}
+	return 1;
+}
+
+static int store_certificate_count(X509_STORE *store) {
+	STACK_OF(X509_OBJECT) *objects = X509_STORE_get0_objects(store);
+	int count = 0;
+	for (int i = 0; objects && i < sk_X509_OBJECT_num(objects); i++) {
+		if (X509_OBJECT_get_type(sk_X509_OBJECT_value(objects, i)) == X509_LU_X509)
+			count++;
+	}
+	return count;
+}
+
+static int configured_tls_bounds(int *minimum, int *maximum, char *error, size_t size) {
+	ERR_clear_error();
+	if (!OPENSSL_init_ssl(OPENSSL_INIT_LOAD_CONFIG, NULL)) {
+		ssl_error(error, size, "cannot load OpenSSL configuration");
+		return 0;
+	}
+	SSL_CTX *ctx = SSL_CTX_new(TLS_client_method());
+	if (!ctx) {
+		ssl_error(error, size, "cannot inspect OpenSSL TLS policy");
+		return 0;
+	}
+	*minimum = SSL_CTX_get_min_proto_version(ctx);
+	*maximum = SSL_CTX_get_max_proto_version(ctx);
+	SSL_CTX_free(ctx);
+	return 1;
+}
+
+static int configured_trust_count(int *count, char *error, size_t size) {
+	ERR_clear_error();
+	if (!OPENSSL_init_ssl(OPENSSL_INIT_LOAD_CONFIG, NULL)) {
+		ssl_error(error, size, "cannot load OpenSSL configuration");
+		return 0;
+	}
+	SSL_CTX *ctx = SSL_CTX_new(TLS_client_method());
+	if (!ctx) {
+		ssl_error(error, size, "cannot inspect OpenSSL trust configuration");
+		return 0;
+	}
+	if (!SSL_CTX_set_default_verify_paths(ctx)) {
+		SSL_CTX_free(ctx);
+		ssl_error(error, size, "cannot configure OpenSSL system trust");
+		return 0;
+	}
+	*count = store_certificate_count(SSL_CTX_get_cert_store(ctx));
+	SSL_CTX_free(ctx);
 	return 1;
 }
 
@@ -182,7 +260,7 @@ static test_ssl *new_test_ssl(const char *hostname, int is_ip, const unsigned ch
 		ssl_error(error, size, "cannot configure OpenSSL TLS policy or system trust");
 		goto fail;
 	}
-	if (!root_der && sk_X509_OBJECT_num(X509_STORE_get0_objects(SSL_CTX_get_cert_store(s->ctx))) == 0) {
+	if (!root_der && store_certificate_count(SSL_CTX_get_cert_store(s->ctx)) == 0) {
 		snprintf(error, size, "OpenSSL system trust contains no eagerly loaded certificates");
 		goto fail;
 	}
@@ -327,6 +405,7 @@ import (
 	"math/big"
 	"net"
 	"net/http"
+	"os"
 	"strings"
 	"time"
 	"unsafe"
@@ -334,10 +413,63 @@ import (
 
 func openSSLIdentity() (string, error) {
 	var buf [2048]C.char
-	if C.runtime_identity(&buf[0], C.size_t(len(buf))) != 1 {
+	expectedDir := C.CString(os.Getenv("TLS_TEST_PRIVATE_OPENSSL_DIR"))
+	defer C.free(unsafe.Pointer(expectedDir))
+	if C.runtime_identity(expectedDir, &buf[0], C.size_t(len(buf))) != 1 {
 		return "", fmt.Errorf("OpenSSL runtime unavailable: %s; no fallback to Go", C.GoString(&buf[0]))
 	}
 	return C.GoString(&buf[0]), nil
+}
+
+// OpenSSLRuntimeDiagnostics verifies the loaded OpenSSL pair, provider
+// configuration and the 3.5 peer-signature-name API without contacting a
+// network endpoint.
+func OpenSSLRuntimeDiagnostics() (string, error) {
+	if fips140.Enabled() {
+		return "", fmt.Errorf("OpenSSL backend cannot honor Go FIPS-only policy; no fallback to Go")
+	}
+	identity, err := openSSLIdentity()
+	if err != nil {
+		return "", err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := openSSLSignatureSelfTest(ctx); err != nil {
+		return "", fmt.Errorf("OpenSSL 3.5 peer-signature-name self-test failed: %w; no fallback to Go", err)
+	}
+	if C.default_provider_available() != 1 {
+		return "", fmt.Errorf("OpenSSL default provider is unavailable; no fallback to Go")
+	}
+	var minimum, maximum C.int
+	var errorBuffer [512]C.char
+	if C.legacy_provider_loadable(&errorBuffer[0], C.size_t(len(errorBuffer))) != 1 {
+		return "", fmt.Errorf("OpenSSL legacy provider unavailable: %s; no fallback to Go", C.GoString(&errorBuffer[0]))
+	}
+	if C.configured_tls_bounds(&minimum, &maximum, &errorBuffer[0], C.size_t(len(errorBuffer))) != 1 {
+		return "", fmt.Errorf("OpenSSL TLS policy unavailable: %s; no fallback to Go", C.GoString(&errorBuffer[0]))
+	}
+	var trustCount C.int
+	if C.configured_trust_count(&trustCount, &errorBuffer[0], C.size_t(len(errorBuffer))) != 1 {
+		return "", fmt.Errorf("OpenSSL trust configuration unavailable: %s; no fallback to Go", C.GoString(&errorBuffer[0]))
+	}
+	if trustCount == 0 {
+		return "", fmt.Errorf("OpenSSL trust configuration contains no certificates; no fallback to Go")
+	}
+	return fmt.Sprintf("%s; default provider available; legacy provider load self-test passed; configured TLS bounds: min=%s max=%s; trusted certificates loaded: %d; OpenSSL 3.5 peer-signature-name self-test passed",
+		identity, openSSLVersionName(int(minimum)), openSSLVersionName(int(maximum)), int(trustCount)), nil
+}
+
+func openSSLVersionName(version int) string {
+	switch version {
+	case 0:
+		return "default"
+	case tls.VersionTLS12:
+		return "TLS 1.2"
+	case tls.VersionTLS13:
+		return "TLS 1.3"
+	default:
+		return fmt.Sprintf("0x%x", version)
+	}
 }
 
 func validateOpenSSLBackend() error {
