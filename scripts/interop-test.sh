@@ -195,4 +195,4 @@ if [ "$release_blocked" -ne 0 ]; then
 	echo "RELEASE GATE BLOCKED: end-to-end TLS authentication using the ML-DSA certificate did not succeed."
 	exit 2
 fi
-echo "RELEASE GATE PASSED: independent PQC exchange and ML-DSA TLS authentication succeeded."
+echo "PQC PEER CHECKS PASSED: source tests are not release-candidate or release-approval evidence."

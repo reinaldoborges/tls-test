@@ -27,3 +27,5 @@ private OpenSSL archive, Omarchy, and release workflow gates remain unmet. See
 and [PQC interoperability evidence](docs/evidence/issue-14-pqc-interoperability.md).
 An unreleased [ARM64 image candidate](docs/arm64-image.md) has additional native
 validation and backend implementation blockers.
+The [release-candidate matrix](docs/evidence/issue-67-release-matrix.md)
+records the required native checks and the currently blocked targets.
