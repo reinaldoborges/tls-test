@@ -19,8 +19,6 @@ import (
 	"github.com/charmbracelet/x/ansi"
 )
 
-const background = "#0b1321"
-
 type offer struct {
 	name, mode string
 	values     []string
@@ -166,7 +164,7 @@ func (m *model) boxStyle(focused bool) lipgloss.Style {
 	style := lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).Padding(0, 1)
 	if !m.noColor {
 		style = style.BorderForeground(lipgloss.Color("#34475e")).
-			Background(lipgloss.Color(background)).Foreground(lipgloss.Color("#dce6f2"))
+			Foreground(lipgloss.Color("#dce6f2"))
 	}
 	if focused {
 		style = style.Bold(true)
@@ -206,7 +204,7 @@ func (m *model) field(label, value string, input bool) string {
 		style = style.Width(max(12, w-24))
 	}
 	if !m.noColor {
-		style = style.Background(lipgloss.Color(background)).Foreground(lipgloss.Color("#edf5ff"))
+		style = style.Foreground(lipgloss.Color("#edf5ff"))
 	}
 	if !input {
 		value += "  v"
@@ -526,6 +524,9 @@ func (m *model) layout(rows []row) []line {
 		r := rows[at]
 		focused := r.id != "" && r.id == m.panels[m.tab].focus && m.dialog == nil
 		if r.kind == "heading" {
+			if len(lines) > 0 {
+				lines = append(lines, line{})
+			}
 			style := lipgloss.NewStyle().Bold(true).Width(w - 2).
 				BorderStyle(lipgloss.NormalBorder()).BorderBottom(true)
 			if !m.noColor {
@@ -1665,14 +1666,13 @@ func (m *model) View() tea.View {
 	}
 	surface := lipgloss.NewStyle().Width(w)
 	if !m.noColor {
-		surface = surface.Background(lipgloss.Color(background)).Foreground(lipgloss.Color("#dce6f2"))
+		surface = surface.Foreground(lipgloss.Color("#dce6f2"))
 	}
 	v := tea.NewView(surface.Render(content.String()))
 	v.AltScreen, v.MouseMode = true, tea.MouseModeCellMotion
 	v.KeyboardEnhancements.ReportAllKeysAsEscapeCodes = true
 	v.Cursor = m.nativeCursor(lines, *offset)
 	if !m.noColor {
-		v.BackgroundColor = lipgloss.Color(background)
 		v.ForegroundColor = lipgloss.Color("#dce6f2")
 	}
 	return v
