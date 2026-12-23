@@ -74,15 +74,15 @@ type panel struct {
 }
 
 type dialog struct {
-	kind, title, action string
-	input               textinput.Model
-	options             []option
-	chosen              []string
-	offerIndex          int
-	index, scroll       int
-	editing             bool
-	query, headers      bool
-	message             string
+	kind, title, action, control string
+	input                        textinput.Model
+	options                      []option
+	chosen                       []string
+	offerIndex                   int
+	index, scroll                int
+	editing                      bool
+	query, headers               bool
+	message                      string
 }
 
 type section struct {
@@ -163,7 +163,7 @@ func (m *model) bodyHeight() int {
 func (m *model) boxStyle(focused bool) lipgloss.Style {
 	style := lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).Padding(0, 1)
 	if !m.noColor {
-		style = style.BorderForeground(lipgloss.Color("#34475e")).
+		style = style.BorderForeground(lipgloss.Color("#7c93b5")).
 			Foreground(lipgloss.Color("#dce6f2"))
 	}
 	if focused {
@@ -184,7 +184,7 @@ func (m *model) buttonStyle(id string, focused bool) lipgloss.Style {
 				Foreground(lipgloss.Color("#67e8f9")).BorderForeground(lipgloss.Color("#67e8f9"))
 		} else if id == "cancel" {
 			style = style.Foreground(lipgloss.Color("#fca5a5")).
-				BorderForeground(lipgloss.Color("#ad5266"))
+				BorderForeground(lipgloss.Color("#f87171"))
 		}
 	}
 	if focused {
@@ -523,6 +523,11 @@ func (m *model) layout(rows []row) []line {
 	for at := 0; at < len(rows); at++ {
 		r := rows[at]
 		focused := r.id != "" && r.id == m.panels[m.tab].focus && m.dialog == nil
+		if m.dialog != nil && m.dialog.kind == "multi" {
+			d := m.dialog
+			focused = d.control == "filter" && r.id == "filter" ||
+				d.control == "list" && r.id == fmt.Sprintf("dialog:%d", d.index)
+		}
 		if r.kind == "heading" {
 			if len(lines) > 0 {
 				lines = append(lines, line{})
@@ -530,7 +535,7 @@ func (m *model) layout(rows []row) []line {
 			style := lipgloss.NewStyle().Bold(true).Width(w - 2).
 				BorderStyle(lipgloss.NormalBorder()).BorderBottom(true)
 			if !m.noColor {
-				style = style.Foreground(lipgloss.Color("#dce6f2")).BorderForeground(lipgloss.Color("#34475e"))
+				style = style.Foreground(lipgloss.Color("#dce6f2")).BorderForeground(lipgloss.Color("#7c93b5"))
 			}
 			for _, text := range strings.Split(style.Render(r.text), "\n") {
 				lines = append(lines, line{text: "  " + text})
@@ -550,6 +555,10 @@ func (m *model) layout(rows []row) []line {
 				active := button.id == m.panels[m.tab].focus && m.dialog == nil
 				if m.dialog != nil {
 					active = button.id == fmt.Sprintf("dialog:%d", m.dialog.index)
+					if m.dialog.kind == "multi" {
+						active = button.id == "apply" && m.dialog.control == "apply" ||
+							button.id == "cancelDialog" && m.dialog.control == "cancel"
+					}
 				}
 				label := "  " + button.text
 				if active {
@@ -574,7 +583,7 @@ func (m *model) layout(rows []row) []line {
 		}
 		prefix := "  "
 		if r.id != "" {
-			if focused {
+			if focused && m.dialog == nil {
 				prefix = "> "
 			}
 		}
@@ -913,7 +922,7 @@ func (m *model) activate(id string) tea.Cmd {
 			m.notice = "Mode updated in draft. Edit selections is a separate Apply/Cancel transaction."
 		} else if _, err := fmt.Sscanf(id, "edit:%d", &i); err == nil && i < len(m.config.offers) {
 			m.dialog = &dialog{kind: "multi", title: m.config.offers[i].name + " - illustrative catalog",
-				offerIndex: i, options: catalogs[i], chosen: slices.Clone(m.config.offers[i].values), input: newInput("")}
+				offerIndex: i, options: catalogs[i], chosen: slices.Clone(m.config.offers[i].values), input: newInput(""), control: "list"}
 		} else if _, err := fmt.Sscanf(id, "section:%d", &i); err == nil && m.result != nil && i < len(m.result.sections) {
 			m.result.sections[i].collapsed = !m.result.sections[i].collapsed
 		}
@@ -1111,6 +1120,16 @@ func (m *model) exportApply(overwrite bool) {
 	m.dialog = nil
 }
 
+func (m *model) multiControl(control string) tea.Cmd {
+	d := m.dialog
+	d.control, d.editing = control, control == "filter"
+	if d.editing {
+		return d.input.Focus()
+	}
+	d.input.Blur()
+	return nil
+}
+
 func (m *model) dialogKey(key string, msg tea.KeyPressMsg) tea.Cmd {
 	d := m.dialog
 	if (d.kind == "help" || d.kind == "inspect") && (key == "pgup" || key == "pgdown" || key == "up" || key == "down") {
@@ -1124,10 +1143,42 @@ func (m *model) dialogKey(key string, msg tea.KeyPressMsg) tea.Cmd {
 		d.scroll = max(0, d.scroll+delta)
 		return nil
 	}
+	if d.kind == "multi" && (key == "tab" || key == "shift+tab") {
+		order := []string{"filter", "list", "apply", "cancel"}
+		delta := 1
+		if key == "shift+tab" {
+			delta = -1
+		}
+		at := slices.Index(order, d.control)
+		return m.multiControl(order[(max(0, at)+delta+len(order))%len(order)])
+	}
+	if d.kind == "multi" && (d.control == "apply" || d.control == "cancel") {
+		switch key {
+		case "enter", "space":
+			if d.control == "cancel" {
+				m.dialog = nil
+				m.notice = "Selection editor cancelled; opening choices retained."
+				return nil
+			}
+			key = "enter"
+		case "left", "right":
+			if d.control == "apply" {
+				return m.multiControl("cancel")
+			}
+			return m.multiControl("apply")
+		case "up":
+			return m.multiControl("list")
+		case "down":
+			return nil
+		}
+	}
 	if key == "esc" || key == "ctrl+g" {
 		if d.editing && d.kind != "input" {
 			d.editing = false
 			d.input.Blur()
+			if d.kind == "multi" {
+				d.control = "list"
+			}
 			return nil
 		}
 		m.dialog = nil
@@ -1148,6 +1199,9 @@ func (m *model) dialogKey(key string, msg tea.KeyPressMsg) tea.Cmd {
 			d.editing = false
 			d.input.Blur()
 			d.index = 0
+			if d.kind == "multi" {
+				d.control = "list"
+			}
 			return nil
 		}
 		var cmd tea.Cmd
@@ -1160,6 +1214,9 @@ func (m *model) dialogKey(key string, msg tea.KeyPressMsg) tea.Cmd {
 	case "/":
 		if d.kind == "multi" || d.kind == "export" {
 			d.editing = true
+			if d.kind == "multi" {
+				d.control = "filter"
+			}
 			return d.input.Focus()
 		}
 	case "up", "shift+tab":
@@ -1518,7 +1575,7 @@ func (m *model) dialogLines() []line {
 			filter = d.input.View()
 		}
 		r = append(r, action("filter", fmt.Sprintf("Filter [/]: %s | %d selected (including hidden)", filter, len(d.chosen))),
-			info("Up/Down move   Space toggle   Enter apply   Esc cancel"))
+			info("Arrows move  Space toggle  Tab focus buttons  Enter apply"))
 		fallthrough
 	default:
 		options := m.filtered()
@@ -1530,7 +1587,7 @@ func (m *model) dialogLines() []line {
 		}
 		for i, o := range options {
 			prefix := "  "
-			if d.index == i {
+			if d.index == i && (d.kind != "multi" || d.control == "list") {
 				prefix = "> "
 			}
 			if d.kind == "multi" {
@@ -1550,9 +1607,24 @@ func (m *model) dialogLines() []line {
 		}
 	}
 	lines := m.layout(r)
+	focusID := fmt.Sprintf("dialog:%d", d.index)
+	if d.kind == "multi" {
+		switch d.control {
+		case "filter":
+			focusID = "filter"
+		case "apply":
+			focusID = "apply"
+		case "cancel":
+			focusID = "cancelDialog"
+		}
+	}
 	for i, l := range lines {
-		if l.id == fmt.Sprintf("dialog:%d", d.index) {
-			d.scroll = max(min(d.scroll, i), i-m.bodyHeight()+1)
+		if l.hasID(focusID) {
+			end := i
+			for end+1 < len(lines) && lines[end+1].hasID(focusID) {
+				end++
+			}
+			d.scroll = max(min(d.scroll, i), end-m.bodyHeight()+1)
 			break
 		}
 	}
@@ -1572,11 +1644,12 @@ func (m *model) dialogClick(x, y int) tea.Cmd {
 	}
 	id := lines[at].idAt(x - 2)
 	if id == "filter" {
-		m.dialog.editing = true
-		return m.dialog.input.Focus()
+		return m.multiControl("filter")
 	} else if id == "cancelDialog" {
 		m.dialog = nil
+		m.notice = "Selection editor cancelled; opening choices retained."
 	} else if id == "apply" {
+		m.multiControl("apply")
 		return m.dialogKey("enter", tea.KeyPressMsg{})
 	} else {
 		var index int
@@ -1586,6 +1659,7 @@ func (m *model) dialogClick(x, y int) tea.Cmd {
 			m.dialog.input.Blur()
 			key := "enter"
 			if m.dialog.kind == "multi" {
+				m.dialog.control = "list"
 				key = "space"
 			}
 			return m.dialogKey(key, tea.KeyPressMsg{})
@@ -1606,18 +1680,26 @@ func (m *model) View() tea.View {
 	badge := m.style(" SIMULATED ", "warning")
 	title += strings.Repeat(" ", max(1, w-ansi.StringWidth(title)-ansi.StringWidth(badge))) + badge
 	var tabs []string
+	tabFocus := m.dialog == nil && m.panels[m.tab].focus == "tabs"
 	for i, name := range []string{"F2 Config", "F3 Execution", "F4 Report"} {
 		label := "  " + name
 		if i == m.tab {
 			label = "* " + name
 		}
-		if m.panels[m.tab].focus == "tabs" && i == m.tabHeading {
+		if tabFocus && i == m.tabHeading {
 			label = "> " + name
 		}
 		if i == 2 && m.result != nil {
 			label += " [ready]"
 		}
 		tabStyle := m.boxStyle(i == m.tab).Width(23)
+		if tabFocus && i == m.tabHeading {
+			tabStyle = tabStyle.Border(lipgloss.ThickBorder()).Bold(true)
+			if !m.noColor {
+				tabStyle = tabStyle.BorderForeground(lipgloss.Color("#f8fafc")).
+					Foreground(lipgloss.Color("#f8fafc"))
+			}
+		}
 		tabs = append(tabs, tabStyle.Render(label))
 	}
 	draft := "Saved draft"
@@ -1634,6 +1716,9 @@ func (m *model) View() tea.View {
 		stateKind = "error"
 	}
 	status := " " + m.style("[ "+m.state+" ]", stateKind) + "   " + m.style(draft, "muted")
+	if tabFocus {
+		status = m.style(" TABS FOCUSED: Left/Right choose, Enter opens", "accent")
+	}
 	lines := m.layout(m.rows())
 	offset := &m.panels[m.tab].offset
 	if m.dialog != nil {
@@ -1735,9 +1820,17 @@ func (m *model) footerHint() string {
 			return "Type to edit   Enter apply   Esc cancel"
 		case "help", "inspect":
 			return "PgUp/Dn scroll   Enter/Esc return"
+		case "multi":
+			if m.dialog.control == "apply" || m.dialog.control == "cancel" {
+				return "Tab/Shift+Tab focus   Left/Right button   Enter/Space activate   Esc cancel"
+			}
+			return "Arrows move  Space toggle  Tab buttons  Enter apply  Esc cancel"
 		default:
 			return "Arrows choose   Space toggle   Enter apply   Esc cancel"
 		}
+	}
+	if m.panels[m.tab].focus == "tabs" {
+		return "Left/Right choose tab   Enter open   Tab controls   F1 Help   ^C Quit"
 	}
 	hint := "Tab focus  Enter action  PgUp/Dn scroll"
 	if m.running() {
