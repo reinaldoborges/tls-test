@@ -310,9 +310,12 @@ import (
 	"io"
 	"math/big"
 	"net"
+	"os"
 	"strings"
 	"time"
 	"unsafe"
+
+	"golang.org/x/sys/unix"
 )
 
 func openSSLIdentity() (string, error) {
@@ -326,6 +329,25 @@ func openSSLIdentity() (string, error) {
 func validateOpenSSLBackend() error {
 	if fips140.Enabled() {
 		return fmt.Errorf("OpenSSL backend cannot honor Go FIPS-only policy; no fallback to Go")
+	}
+	if path := os.Getenv("OPENSSL_CONF"); path != "" {
+		info, err := os.Stat(path)
+		if err != nil {
+			return fmt.Errorf("cannot read explicit OpenSSL configuration: %w; no fallback to Go", err)
+		}
+		if !info.Mode().IsRegular() {
+			return fmt.Errorf("cannot verify explicit OpenSSL configuration %q; no fallback to Go", path)
+		}
+		fd, err := unix.Open(path, unix.O_RDONLY|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
+		if err != nil {
+			return fmt.Errorf("cannot read explicit OpenSSL configuration: %w; no fallback to Go", err)
+		}
+		f := os.NewFile(uintptr(fd), path)
+		info, statErr := f.Stat()
+		closeErr := f.Close()
+		if statErr != nil || closeErr != nil || !info.Mode().IsRegular() {
+			return fmt.Errorf("cannot verify explicit OpenSSL configuration %q; no fallback to Go", path)
+		}
 	}
 	_, err := openSSLIdentity()
 	return err

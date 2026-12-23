@@ -83,6 +83,12 @@ safe same-SONAME coexistence, exact libssl patch identity, target packaging,
 or release readiness. A local policy that prevents the TLS 1.3 self-test also
 prevents discovery, even if TLS 1.2 alone might otherwise work.
 
+An explicitly named `OPENSSL_CONF` must be a readable regular file or
+OpenSSL is refused; this does not establish that its contents or included
+policy were honored. An invalid policy was observed to be silently ignored
+without configuration diagnostics. Omarchy packaging is therefore blocked;
+see [Omarchy investigation and diagnostics](evidence/issue-53-omarchy.md).
+
 In the issue #49 development environment, system OpenSSL 3.5.7 was present but
 its development headers were absent. Testing used matching locally extracted
 Debian development files and the system 3.5.7 libraries.
