@@ -82,7 +82,7 @@ func (m *ControlPaneModel) updateControlPaneExport(message tea.KeyPressMsg) (tea
 
 func (m *ControlPaneModel) scrollToReportExportAction() {
 	for index, line := range m.reportLines() {
-		if strings.Contains(ansi.Strip(line), "[ Export report ]") {
+		if strings.Contains(ansi.Strip(line), "[ Export Markdown ]") {
 			m.reportScroll = max(0, index-max(4, m.height-12)+1)
 			return
 		}
@@ -386,6 +386,9 @@ func (m ControlPaneModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, command
 		}
 		if m.exporting {
+			if m.exportConfirm || m.exportFocus != exportPathFocus {
+				return m, nil
+			}
 			var command tea.Cmd
 			m.exportInput, command = m.exportInput.Update(msg)
 			return m, command
@@ -472,11 +475,11 @@ func (m ControlPaneModel) updateKey(message tea.KeyPressMsg) (tea.Model, tea.Cmd
 	if m.reportSearching {
 		return m.updateReportSearch(message)
 	}
-	if message.Code == tea.KeyEscape {
-		return m, tea.Quit
-	}
 	if m.exporting {
 		return m.updateControlPaneExport(message)
+	}
+	if message.Code == tea.KeyEscape {
+		return m, tea.Quit
 	}
 	if message.Code == tea.KeyF1 {
 		m.helpOpen = true
@@ -844,7 +847,7 @@ func (m ControlPaneModel) updateMouseClick(message tea.MouseClickMsg) (tea.Model
 			m.followExecution()
 		}
 	case controlPaneReport:
-		if clickInText(line, mouse.X, "[ Export report ]") &&
+		if clickInText(line, mouse.X, "[ Export Markdown ]") &&
 			(m.result != nil || m.discovery != nil) {
 			m.reportExportFocused = true
 			return m.startControlPaneExport()
@@ -971,11 +974,44 @@ func (m ControlPaneModel) updateExportMouseClick(mouse tea.Mouse) (tea.Model, te
 		}
 		return m, nil
 	}
+	if clickInText(line, mouse.X, "["+exportCheck(m.exportQueries)+"] Include full URL queries") {
+		m.exportInput.Blur()
+		m.exportFocus = exportQueriesFocus
+		return m.updateControlPaneExport(tea.KeyPressMsg{Code: tea.KeySpace})
+	}
+	if clickInText(line, mouse.X, "["+exportCheck(m.exportHeaders)+"] Include response-header values") {
+		m.exportInput.Blur()
+		m.exportFocus = exportHeadersFocus
+		return m.updateControlPaneExport(tea.KeyPressMsg{Code: tea.KeySpace})
+	}
+	if clickInText(line, mouse.X, "[ Export ]") {
+		m.exportInput.Blur()
+		m.exportFocus = exportSaveFocus
+		return m.updateControlPaneExport(tea.KeyPressMsg{Code: tea.KeyEnter})
+	}
+	if clickInText(line, mouse.X, "[ Cancel ]") {
+		return m.updateControlPaneExport(tea.KeyPressMsg{Code: tea.KeyEscape})
+	}
 	if !strings.Contains(line, m.exportInput.Prompt) {
 		return m, nil
 	}
-	setClickedInputCursor(&m.exportInput, line, mouse.X, m.exportInput.Prompt)
-	return m, m.exportInput.Focus()
+	m.exportFocus = exportPathFocus
+	command := m.exportInput.Focus()
+	if cursor := m.exportInput.Cursor(); cursor != nil {
+		delta := mouse.X - 4 - cursor.Position.X
+		runes := []rune(m.exportInput.Value())
+		position := m.exportInput.Position()
+		for delta < 0 && position > 0 {
+			position--
+			delta += max(1, ansi.StringWidth(string(runes[position])))
+		}
+		for delta > 0 && position < len(runes) {
+			delta -= max(1, ansi.StringWidth(string(runes[position])))
+			position++
+		}
+		m.exportInput.SetCursor(position)
+	}
+	return m, command
 }
 
 func (m ControlPaneModel) clickConfigurationLine(line string, x int) (tea.Model, tea.Cmd) {
@@ -1880,6 +1916,9 @@ func (m ControlPaneModel) View() tea.View {
 		m.quitInstruction(),
 		scrollHelp,
 	)
+	if m.exporting {
+		footer = fmt.Sprintf("Status: %s\nTab/Shift+Tab: focus • Space: select • Enter: action\nEsc/Ctrl+G: cancel • Privacy options reset each export", status)
+	}
 	if m.quitConfirm {
 		footer = "Confirm quit: Enter/Y cancels the active operation and quits when it returns • Esc/N keeps it running."
 	} else if m.quitPending {
@@ -1894,6 +1933,14 @@ func (m ControlPaneModel) View() tea.View {
 	view := tea.NewView(body + "\n" + footer)
 	view.AltScreen = true
 	view.MouseMode = tea.MouseModeCellMotion
+	if m.exporting && !m.exportConfirm && m.exportFocus == exportPathFocus && !m.quitConfirm && !m.quitPending {
+		cursor := m.exportInput.Cursor()
+		if cursor != nil {
+			cursor.Position.X += 4
+			cursor.Position.Y += 7
+			view.Cursor = cursor
+		}
+	}
 	return view
 }
 
@@ -2327,7 +2374,7 @@ func writeReportExportAction(out *strings.Builder, focused bool) {
 	if focused {
 		marker = "› "
 	}
-	fmt.Fprintf(out, "%s[ Export report ] (Tab focuses; Enter exports)\n", marker)
+	fmt.Fprintf(out, "%s[ Export Markdown ] (Tab focuses; Enter opens)\n", marker)
 }
 
 func (m ControlPaneModel) startControlPaneExport() (tea.Model, tea.Cmd) {
@@ -2336,6 +2383,7 @@ func (m ControlPaneModel) startControlPaneExport() (tea.Model, tea.Cmd) {
 	}
 	next, command := m.Model.startExport()
 	m.Model = next.(Model)
+	m.exportInput.SetVirtualCursor(false)
 	m.exportInput.SetWidth(max(10, m.width-36))
 	m.reportScroll = 0
 	return m, command

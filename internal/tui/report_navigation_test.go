@@ -420,7 +420,7 @@ func TestReportExportFocusIsVisibleAfterScrolling(t *testing.T) {
 	model, _ = pressControlPaneKey(t, model, tea.KeyPressMsg{Code: tea.KeyF4})
 	model, _ = pressControlPaneKey(t, model, tea.KeyRight)
 	model, _ = pressControlPaneKey(t, model, tea.KeyTab)
-	if !strings.Contains(model.View().Content, "› [ Export report ]") {
+	if !strings.Contains(model.View().Content, "› [ Export Markdown ]") {
 		t.Fatalf("focused export action is not visible: %s", model.View().Content)
 	}
 }

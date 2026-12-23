@@ -27,6 +27,14 @@ type inputSnapshot struct {
 	discoveryVersions string
 }
 
+const (
+	exportPathFocus = iota
+	exportQueriesFocus
+	exportHeadersFocus
+	exportSaveFocus
+	exportCancelFocus
+)
+
 func snapshotFromTestConfig(config testconfig.Config) inputSnapshot {
 	snapshot := inputSnapshot{
 		url: config.URL, backend: config.Backend, trust: trustModeForPolicy(config.TrustPolicy),
@@ -111,6 +119,7 @@ func (m Model) startExport() (tea.Model, tea.Cmd) {
 	m.exportInput.Placeholder = "path/to/report.md"
 	m.exportInput.SetWidth(72)
 	m.exporting, m.exportConfirm = true, false
+	m.exportFocus = exportPathFocus
 	m.exportHeaders, m.exportQueries = false, false
 	m.exportMessage = ""
 	m.scroll = 0
@@ -118,9 +127,13 @@ func (m Model) startExport() (tea.Model, tea.Cmd) {
 }
 
 func (m Model) updateExport(key tea.KeyPressMsg) (tea.Model, tea.Cmd) {
-	if key.Mod&tea.ModCtrl != 0 && key.Code == 'g' {
+	if key.Code == tea.KeyEscape || key.Mod&tea.ModCtrl != 0 && key.Code == 'g' {
 		m.exporting = false
-		m.exportMessage = "Export cancelled."
+		if m.exportConfirm {
+			m.exportMessage = "Export cancelled; existing file unchanged."
+		} else {
+			m.exportMessage = "Export cancelled."
+		}
 		return m, nil
 	}
 	if m.exportConfirm {
@@ -130,10 +143,34 @@ func (m Model) updateExport(key tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		case 'n', 'N':
 			m.exporting = false
 			m.exportMessage = "Export cancelled; existing file unchanged."
+		case tea.KeyTab, tea.KeyLeft, tea.KeyRight:
+			if m.exportFocus == exportSaveFocus {
+				m.exportFocus = exportCancelFocus
+			} else {
+				m.exportFocus = exportSaveFocus
+			}
+		case tea.KeyEnter, tea.KeySpace:
+			if m.exportFocus == exportSaveFocus {
+				return m.saveReport(true)
+			}
+			m.exporting = false
+			m.exportMessage = "Export cancelled; existing file unchanged."
 		}
 		return m, nil
 	}
-	if key.Mod&tea.ModCtrl != 0 {
+	if key.Code == tea.KeyTab {
+		delta := 1
+		if key.Mod&tea.ModShift != 0 {
+			delta = -1
+		}
+		m.exportFocus = (m.exportFocus + delta + 5) % 5
+		if m.exportFocus == exportPathFocus {
+			return m, m.exportInput.Focus()
+		}
+		m.exportInput.Blur()
+		return m, nil
+	}
+	if m.exportFocus != exportPathFocus && key.Mod&tea.ModCtrl != 0 {
 		switch key.Code {
 		case 'b':
 			m.exportHeaders = !m.exportHeaders
@@ -143,8 +180,22 @@ func (m Model) updateExport(key tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 	}
-	if key.Code == tea.KeyEnter {
-		return m.saveReport(false)
+	if key.Code == tea.KeyEnter || key.Code == tea.KeySpace && m.exportFocus != exportPathFocus {
+		switch m.exportFocus {
+		case exportQueriesFocus:
+			m.exportQueries = !m.exportQueries
+		case exportHeadersFocus:
+			m.exportHeaders = !m.exportHeaders
+		case exportPathFocus, exportSaveFocus:
+			return m.saveReport(false)
+		case exportCancelFocus:
+			m.exporting = false
+			m.exportMessage = "Export cancelled."
+		}
+		return m, nil
+	}
+	if m.exportFocus != exportPathFocus {
+		return m, nil
 	}
 	var cmd tea.Cmd
 	m.exportInput, cmd = m.exportInput.Update(key)
@@ -170,32 +221,58 @@ func (m Model) saveReport(overwrite bool) (tea.Model, tea.Cmd) {
 	}
 	if errors.Is(err, os.ErrExist) && !overwrite {
 		m.exportConfirm = true
+		m.exportInput.Blur()
+		m.exportFocus = exportCancelFocus
 		m.exportMessage = "Destination exists. Confirm overwrite? (y/n)"
 		return m, nil
 	}
 	if err != nil {
 		m.exportConfirm = false
-		m.exportMessage = fmt.Sprintf("Export failed: %v", err)
+		var pathErr *os.PathError
+		if errors.As(err, &pathErr) {
+			m.exportMessage = fmt.Sprintf("Export failed: %s: %v (check destination).", pathErr.Op, pathErr.Err)
+		} else {
+			m.exportMessage = fmt.Sprintf("Export failed: %v", err)
+		}
 		return m, nil
 	}
 	m.exporting = false
-	m.exportMessage = "Report exported."
+	m.exportMessage = fmt.Sprintf("Report exported to %q.", path)
 	return m, nil
 }
 
 func (m Model) exportContent() string {
 	var out strings.Builder
-	out.WriteString("Export Markdown report\n\n")
-	if m.exportMessage != "" {
-		fmt.Fprintf(&out, "%s\n\n", m.exportMessage)
-	}
-	out.WriteString(m.exportInput.View())
+	out.WriteString("Export Markdown report\n")
 	if m.exportConfirm {
-		out.WriteString("\n[ Overwrite ]    [ Cancel ]")
+		fmt.Fprintf(&out, "Destination exists. Confirm overwrite? (y/n)\n%s\n", m.exportInput.View())
+		fmt.Fprintf(&out, "%s[ Overwrite ]    %s[ Cancel ]\n", exportMarker(m.exportFocus == exportSaveFocus), exportMarker(m.exportFocus == exportCancelFocus))
+		out.WriteString("Esc cancels; existing file remains unchanged.")
+		return out.String()
 	}
-	fmt.Fprintf(&out, "\nCtrl+B: full response headers: %t\nCtrl+Q: original URL queries: %t\n", m.exportHeaders, m.exportQueries)
+	fmt.Fprintf(&out, "%s%s\n", exportMarker(m.exportFocus == exportPathFocus), m.exportInput.View())
+	fmt.Fprintf(&out, "%s[%s] Include full URL queries\n", exportMarker(m.exportFocus == exportQueriesFocus), exportCheck(m.exportQueries))
+	fmt.Fprintf(&out, "%s[%s] Include response-header values\n", exportMarker(m.exportFocus == exportHeadersFocus), exportCheck(m.exportHeaders))
+	fmt.Fprintf(&out, "%s[ Export ]    %s[ Cancel ]\n", exportMarker(m.exportFocus == exportSaveFocus), exportMarker(m.exportFocus == exportCancelFocus))
 	out.WriteString("WARNING: Full headers may contain URL queries and other sensitive data.\n")
 	out.WriteString("WARNING: certificate and test details may still contain sensitive data.\n")
-	out.WriteString("Enter exports; Ctrl+G cancels. Options reset for every export.\n")
+	out.WriteString("Bodies omitted. Tab: focus; Space: select; Esc: cancel.\n")
+	if m.exportMessage != "" {
+		fmt.Fprintf(&out, "%s\n", m.exportMessage)
+	}
 	return out.String()
+}
+
+func exportMarker(focused bool) string {
+	if focused {
+		return "› "
+	}
+	return "  "
+}
+
+func exportCheck(checked bool) string {
+	if checked {
+		return "x"
+	}
+	return " "
 }

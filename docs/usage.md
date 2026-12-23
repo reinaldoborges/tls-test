@@ -172,7 +172,7 @@ Enter expands or collapses it. Up/Down and Ctrl+U/D scroll. Press `/`, type
 text and press Enter to search section and attempt details, including collapsed
 ones; `n` finds the next matching section. Escape cancels search. The selected
 section is marked with `›` and its expansion state with `[+]` or `[-]`.
-Use Tab to focus Export report and Enter to open the guarded export workflow.
+Use Tab to focus Export Markdown and Enter to open the guarded export workflow.
 Export includes the complete report regardless of collapsed sections.
 
 Certificate and hostname verification use system roots by default. Press
@@ -311,11 +311,15 @@ is prominently marked unverified.
 ## Exporting reports
 
 After an HTTPS test or discovery finishes (including a failure or cancellation),
-open Report with Alt+3, focus Export report with Tab, and press Enter. Enter a
-destination and press Enter to export. Existing files require confirmation
+open Report with F4, focus Export Markdown with Tab, and press Enter. Enter a
+destination; Tab and Shift+Tab move between the path, privacy options, Export,
+and Cancel. Space selects an option and Enter activates a button (or exports
+from the path). Esc or Ctrl+G cancels. Existing files require confirmation
 before overwrite; new and overwritten reports use owner-only permissions.
-Filesystem errors are shown in the export screen. Ctrl+G cancels. No report is
-written automatically.
+Declining or cancelling confirmation leaves the existing file unchanged.
+An approved overwrite truncates the file before writing; a write failure can
+leave it incomplete. Filesystem errors are shown in the export screen and the
+report remains available. No report is written automatically.
 
 Reports mask response-header values and URL queries by default, including in
 errors. Masked text is labelled; conservative query masking may omit additional
@@ -323,10 +327,10 @@ text after a question mark. Response-body contents and CA material are omitted.
 The terminal itself displays response headers and body, which may contain
 sensitive data. Certificate and test details in exported reports may still
 contain sensitive data; protect your terminal and exported files.
-For each export, Ctrl+B independently opts into whole response-header values
-and Ctrl+Q opts into original URL queries. Full headers may themselves contain
-URL queries and other sensitive data even when Ctrl+Q is off. Both choices
-reset for the next export.
+For each export, select the checkboxes to include full URL queries and/or
+response-header values. Full headers may themselves contain URL queries and
+other sensitive data even when the query option is off. Both choices are
+unchecked for the next export.
 
 ## Test configurations
 

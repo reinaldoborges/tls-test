@@ -4,6 +4,8 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -126,6 +128,17 @@ func TestControlPaneCancellationReachesLocalHTTPSService(t *testing.T) {
 	}
 	if model.running || model.result == nil || model.result.Failure == nil {
 		t.Fatalf("cancellation did not retain the service result: running=%t result=%+v", model.running, model.result)
+	}
+	model, _ = pressControlPaneKey(t, model, tea.KeyF4)
+	model, _ = pressControlPaneKey(t, model, tea.KeyTab)
+	model, _ = pressControlPaneKey(t, model, tea.KeyEnter)
+	path := filepath.Join(t.TempDir(), "cancelled.md")
+	next, _ := model.Update(tea.PasteMsg{Content: path})
+	model = next.(ControlPaneModel)
+	model, _ = pressControlPaneKey(t, model, tea.KeyEnter)
+	data, err := os.ReadFile(path)
+	if err != nil || !strings.Contains(string(data), "context canceled") || !strings.Contains(string(data), "UNVERIFIED") {
+		t.Fatalf("actual cancelled outcome not exported: %q, %v", data, err)
 	}
 }
 

@@ -52,6 +52,7 @@ type Model struct {
 	exportInput                 textinput.Model
 	exporting                   bool
 	exportConfirm               bool
+	exportFocus                 int
 	exportHeaders               bool
 	exportQueries               bool
 	exportMessage               string
@@ -112,6 +113,14 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.cancelDiscovery = nil
 		return m, nil
 	case tea.PasteMsg:
+		if m.exporting {
+			if m.exportConfirm || m.exportFocus != exportPathFocus {
+				return m, nil
+			}
+			var command tea.Cmd
+			m.exportInput, command = m.exportInput.Update(message)
+			return m, command
+		}
 		if m.persistence.mode == persistenceSavePath || m.persistence.mode == persistenceLoadPath {
 			var command tea.Cmd
 			m.persistence.path, command = m.persistence.path.Update(message)
@@ -128,12 +137,12 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if message.Code == 'c' && message.Mod&tea.ModCtrl != 0 {
 			return m, tea.Quit
 		}
+		if m.exporting {
+			return m.updateExport(message)
+		}
 		if message.Mod&tea.ModCtrl != 0 && (message.Code == 'd' || message.Code == 'u') {
 			m.scrollByPage(message.Code == 'd')
 			return m, nil
-		}
-		if m.exporting {
-			return m.updateExport(message)
 		}
 		if m.running {
 			if message.Code == 'x' && message.Mod&tea.ModCtrl != 0 && m.cancelDiscovery != nil {
