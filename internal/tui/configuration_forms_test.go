@@ -104,3 +104,14 @@ func TestInvalidStartFocusesAndShowsTheFirstRelevantField(t *testing.T) {
 		t.Fatalf("submission error or field focus was not visible: %s", view)
 	}
 }
+
+func TestConfigurationPathControlShowsItsPromptOnce(t *testing.T) {
+	model := NewControlPaneModel(&controlPaneTestService{})
+	model.width, model.height = 200, 60
+	model.setFocus(controlPaneConfigPathFocus)
+
+	view := normalizeFormText(model.View().Content)
+	if count := strings.Count(view, "Configuration file:"); count != 1 {
+		t.Fatalf("configuration path prompt appeared %d times: %s", count, view)
+	}
+}
