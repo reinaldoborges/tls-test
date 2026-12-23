@@ -2,16 +2,25 @@ package tui
 
 import (
 	"fmt"
+	"os"
 	"strings"
 
 	tea "charm.land/bubbletea/v2"
+	"charm.land/glamour/v2"
+	glamouransi "charm.land/glamour/v2/ansi"
+	glamourstyles "charm.land/glamour/v2/styles"
 	"github.com/charmbracelet/x/ansi"
 
 	"github.com/reinaldoborges/tls-test/internal/httpscheck"
+	"github.com/reinaldoborges/tls-test/internal/report"
 )
 
 type reportSection struct {
 	title, body string
+}
+
+type reportMatch struct {
+	section int
 }
 
 func (m ControlPaneModel) reportSections() []reportSection {
@@ -35,7 +44,7 @@ func (m ControlPaneModel) reportSections() []reportSection {
 			}
 			sections = append(sections, reportSection{fmt.Sprintf("Attempt %d: %s", i+1, observation.Outcome), detail})
 		}
-		return sections
+		return append(sections, m.canonicalReportSections()...)
 	}
 	if m.result == nil {
 		return nil
@@ -103,7 +112,67 @@ func (m ControlPaneModel) reportSections() []reportSection {
 		fmt.Fprintf(&httpBody, "):\n%s\n", result.HTTP.Body)
 	}
 	httpBody.WriteString("Redirects are reported without following them; response content is bounded to 64 KiB.")
-	return []reportSection{{"TLS", tlsBody.String()}, {"Certificate / verification", certificate.String()}, {"HTTP", httpBody.String()}}
+	sections := []reportSection{{"TLS", tlsBody.String()}, {"Certificate / verification", certificate.String()}, {"HTTP", httpBody.String()}}
+	return append(sections, m.canonicalReportSections()...)
+}
+
+func (m ControlPaneModel) canonicalReportSections() []reportSection {
+	markdown, err := m.canonicalReportMarkdown()
+	if err != nil || markdown == "" {
+		return nil
+	}
+	var sections []reportSection
+	var current *reportSection
+	for _, line := range strings.Split(markdown, "\n") {
+		if strings.HasPrefix(line, "## ") {
+			title := strings.TrimSpace(strings.TrimPrefix(line, "## "))
+			if title == "Outcome summary" {
+				current = nil
+				continue
+			}
+			sections = append(sections, reportSection{title: title})
+			current = &sections[len(sections)-1]
+			continue
+		}
+		if current != nil {
+			current.body += line + "\n"
+		}
+	}
+	for i := range sections {
+		switch sections[i].title {
+		case "Outcome and observations", "Inputs", "Response headers":
+			sections[i].body = canonicalCodeFence(sections[i].body)
+		default:
+			sections[i].body = canonicalPlainSection(sections[i].body)
+		}
+	}
+	return sections
+}
+
+func canonicalCodeFence(body string) string {
+	lines := strings.Split(strings.TrimSpace(body), "\n")
+	for i, line := range lines {
+		lines[i] = strings.TrimPrefix(line, "    ")
+	}
+	return "```json\n" + strings.Join(lines, "\n") + "\n```"
+}
+
+func canonicalPlainSection(body string) string {
+	lines := strings.Split(strings.TrimSpace(body), "\n")
+	for i, line := range lines {
+		lines[i] = strings.TrimPrefix(line, "    ")
+	}
+	return strings.Join(lines, "\n")
+}
+
+func (m ControlPaneModel) canonicalReportMarkdown() (string, error) {
+	if m.discovery != nil {
+		return report.Discovery(m.discoveryConfig, *m.discovery, report.Options{FullHeaders: true, FullQueries: true})
+	}
+	if m.result != nil {
+		return report.HTTPS(m.reportConfig, *m.result, report.Options{FullHeaders: true, FullQueries: true})
+	}
+	return "", nil
 }
 
 func writeCipherAndGroupDetails(out *strings.Builder, result httpscheck.TLSResult, indent string) {
@@ -177,11 +246,6 @@ func observedReportValueOrLegacy(observation httpscheck.ObservedValue, legacy st
 }
 
 func (m ControlPaneModel) writeReportSections(out *strings.Builder) {
-	if m.reportSearching {
-		fmt.Fprintf(out, "\nSearch: %s_ (Enter finds; Esc cancels)\n", m.reportQuery)
-	} else if m.reportSearchMessage != "" {
-		fmt.Fprintf(out, "\n%s\n", m.reportSearchMessage)
-	}
 	for i, section := range m.reportSections() {
 		marker := "  "
 		if i == m.reportSection && !m.reportExportFocused {
@@ -193,9 +257,56 @@ func (m ControlPaneModel) writeReportSections(out *strings.Builder) {
 		}
 		fmt.Fprintf(out, "\n%s%s %s\n", marker, state, section.title)
 		if !m.reportCollapsed[section.title] {
-			out.WriteString(section.body)
+			if isCanonicalReportSection(section.title) {
+				out.WriteString(renderReportMarkdown(section.body, max(10, m.width-24)))
+			} else {
+				out.WriteString(section.body)
+			}
 		}
 	}
+}
+
+func isCanonicalReportSection(title string) bool {
+	switch title {
+	case "Certificate terminology", "Outcome and observations", "Inputs", "Response body", "Response headers":
+		return true
+	default:
+		return false
+	}
+}
+
+func renderReportMarkdown(markdown string, width int) string {
+	noColor := os.Getenv("NO_COLOR") != "" || os.Getenv("TERM") == "dumb"
+	options := []glamour.TermRendererOption{glamour.WithWordWrap(width)}
+	if noColor {
+		options = append(options, glamour.WithStylePath(glamourstyles.NoTTYStyle))
+	} else {
+		style := glamourstyles.ASCIIStyleConfig
+		color, bold := "39", true
+		style.Heading.Color, style.Heading.Bold = &color, &bold
+		style.H1.Color, style.H1.Bold = &color, &bold
+		style.H2.Color, style.H2.Bold = &color, &bold
+		style.H3.Color, style.H3.Bold = &color, &bold
+		stringColor, numberColor, punctuationColor := "#87d787", "#ffaf5f", "#d0d0d0"
+		nameColor := "#5fd7ff"
+		style.CodeBlock.Chroma = &glamouransi.Chroma{
+			Text:          glamouransi.StylePrimitive{Color: &punctuationColor},
+			NameAttribute: glamouransi.StylePrimitive{Color: &nameColor},
+			LiteralString: glamouransi.StylePrimitive{Color: &stringColor},
+			LiteralNumber: glamouransi.StylePrimitive{Color: &numberColor},
+			Punctuation:   glamouransi.StylePrimitive{Color: &punctuationColor},
+		}
+		options = append(options, glamour.WithStyles(style))
+	}
+	renderer, err := glamour.NewTermRenderer(options...)
+	if err != nil {
+		return ansi.Strip(markdown)
+	}
+	rendered, err := renderer.Render(markdown)
+	if err != nil {
+		return ansi.Strip(markdown)
+	}
+	return strings.TrimRight(rendered, "\n")
 }
 
 func (m *ControlPaneModel) resetReportNavigation() {
@@ -204,6 +315,7 @@ func (m *ControlPaneModel) resetReportNavigation() {
 	m.reportSearching = false
 	m.reportQuery = ""
 	m.reportSearchMessage = ""
+	m.reportMatchIndex = -1
 }
 
 func (m *ControlPaneModel) updateReportNavigation(key tea.KeyPressMsg) bool {
@@ -216,8 +328,15 @@ func (m *ControlPaneModel) updateReportNavigation(key tea.KeyPressMsg) bool {
 		m.reportSearching = true
 		m.reportQuery = ""
 		m.reportSearchMessage = ""
+		m.reportMatchIndex = -1
+		m.reportSearchInput.SetValue("")
+		m.reportSearchInput.Focus()
+	case 'c':
+		m.clearReportSearch()
 	case 'n':
-		m.findReportMatch(true)
+		m.findReportMatch(1)
+	case 'p':
+		m.findReportMatch(-1)
 	case tea.KeyLeft, tea.KeyRight:
 		delta := 1
 		if key.Code == tea.KeyLeft {
@@ -242,49 +361,141 @@ func (m ControlPaneModel) updateReportSearch(key tea.KeyPressMsg) (tea.Model, te
 	switch key.Code {
 	case tea.KeyEscape:
 		m.reportSearching = false
+		m.reportSearchInput.Blur()
 		m.reportSearchMessage = "Search cancelled."
 	case tea.KeyEnter:
 		m.reportSearching = false
-		m.findReportMatch(false)
-	case tea.KeyBackspace:
-		runes := []rune(m.reportQuery)
-		if len(runes) > 0 {
-			m.reportQuery = string(runes[:len(runes)-1])
-		}
+		m.reportSearchInput.Blur()
+		m.findReportMatch(0)
 	default:
-		if key.Mod == 0 {
-			m.reportQuery += key.Text
-		}
+		var command tea.Cmd
+		m.reportSearchInput, command = m.reportSearchInput.Update(key)
+		m.reportQuery = m.reportSearchInput.Value()
+		return m, command
 	}
+	m.reportQuery = m.reportSearchInput.Value()
 	return m, nil
 }
 
-func (m *ControlPaneModel) findReportMatch(next bool) {
-	query := strings.ToLower(strings.TrimSpace(m.reportQuery))
+func (m *ControlPaneModel) findReportMatch(direction int) {
+	query := strings.ToLower(m.reportQuery)
 	if query == "" {
 		m.reportSearchMessage = "Search requires text."
 		return
 	}
-	sections := m.reportSections()
-	start := 0
-	if next {
-		start = m.reportSection + 1
+	matches := m.reportMatches(query)
+	if len(matches) == 0 {
+		m.reportSearchMessage = fmt.Sprintf("No match for %q.", m.reportQuery)
+		return
 	}
-	for offset := range sections {
-		index := (start + offset) % len(sections)
-		section := sections[index]
-		if strings.Contains(strings.ToLower(section.title+"\n"+section.body), query) {
-			m.reportSection = index
-			if m.reportCollapsed == nil {
-				m.reportCollapsed = make(map[string]bool)
+	switch direction {
+	case 0:
+		m.reportMatchIndex = 0
+	case 1:
+		m.reportMatchIndex = (m.reportMatchIndex + 1) % len(matches)
+	case -1:
+		m.reportMatchIndex = (m.reportMatchIndex - 1 + len(matches)) % len(matches)
+	}
+	match := matches[m.reportMatchIndex]
+	sections := m.reportSections()
+	if match.section >= 0 && match.section < len(sections) {
+		m.reportSection = match.section
+		if m.reportCollapsed == nil {
+			m.reportCollapsed = make(map[string]bool)
+		}
+		delete(m.reportCollapsed, sections[match.section].title)
+		m.reportSearchMessage = fmt.Sprintf("Match %d/%d: %s", m.reportMatchIndex+1, len(matches), sections[match.section].title)
+		m.scrollToReportText(sections[match.section].title, query)
+		return
+	}
+	m.reportSearchMessage = fmt.Sprintf("Match %d/%d", m.reportMatchIndex+1, len(matches))
+	m.reportScroll = 0
+}
+
+func (m ControlPaneModel) reportMatches(query string) []reportMatch {
+	markdown, err := m.canonicalReportMarkdown()
+	if err != nil || markdown == "" {
+		return nil
+	}
+	logical := strings.ToLower(ansi.Strip(markdown))
+	sections := m.reportSections()
+	var matches []reportMatch
+	sectionTitle := ""
+	lineCursor := 0
+	sectionOccurrences := make(map[string]int)
+	for offset := 0; offset < len(logical); {
+		index := strings.Index(logical[offset:], query)
+		if index < 0 {
+			break
+		}
+		start := offset + index
+		for lineCursor <= start {
+			lineEnd := strings.IndexByte(logical[lineCursor:], '\n')
+			if lineEnd < 0 {
+				lineEnd = len(logical) - lineCursor
 			}
-			delete(m.reportCollapsed, section.title)
-			m.reportSearchMessage = fmt.Sprintf("Search %q: match in %s (n: next)", m.reportQuery, section.title)
-			m.scrollToReportText(section.title, query)
-			return
+			line := logical[lineCursor : lineCursor+lineEnd]
+			if strings.HasPrefix(line, "## ") {
+				sectionTitle = strings.TrimSpace(strings.TrimPrefix(line, "## "))
+			}
+			if start <= lineCursor+lineEnd {
+				break
+			}
+			lineCursor += lineEnd + 1
+		}
+		if strings.EqualFold(sectionTitle, "Outcome summary") {
+			matches = append(matches, reportMatch{section: -1})
+			offset = start + len(query)
+			continue
+		}
+		occurrence := sectionOccurrences[sectionTitle]
+		sectionOccurrences[sectionTitle]++
+		sectionIndex := reportMatchSection(sections, sectionTitle, query, occurrence)
+		matches = append(matches, reportMatch{section: sectionIndex})
+		offset = start + len(query)
+	}
+	return matches
+}
+
+func reportMatchSection(sections []reportSection, canonicalTitle, query string, occurrence int) int {
+	for i, section := range sections {
+		if isCanonicalReportSection(section.title) {
+			continue
+		}
+		count := reportOccurrenceCount(strings.ToLower(section.body), query)
+		if occurrence < count {
+			return i
+		}
+		occurrence -= count
+	}
+	for i, section := range sections {
+		if strings.EqualFold(section.title, canonicalTitle) {
+			return i
 		}
 	}
-	m.reportSearchMessage = fmt.Sprintf("No match for %q.", m.reportQuery)
+	return -1
+}
+
+func reportOccurrenceCount(content, query string) int {
+	count := 0
+	for offset := 0; offset < len(content); {
+		index := strings.Index(content[offset:], query)
+		if index < 0 {
+			break
+		}
+		offset += index + len(query)
+		count++
+	}
+	return count
+}
+
+func (m *ControlPaneModel) clearReportSearch() {
+	m.reportSearching = false
+	m.reportQuery = ""
+	m.reportSearchInput.SetValue("")
+	m.reportSearchInput.Blur()
+	m.reportSearchMessage = ""
+	m.reportMatchIndex = -1
 }
 
 func (m *ControlPaneModel) scrollToReportText(title, query string) {
@@ -299,14 +510,30 @@ func (m *ControlPaneModel) scrollToReportText(title, query string) {
 	}
 	target := heading
 	if query != "" {
-		for i := heading; i < len(lines); i++ {
-			if strings.Contains(strings.ToLower(ansi.Strip(lines[i])), query) {
-				if i-heading >= max(8, m.height-10) {
-					target = i - 4
-				}
-				break
-			}
+		if matchLine := reportMatchLine(lines, heading, query); matchLine >= 0 {
+			target = max(heading, matchLine-max(4, (m.height-12)/2))
 		}
 	}
 	m.reportScroll = min(target, m.maximumReportScroll())
+}
+
+func reportMatchLine(lines []string, start int, query string) int {
+	var joined strings.Builder
+	lineStarts := make([]int, len(lines))
+	for i := start; i < len(lines); i++ {
+		lineStarts[i] = joined.Len()
+		joined.WriteString(strings.TrimSpace(ansi.Strip(lines[i])))
+		joined.WriteByte(' ')
+	}
+	index := strings.Index(strings.ToLower(joined.String()), strings.ToLower(query))
+	if index < 0 {
+		return -1
+	}
+	for i := start; i < len(lines); i++ {
+		lineEnd := lineStarts[i] + len(strings.TrimSpace(ansi.Strip(lines[i])))
+		if index < lineEnd {
+			return i
+		}
+	}
+	return -1
 }

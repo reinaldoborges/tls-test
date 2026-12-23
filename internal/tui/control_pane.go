@@ -268,6 +268,8 @@ type ControlPaneModel struct {
 	reportSearching      bool
 	reportQuery          string
 	reportSearchMessage  string
+	reportMatchIndex     int
+	reportSearchInput    textinput.Model
 	selector             *capabilitySelector
 	discoveryProgress    *atomic.Pointer[httpscheck.DiscoveryProgress]
 	nextRunID            uint64
@@ -296,7 +298,11 @@ func NewControlPaneModel(service Service) ControlPaneModel {
 		status:               "Ready — no request has been made.",
 		selectedGroups:       make([]bool, len(controlPaneGroupNames)),
 		defaultGroupSelected: true,
+		reportSearchInput:    textinput.New(),
 	}
+	controlPane.reportSearchInput.Prompt = "Search: "
+	controlPane.reportSearchInput.SetVirtualCursor(false)
+	controlPane.reportSearchInput.SetWidth(max(10, model.width-64))
 	return controlPane
 }
 
@@ -317,6 +323,7 @@ func (m ControlPaneModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		for i := range m.tlsInputs {
 			m.tlsInputs[i].SetWidth(inputWidth)
 		}
+		m.reportSearchInput.SetWidth(max(10, m.width-64))
 		if m.exporting {
 			m.exportInput.SetWidth(inputWidth)
 		}
@@ -359,8 +366,10 @@ func (m ControlPaneModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		if m.reportSearching {
-			m.reportQuery += message.Content
-			return m, nil
+			var command tea.Cmd
+			m.reportSearchInput, command = m.reportSearchInput.Update(message)
+			m.reportQuery = m.reportSearchInput.Value()
+			return m, command
 		}
 		if m.exporting {
 			var command tea.Cmd
@@ -726,7 +735,29 @@ func (m ControlPaneModel) updateQuitConfirmation(message tea.KeyPressMsg) (tea.M
 
 func (m ControlPaneModel) updateMouseClick(message tea.MouseClickMsg) (tea.Model, tea.Cmd) {
 	mouse := message.Mouse()
-	if mouse.Button != tea.MouseLeft || m.helpOpen || m.reportSearching {
+	if mouse.Button != tea.MouseLeft || m.helpOpen {
+		return m, nil
+	}
+	if m.area == controlPaneReport && !m.exporting {
+		lines := strings.Split(ansi.Strip(m.View().Content), "\n")
+		if mouse.Y >= 0 && mouse.Y < len(lines) {
+			line := lines[mouse.Y]
+			if rawClickInText(line, mouse.X, "Clear search") {
+				m.clearReportSearch()
+				return m, nil
+			}
+			if !m.reportSearching && rawClickInText(line, mouse.X, "Search reports") {
+				m.updateReportNavigation(tea.KeyPressMsg{Code: '/'})
+				return m, nil
+			}
+			if m.reportSearching && rawClickInText(line, mouse.X, m.reportSearchInput.Prompt) {
+				promptEnd := strings.Index(line, m.reportSearchInput.Prompt) + len(m.reportSearchInput.Prompt)
+				m.reportSearchInput.SetCursor(max(0, mouse.X-ansi.StringWidth(line[:promptEnd])))
+				return m, nil
+			}
+		}
+	}
+	if m.reportSearching {
 		return m, nil
 	}
 	if m.quitConfirm {
@@ -1014,6 +1045,16 @@ func clickInText(line string, x int, target string) bool {
 		return false
 	}
 	start := 2 + ansi.StringWidth(line[:index])
+	end := start + ansi.StringWidth(target)
+	return x >= start && x < end
+}
+
+func rawClickInText(line string, x int, target string) bool {
+	index := strings.Index(line, target)
+	if index < 0 {
+		return false
+	}
+	start := ansi.StringWidth(line[:index])
 	end := start + ansi.StringWidth(target)
 	return x >= start && x < end
 }
@@ -1735,11 +1776,14 @@ func (m ControlPaneModel) View() tea.View {
 		rows := max(4, m.height-12)
 		start := min(m.reportScroll, max(0, len(lines)-rows))
 		end := min(start+rows, len(lines))
-		message := "Space/Enter: toggle • /: search • n: next match • Tab: export"
+		message := "No report available to search yet."
+		if m.result != nil || m.discovery != nil {
+			message = "[Search reports /] • [Clear search c] • n/p: next/previous • Tab: export"
+		}
 		if m.reportSearching {
-			message = "Search: " + m.reportQuery + "_ (Enter: find; Esc: cancel)"
+			message = m.reportSearchInput.View() + " • [Clear search c] • Enter: find; Esc: leave"
 		} else if m.reportSearchMessage != "" {
-			message = m.reportSearchMessage
+			message = "[Search reports /] • [Clear search c] • " + m.reportSearchMessage
 		}
 		footer := []string{
 			"Status: " + status,
@@ -1752,6 +1796,12 @@ func (m ControlPaneModel) View() tea.View {
 			footer[i] = ansi.Truncate(footer[i], m.width, "…")
 		}
 		view := tea.NewView(body + "\n" + strings.Join(footer, "\n"))
+		if m.reportSearching {
+			if cursor := m.reportSearchInput.Cursor(); cursor != nil {
+				cursor.Position.Y = strings.Count(body, "\n") + 4
+				view.Cursor = cursor
+			}
+		}
 		view.AltScreen = true
 		view.MouseMode = tea.MouseModeCellMotion
 		return view
@@ -1763,7 +1813,7 @@ func (m ControlPaneModel) View() tea.View {
 		if m.exporting {
 			areaHelp = "Ctrl+G: cancel export"
 		} else {
-			areaHelp = "Up/Down: scroll • Left/Right: section • Space: toggle • /: search"
+			areaHelp = "Up/Down: scroll • Left/Right: section • Space: collapse • /: search • n/p: matches"
 			if m.result != nil || m.discovery != nil {
 				areaHelp += " • Tab: export"
 			}
@@ -1897,7 +1947,7 @@ func (m ControlPaneModel) helpContent() string {
 		out.WriteString("Execution: Cancel or Ctrl+X cancels either operation; F2/F4 navigates while it runs\n")
 	case controlPaneReport:
 		out.WriteString("Report: Up/Down scrolls • Left/Right changes section • Space/Enter collapses\n")
-		out.WriteString("/: search • n: next match • Tab focuses export • Enter exports\n")
+		out.WriteString("/: search • n/p: next/previous match • c: clear search • Tab focuses export • Enter exports\n")
 	}
 	out.WriteString("\nEsc: close help. Focus and report state are retained.")
 	return out.String()
@@ -2202,6 +2252,18 @@ func (m ControlPaneModel) reportContent() string {
 	if m.result == nil {
 		if m.exportMessage != "" {
 			fmt.Fprintf(&out, "%s\n", m.exportMessage)
+		}
+		if m.running {
+			if m.configOperation == testconfig.DiscoveryOperation {
+				out.WriteString("Server capability discovery report pending — waiting for the current run to return. No observations are streamed.")
+			} else {
+				out.WriteString("HTTPS test report pending — waiting for the active run to return.")
+			}
+			return out.String()
+		}
+		if m.configOperation == testconfig.DiscoveryOperation {
+			out.WriteString("No server capability discovery report yet. Configure discovery and activate Start.")
+			return out.String()
 		}
 		out.WriteString("No HTTPS test report yet. Configure a URL and activate Start.")
 		return out.String()

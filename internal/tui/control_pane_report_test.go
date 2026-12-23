@@ -80,7 +80,7 @@ func TestControlPaneDiscoveryReportIncludesCompleteObservations(t *testing.T) {
 	model, _ = pressControlPaneKey(t, model, tea.KeyPressMsg{Code: tea.KeyF4})
 
 	view := model.View().Content
-	for range 12 {
+	for model.reportScroll < model.maximumReportScroll() {
 		model, _ = pressControlPaneKey(t, model, tea.KeyPressMsg{Code: 'd', Mod: tea.ModCtrl})
 		view += model.View().Content
 	}

@@ -1197,7 +1197,7 @@ func TestControlPaneInvalidStartPreservesPreviousReport(t *testing.T) {
 		t.Fatal("a valid start did not clear the previous report")
 	}
 	model, _ = pressControlPaneKey(t, model, tea.KeyPressMsg{Code: tea.KeyF4})
-	if view := model.View().Content; !strings.Contains(view, "No HTTPS test report yet") {
+	if view := model.View().Content; !strings.Contains(view, "HTTPS test report pending") {
 		t.Fatalf("valid start left the previous report visible: %s", view)
 	}
 	model, _ = applyControlPaneCommand(t, model, command)
@@ -1530,7 +1530,7 @@ func TestControlPaneHTTPSFixtureTabJourney(t *testing.T) {
 	}{
 		{tea.KeyF2, "* F2 Config", "Running one HTTPS GET"},
 		{tea.KeyF3, "* F3 Execution", "Running one bounded HTTPS GET"},
-		{tea.KeyF4, "* F4 Report", "No HTTPS test report yet"},
+		{tea.KeyF4, "* F4 Report", "HTTPS test report pending"},
 		{tea.KeyF2, "* F2 Config", "Running one HTTPS GET"},
 	} {
 		model, _ = pressControlPaneKey(t, model, tea.KeyPressMsg{Code: tab.key})
