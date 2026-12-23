@@ -43,7 +43,7 @@ and requires at least 80 columns by 25 rows. It starts an operation only when
 the focused Start button is activated; Enter in a text field, startup,
 navigation, and configuration loading never start a request. Activating Start
 does not add a per-run confirmation prompt. Use Tab/Shift+Tab or Up/Down to
-navigate controls, Alt+1/2/3 to switch areas, Left/Right to edit text, and
+navigate controls, F2/F3/F4 to switch areas, Left/Right to edit text, and
 Ctrl+C to quit. The boxed navigation rail and area help remain readable
 without color. The key-exchange group selector supports backend defaults or an
 exact multi-selection, search, and Apply/Cancel. Filtering preserves hidden
@@ -156,9 +156,17 @@ Debian development files and the system 3.5.7 libraries.
 Saving warns about sensitive URLs and queries, uses owner-only file permissions,
 and confirms overwrites; loading restores the saved operation and inputs but
 never starts a connection. Embedded CA certificates remain reusable and
-private keys are rejected. Discovery can be cancelled with Ctrl+X, including
-below the minimum terminal size; HTTPS cancellation is not available in the
-pane. The Report area begins with an outcome summary. Left/Right selects a
+private keys are rejected. Either operation can be cancelled with Ctrl+X,
+including below the minimum terminal size; the pane waits for the actual
+result. Execution shows elapsed time and a bounded log of actual events.
+HTTPS progress is indeterminate; discovery reports received counts. Use
+Up/Down, Page Up/Down, or the mouse wheel to inspect events; scrolling up
+pauses following. Press F or click Follow latest to resume. The log shows
+unread and discarded counts, retains the latest 1,000 entries, and excludes
+query values, response data, and backend debug output. A valid new Start
+clears the log; invalid input leaves it intact.
+
+The Report area begins with an outcome summary. Left/Right selects a
 TLS, certificate, HTTP, discovery, or individual attempt section; Space or
 Enter expands or collapses it. Up/Down and Ctrl+U/D scroll. Press `/`, type
 text and press Enter to search section and attempt details, including collapsed
@@ -272,7 +280,7 @@ failure is not proof of server non-support.
 
 Select Server capability discovery in Configuration and use the shared version
 selector, suite, group, legacy, insecure-suite and trust controls. Activate the focused
-Start button to begin; Ctrl+X cancels discovery only. Startup, editing,
+Start button to begin; Ctrl+X requests cancellation. Startup, editing,
 navigation and loading never connect. Ctrl+S does not start an operation. The
 version selector offers either a single default offer or the exact selected
 versions as separate probes. Explicit suites and groups are tested as individual

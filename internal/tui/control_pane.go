@@ -272,6 +272,11 @@ type ControlPaneModel struct {
 	reportSearchInput    textinput.Model
 	selector             *capabilitySelector
 	discoveryProgress    *atomic.Pointer[httpscheck.DiscoveryProgress]
+	events               executionHistory
+	progressEvents       *progressQueue
+	runStarted           time.Time
+	runElapsed           time.Duration
+	runOperation         testconfig.Operation
 	nextRunID            uint64
 	activeRunID          uint64
 	cancelRun            context.CancelFunc
@@ -336,6 +341,12 @@ func (m ControlPaneModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		result := message.result
 		m.result = &result
 		m.status = controlPaneStatus(result)
+		if m.runCancelling && result.Failure != nil &&
+			(result.Failure.Message == context.Canceled.Error() ||
+				strings.HasSuffix(result.Failure.Message, ": "+context.Canceled.Error())) {
+			m.status = "HTTPS test cancelled."
+		}
+		m.recordHTTPSResult(result)
 		return m, m.finishRun()
 	case controlPaneDiscoveryResultMsg:
 		if !m.running || message.runID != m.activeRunID {
@@ -344,12 +355,15 @@ func (m ControlPaneModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		result := message.result
 		m.discovery = &result
 		m.status = controlPaneDiscoveryStatus(result)
+		m.drainProgress()
+		m.recordDiscoveryResult(result)
 		return m, m.finishRun()
 	case spinner.TickMsg:
 		if !m.running {
 			return m, nil
 		}
 		var command tea.Cmd
+		m.drainProgress()
 		m.spinner, command = m.spinner.Update(message)
 		return m, command
 	case tea.KeyPressMsg:
@@ -519,6 +533,27 @@ func (m ControlPaneModel) updateKey(message tea.KeyPressMsg) (tea.Model, tea.Cmd
 		}
 		m.scrollActivePane(delta)
 		return m, nil
+	}
+	if m.area == controlPaneExecution && !m.tabFocus {
+		switch message.Code {
+		case 'f', 'F', tea.KeyEnd:
+			m.followExecution()
+			return m, nil
+		case tea.KeyUp:
+			m.scrollActivePane(-1)
+			return m, nil
+		case tea.KeyDown:
+			m.scrollActivePane(1)
+			return m, nil
+		}
+		if message.Mod&tea.ModCtrl != 0 && (message.Code == 'u' || message.Code == 'd') {
+			delta := 8
+			if message.Code == 'u' {
+				delta = -delta
+			}
+			m.scrollActivePane(delta)
+			return m, nil
+		}
 	}
 	if m.running {
 		return m, nil
@@ -693,8 +728,10 @@ func (m *ControlPaneModel) requestRunCancellation() {
 	if !m.running || m.runCancelling {
 		return
 	}
+	m.drainProgress()
 	m.runCancelling = true
-	if m.configOperation == testconfig.DiscoveryOperation {
+	m.appendEvent(time.Now(), "Cancellation requested; awaiting result.")
+	if m.runOperation == testconfig.DiscoveryOperation {
 		m.status = "Cancelling server capability discovery…"
 	} else {
 		m.status = "Cancelling HTTPS test…"
@@ -711,6 +748,8 @@ func (m *ControlPaneModel) finishRun() tea.Cmd {
 	m.cancelRun = nil
 	m.cancelDiscovery = nil
 	m.discoveryProgress = nil
+	m.progressEvents = nil
+	m.runElapsed = time.Since(m.runStarted)
 	m.running = false
 	m.runCancelling = false
 	m.activeRunID = 0
@@ -800,6 +839,9 @@ func (m ControlPaneModel) updateMouseClick(message tea.MouseClickMsg) (tea.Model
 	case controlPaneExecution:
 		if m.running && clickInText(line, mouse.X, "[ Cancel operation ]") {
 			m.requestRunCancellation()
+		}
+		if clickInText(line, mouse.X, "[ Follow latest ]") {
+			m.followExecution()
 		}
 	case controlPaneReport:
 		if clickInText(line, mouse.X, "[ Export report ]") &&
@@ -1093,9 +1135,7 @@ func (m *ControlPaneModel) scrollActivePane(delta int) {
 		maximum = max(0, len(lines)-rows)
 		m.configScroll = max(0, min(m.configScroll+delta, maximum))
 	case controlPaneExecution:
-		lines := strings.Split(ansi.Wordwrap(m.executionContent(), max(1, m.width-12), " "), "\n")
-		maximum = max(0, len(lines)-rows)
-		m.executionScroll = max(0, min(m.executionScroll+delta, maximum))
+		m.scrollExecution(delta)
 	case controlPaneReport:
 		m.reportScroll = max(0, min(m.reportScroll+delta, m.maximumReportScroll()))
 	}
@@ -1526,6 +1566,7 @@ func (m ControlPaneModel) start() (tea.Model, tea.Cmd) {
 	m.resetReportNavigation()
 	ctx, cancel := context.WithCancel(context.Background())
 	runID := m.beginRun(cancel)
+	m.startExecution(snapshot.operation)
 	m.status = "Running one HTTPS GET…"
 	if m.runUnverified {
 		m.status = "WARNING: Running unverified"
@@ -1612,11 +1653,15 @@ func (m ControlPaneModel) startDiscovery() (tea.Model, tea.Cmd) {
 	m.validation = ""
 	ctx, cancel := context.WithCancel(context.Background())
 	runID := m.beginRun(cancel)
+	m.startExecution(snapshot.operation)
 	m.cancelDiscovery = cancel
 	m.discoveryProgress = &atomic.Pointer[httpscheck.DiscoveryProgress]{}
 	progress := m.discoveryProgress
+	m.progressEvents = &progressQueue{}
+	events := m.progressEvents
 	discovery.Progress = func(update httpscheck.DiscoveryProgress) {
 		progress.Store(&update)
+		events.add(update)
 	}
 	if m.runUnverified {
 		m.trust = trustSystem
@@ -1770,6 +1815,8 @@ func (m ControlPaneModel) View() tea.View {
 		status = fmt.Sprintf("%s %s", m.spinner.View(), status)
 	} else if m.trust == trustUnverified {
 		status = "WARNING: Next " + controlPaneOperationName(m.configOperation) + " will be UNVERIFIED"
+	} else if m.result != nil || m.discovery != nil {
+		status += " • Report available (F4)"
 	}
 	if m.area == controlPaneReport && !m.exporting && !m.helpOpen && !m.quitConfirm && !m.quitPending {
 		lines := m.reportLines()
@@ -1808,6 +1855,10 @@ func (m ControlPaneModel) View() tea.View {
 	}
 	areaHelp := "Tab/Shift+Tab or Up/Down: controls"
 	scrollHelp := "Ctrl+U/D: report scroll"
+	if m.area == controlPaneExecution {
+		areaHelp = "Up/Down, PgUp/PgDn: event history"
+		scrollHelp = "F: Follow latest • Wheel: scroll events"
+	}
 	if m.area == controlPaneReport {
 		scrollHelp = ""
 		if m.exporting {
@@ -1887,6 +1938,8 @@ func (m ControlPaneModel) visibleAreaContent(rows, contentWidth int) string {
 		content = "Cancellation requested.\n\nWaiting for the active operation to return before quitting."
 	} else if m.helpOpen {
 		content = m.helpContent()
+	} else if m.area == controlPaneExecution {
+		return m.visibleExecutionContent(rows, contentWidth)
 	} else {
 		switch m.area {
 		case controlPaneExecution:
@@ -1944,7 +1997,8 @@ func (m ControlPaneModel) helpContent() string {
 		out.WriteString("Selectors: / filters; arrows move; Space toggles; Tab reaches Apply/Cancel; Esc cancels\n")
 		out.WriteString("Ctrl+O saves • Ctrl+R loads • Ctrl+T cycles trust • Ctrl+L opens cipher catalog\n")
 	case controlPaneExecution:
-		out.WriteString("Execution: Cancel or Ctrl+X cancels either operation; F2/F4 navigates while it runs\n")
+		out.WriteString("Execution: Up/Down, PgUp/PgDn or wheel scrolls events; F follows latest\n")
+		out.WriteString("Cancel or Ctrl+X cancels either operation; F2/F4 navigates while it runs\n")
 	case controlPaneReport:
 		out.WriteString("Report: Up/Down scrolls • Left/Right changes section • Space/Enter collapses\n")
 		out.WriteString("/: search • n/p: next/previous match • c: clear search • Tab focuses export • Enter exports\n")
@@ -2167,38 +2221,7 @@ func writeLockedControlButton(out *strings.Builder, label string) {
 }
 
 func (m ControlPaneModel) executionContent() string {
-	var out strings.Builder
-	out.WriteString(controlPaneStyles.title.Render("Execution"))
-	out.WriteString("\n\n")
-	if m.runUnverified {
-		out.WriteString(controlPaneStyles.warning.Render("!!! UNVERIFIED OPERATION — certificate and hostname verification are disabled !!!\n\n"))
-	}
-	if m.running {
-		if m.runCancelling {
-			fmt.Fprintf(&out, "%s\n", m.status)
-		} else if m.cancelDiscovery != nil {
-			out.WriteString("Running bounded server capability discovery… Ctrl+X cancels.\n")
-			if m.discoveryProgress != nil {
-				if progress := m.discoveryProgress.Load(); progress != nil {
-					fmt.Fprintf(&out, "%d/%d combinations processed; %d handshakes; elapsed %s.\n",
-						progress.Completed, progress.Planned, progress.Attempted, progress.Elapsed.Round(time.Millisecond))
-				}
-			}
-		} else {
-			out.WriteString("Running one bounded HTTPS GET… Ctrl+X cancels.\n")
-		}
-	} else {
-		fmt.Fprintf(&out, "%s\n", m.status)
-	}
-	if m.reportURL != "" {
-		fmt.Fprintf(&out, "Target: %s\n", m.reportURL)
-		fmt.Fprintf(&out, "Backend: %s\n", httpscheck.SelectedBackend(m.requestedConfig.Backend))
-	}
-	if m.running {
-		out.WriteString("\nConfiguration is read-only while the request runs. Area navigation remains available.")
-		out.WriteString("\n\n[ Cancel operation ]")
-	}
-	return out.String()
+	return m.executionSummary() + "\n" + strings.Join(m.executionEventLines(), "\n")
 }
 
 func (m ControlPaneModel) reportContent() string {
@@ -2415,7 +2438,7 @@ func (m ControlPaneModel) ViewContent() string {
 
 func controlPaneStatus(result httpscheck.Result) string {
 	if result.Failure != nil {
-		return fmt.Sprintf("HTTPS test failed at %s stage.", result.Failure.Stage)
+		return fmt.Sprintf("HTTPS test failed at %s stage.", executionFailureStage(result.Failure.Stage))
 	}
 	if result.HTTP.Status == httpscheck.StatusHTTPError {
 		return fmt.Sprintf("HTTPS test completed with HTTP error (%d).", result.HTTP.StatusCode)
