@@ -4,6 +4,7 @@ package httpscheck_test
 
 import (
 	"context"
+	"crypto/tls"
 	"encoding/pem"
 	"net"
 	"net/http"
@@ -14,6 +15,39 @@ import (
 	"github.com/reinaldoborges/tls-test/internal/httpscheck"
 	"github.com/reinaldoborges/tls-test/internal/report"
 )
+
+func TestOpenSSLHTTP2TrustChoices(t *testing.T) {
+	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.ProtoMajor != 2 || r.TLS.NegotiatedProtocol != "h2" {
+			t.Errorf("unexpected protocol: %s ALPN=%q", r.Proto, r.TLS.NegotiatedProtocol)
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	server.EnableHTTP2 = true
+	server.TLS = &tls.Config{NextProtos: []string{"h2"}}
+	server.StartTLS()
+	defer server.Close()
+	ca := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: server.Certificate().Raw})
+	for _, tc := range []struct {
+		name   string
+		config httpscheck.Config
+		status httpscheck.Status
+	}{
+		{"custom only", httpscheck.Config{AdditionalCAPEM: ca, TrustOnlyCustomRoots: true}, httpscheck.StatusSucceeded},
+		{"system plus custom", httpscheck.Config{AdditionalCAPEM: ca}, httpscheck.StatusSucceeded},
+		{"unverified", httpscheck.Config{SkipVerification: true}, httpscheck.StatusUnverified},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			config := tc.config
+			config.Backend, config.URL = httpscheck.BackendOpenSSL, server.URL
+			result := httpscheck.NewService().Run(context.Background(), config)
+			if result.Failure != nil || result.TLS.ALPN != "h2" || result.HTTP.StatusCode != http.StatusNoContent ||
+				result.Verification.Status != tc.status {
+				t.Fatalf("HTTP/2 trust result: %+v", result)
+			}
+		})
+	}
+}
 
 func TestOpenSSLTrustChoices(t *testing.T) {
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {

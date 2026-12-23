@@ -2,7 +2,8 @@
 
 **Not release-ready.** Native ARM64 build and execution have not been
 demonstrated. The current OpenSSL backend supports default-offer discovery and
-HTTP/1.1 HTTPS, but not the application's custom-trust controls. Required #46/#52
+HTTP/1.1 and HTTP/2 HTTPS (subject to the TLS 1.2 suite restrictions in
+`usage.md`) and the application's trust controls. Required #46/#52
 release and policy validation remains outstanding; do not publish this candidate
 as a supported image. See [candidate evidence](evidence/issue-52-arm64-image.md).
 

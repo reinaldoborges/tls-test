@@ -61,9 +61,13 @@ The Backend control selects Go (the default) or OpenSSL for either operation.
 The standard build uses Go only. An experimental Linux cgo build may run
 OpenSSL **default-offer discovery and HTTPS GET** with system, system plus custom,
 or custom-only trust and hostname/IP verification. Explicit unverified mode
-disables verification with a warning. OpenSSL HTTPS advertises HTTP/1.1 only, not HTTP/2; this
-experimental path does not establish release readiness. Explicit TLS selections
-fail locally. There is no automatic fallback to Go. The
+disables verification with a warning. OpenSSL HTTPS advertises HTTP/2 and HTTP/1.1, uses the negotiated
+ALPN (or HTTP/1.1 when ALPN is absent), and reports it. HTTP/2 over TLS 1.2
+is supported with ECDHE RSA or ECDSA AES-GCM or ChaCha20-Poly1305 suites;
+other TLS 1.2 suites are explicitly refused for HTTP/2 after the handshake.
+An OpenSSL write requiring further TLS input is also refused, not retried
+with another backend. This experimental path does not establish release readiness.
+Explicit TLS selections fail locally. There is no automatic fallback to Go. The
 selected backend is saved and restored; files missing a backend or containing
 an unknown backend are rejected.
 
