@@ -1040,8 +1040,11 @@ func (s *openSSLStream) exchange(p []byte, writing bool) (int, error) {
 			if writing {
 				return 0, fmt.Errorf("OpenSSL write requires additional TLS input; unsupported during HTTP; no fallback to Go")
 			}
-			if s.pendingReadErr != nil {
-				return 0, s.contextError(s.pendingReadErr)
+			s.mu.Lock()
+			pendingReadErr := s.pendingReadErr
+			s.mu.Unlock()
+			if pendingReadErr != nil {
+				return 0, s.contextError(pendingReadErr)
 			}
 			count, err := s.Conn.Read(buf[:])
 			if count > 0 {
@@ -1054,8 +1057,8 @@ func (s *openSSLStream) exchange(p []byte, writing bool) (int, error) {
 					s.mu.Unlock()
 					return 0, fmt.Errorf("cannot supply OpenSSL input")
 				}
-				s.mu.Unlock()
 				s.pendingReadErr = err
+				s.mu.Unlock()
 			} else if err != nil {
 				return 0, s.contextError(err)
 			}
