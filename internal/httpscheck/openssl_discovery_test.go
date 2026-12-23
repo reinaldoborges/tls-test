@@ -191,6 +191,15 @@ func TestOpenSSLUnsupportedOptionsFailBeforeNetworking(t *testing.T) {
 		"explicit version": func(c *httpscheck.DiscoveryConfig) {
 			c.DefaultVersions, c.Versions = false, []uint16{tls.VersionTLS13}
 		},
+		"hybrid ML-KEM key exchange": func(c *httpscheck.DiscoveryConfig) {
+			c.Config.TLS.Groups = []tls.CurveID{tls.X25519MLKEM768}
+		},
+		"pure ML-KEM key exchange": func(c *httpscheck.DiscoveryConfig) {
+			c.Config.TLS.Groups = []tls.CurveID{tls.MLKEM1024}
+		},
+		"ML-DSA handshake signature": func(c *httpscheck.DiscoveryConfig) {
+			c.Config.TLS.SignatureSchemes = []uint16{0x0905}
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			listener, err := net.Listen("tcp", "127.0.0.1:0")
@@ -204,7 +213,8 @@ func TestOpenSSLUnsupportedOptionsFailBeforeNetworking(t *testing.T) {
 			}
 			modify(&config)
 			result := httpscheck.NewService().Discover(context.Background(), config)
-			if result.Attempted != 0 || len(result.Observations) != 0 || !strings.Contains(result.Stopped, "OpenSSL") {
+			if result.Attempted != 0 || len(result.Observations) != 0 ||
+				!strings.Contains(result.Stopped, "OpenSSL") || !strings.Contains(result.Stopped, "no fallback to Go") {
 				t.Fatalf("unsupported selection was not rejected: %+v", result)
 			}
 			_ = listener.(*net.TCPListener).SetDeadline(time.Now().Add(100 * time.Millisecond))

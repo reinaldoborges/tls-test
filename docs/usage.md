@@ -87,6 +87,17 @@ safe same-SONAME coexistence, exact libssl patch identity, target packaging,
 or release readiness. A local policy that prevents the TLS 1.3 self-test also
 prevents both operations, even if TLS 1.2 alone might otherwise work.
 
+The experimental OpenSSL path currently uses only its default TLS offer:
+explicit key-exchange groups (including hybrid or pure ML-KEM) and explicit
+handshake signature schemes (including ML-DSA) are rejected as local
+limitations before target networking. It does not silently substitute a
+different offer or fall back to Go. The default offer's actual negotiated
+group and peer handshake signature are reported when OpenSSL exposes them;
+this is not evidence that a particular PQ algorithm is available or
+interoperable on every runtime/provider. The controlled PQC checks below
+validate the Go baseline against independent peers, not PQ support in the
+application's OpenSSL backend.
+
 The Ubuntu 24.04 AMD64 private-runtime archive is built and checked with
 `./scripts/package-ubuntu2404-amd64.sh` and
 `./scripts/check-ubuntu-private-openssl.sh`. It bundles matching OpenSSL 3.5.10
@@ -394,4 +405,10 @@ authentication using Rustls 0.23.49 with AWS-LC 1.20.0. The runner reports
 negotiated groups and sends TLS probes only to loopback peers. Cold runs may
 download the pinned images and locked Cargo dependencies. Exit status `2` means
 the end-to-end ML-DSA TLS authentication check remains blocked.
-See [the recorded issue #14 evidence](evidence/issue-14-pqc-interoperability.md).
+See [the issue #65 run evidence](evidence/issue-65-pqc-interoperability.md)
+and [the detailed issue #14 history](evidence/issue-14-pqc-interoperability.md).
+The two key-exchange probes use ECDSA certificates to isolate exchange from
+authentication. Trusted ML-DSA authentication is a separate Rustls peer test;
+Go also validates the ML-DSA chain separately. These checks preserve the
+pre-native Go baseline and do not claim that OpenSSL's default offer supports
+the same groups or authentication algorithms.

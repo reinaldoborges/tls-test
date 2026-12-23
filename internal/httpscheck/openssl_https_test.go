@@ -122,7 +122,7 @@ func TestOpenSSLHTTPSHTTPOutcomes(t *testing.T) {
 	if err := os.WriteFile(path, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: server.Certificate().Raw}), 0600); err != nil {
 		t.Fatal(err)
 	}
-	for _, scenario := range []string{"redirect", "truncated", "limit", "stream", "informational", "delay", "cancel", "wrong-name", "explicit", "custom"} {
+	for _, scenario := range []string{"redirect", "truncated", "limit", "stream", "informational", "delay", "cancel", "wrong-name", "explicit", "explicit-group", "explicit-signature", "custom"} {
 		t.Run(scenario, func(t *testing.T) {
 			url := server.URL + "/" + scenario
 			if scenario == "wrong-name" {
@@ -153,6 +153,12 @@ func TestOpenSSLHTTPSHTTPOutcomesChild(t *testing.T) {
 	}
 	if scenario == "explicit" {
 		config.TLS.Versions = []uint16{tls.VersionTLS13}
+	}
+	if scenario == "explicit-group" {
+		config.TLS.Groups = []tls.CurveID{tls.MLKEM1024}
+	}
+	if scenario == "explicit-signature" {
+		config.TLS.SignatureSchemes = []uint16{0x0905}
 	}
 	if scenario == "custom" {
 		config.CustomCARequested = true
@@ -188,8 +194,11 @@ func TestOpenSSLHTTPSHTTPOutcomesChild(t *testing.T) {
 		}
 		return
 	}
-	if scenario == "explicit" {
-		if result.Failure == nil || result.Failure.Stage != httpscheck.StageInput || !strings.Contains(result.Failure.Message, "no fallback") {
+	if scenario == "explicit" || scenario == "explicit-group" || scenario == "explicit-signature" {
+		if result.Failure == nil || result.Failure.Stage != httpscheck.StageInput ||
+			!strings.Contains(result.Failure.Message, "no fallback") ||
+			(scenario == "explicit-group" && !strings.Contains(result.Failure.Message, "key-exchange group")) ||
+			(scenario == "explicit-signature" && !strings.Contains(result.Failure.Message, "signature-scheme")) {
 			t.Fatalf("unsupported: %+v", result)
 		}
 		return
