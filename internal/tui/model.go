@@ -20,34 +20,50 @@ type Service interface {
 
 // Model is the state of the TLS test terminal interface.
 type Model struct {
-	service         Service
-	input           textinput.Model
-	caInput         textinput.Model
-	trust           trustMode
-	tlsInputs       []textinput.Model
-	focused         int
-	catalog         bool
-	catalogPage     int
-	width           int
-	height          int
-	scroll          int
-	result          *httpscheck.Result
-	discovery       *httpscheck.DiscoveryResult
-	cancelDiscovery context.CancelFunc
-	running         bool
-	focusCmd        tea.Cmd
-	reportConfig    httpscheck.Config
-	discoveryConfig httpscheck.DiscoveryConfig
-	exportInput     textinput.Model
-	exporting       bool
-	exportConfirm   bool
-	exportHeaders   bool
-	exportQueries   bool
-	exportMessage   string
-	persistence     persistencePrompt
-	configOperation testconfig.Operation
-	embeddedCAPEM   []byte
-	hasEmbeddedCA   bool
+	service                     Service
+	input                       textinput.Model
+	caInput                     textinput.Model
+	trust                       trustMode
+	backend                     httpscheck.Backend
+	tlsInputs                   []textinput.Model
+	versionMode                 string
+	versionSelections           string
+	versionInitialized          bool
+	versionSnapshot             bool
+	cipherMode                  string
+	cipherInitialized           bool
+	tls13CipherSuiteMode        string
+	tls13CipherSuites           string
+	tls13CipherSuiteInitialized bool
+	tls13CipherSuiteSnapshot    bool
+	focused                     int
+	catalog                     bool
+	catalogPage                 int
+	width                       int
+	height                      int
+	scroll                      int
+	result                      *httpscheck.Result
+	discovery                   *httpscheck.DiscoveryResult
+	cancelDiscovery             context.CancelFunc
+	running                     bool
+	focusCmd                    tea.Cmd
+	reportConfig                httpscheck.Config
+	discoveryConfig             httpscheck.DiscoveryConfig
+	exportInput                 textinput.Model
+	exporting                   bool
+	exportConfirm               bool
+	exportHeaders               bool
+	exportQueries               bool
+	exportMessage               string
+	persistence                 persistencePrompt
+	configOperation             testconfig.Operation
+	embeddedCAPEM               []byte
+	hasEmbeddedCA               bool
+	signatureMode               string
+	signatureSelections         string
+	signatureInitialized        bool
+	groupMode                   string
+	groupSelections             string
 }
 
 type resultMsg httpscheck.Result
@@ -65,7 +81,7 @@ func NewModel(service Service) Model {
 	caInput.SetWidth(72)
 	return Model{
 		service: service, input: input, caInput: caInput, tlsInputs: newTLSInputs(),
-		focusCmd: focusCmd, persistence: newPersistencePrompt(), configOperation: testconfig.HTTPSOperation,
+		focusCmd: focusCmd, persistence: newPersistencePrompt(), configOperation: testconfig.HTTPSOperation, backend: httpscheck.BackendGo,
 	}
 }
 
@@ -128,6 +144,10 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			return m, nil
 		}
+		if message.Code == 'b' && message.Mod&tea.ModCtrl != 0 {
+			m.toggleBackend()
+			return m, nil
+		}
 		if message.Code == 't' && message.Mod&tea.ModCtrl != 0 {
 			m.scroll = 0
 			m.trust = (m.trust + 1) % trustModeCount
@@ -155,12 +175,12 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			if m.running {
 				return m, nil
 			}
-			options, err := parseTLSInputs(m.tlsInputs)
+			options, err := m.tlsOptions()
 			snapshot := m.inputSnapshot(options)
 			config := snapshot.httpsConfig()
 			m.reportConfig = config
 			if err != nil {
-				m.result = &httpscheck.Result{Failure: &httpscheck.Failure{Stage: httpscheck.StageInput, Message: err.Error()}}
+				m.result = &httpscheck.Result{Backend: config.Backend, TLS: httpscheck.TLSResult{Status: httpscheck.StatusNotAttempted}, Verification: httpscheck.VerificationResult{Status: httpscheck.StatusNotAttempted}, HTTP: httpscheck.HTTPResult{Status: httpscheck.StatusNotAttempted}, Failure: &httpscheck.Failure{Stage: httpscheck.StageInput, Message: err.Error()}}
 				m.discovery = nil
 				return m, nil
 			}
@@ -233,6 +253,14 @@ func (m Model) content() string {
 	}
 	content.WriteString(m.input.View())
 	fmt.Fprintf(&content, "\nTrust: %s (Ctrl+T to change)\n", m.trust)
+	fmt.Fprintf(&content, "Backend: %s (Ctrl+B to change)\n", httpscheck.SelectedBackend(m.backend))
+	if m.backend == httpscheck.BackendOpenSSL {
+		if httpscheck.ValidateBackend(m.backend) != nil {
+			content.WriteString("OpenSSL is unavailable; select Go to run a test.\n")
+		} else {
+			content.WriteString("OpenSSL supports default offers and configured trust; HTTPS is HTTP/1.1 only.\n")
+		}
+	}
 	fmt.Fprintf(&content, "Saved configuration operation: %s (Ctrl+P to switch)\n", m.configOperation)
 	if m.trust.usesCA() {
 		content.WriteString(m.caInput.View())
@@ -247,7 +275,7 @@ func (m Model) content() string {
 	content.WriteString("Server capability discovery is available from Configuration using its focused Start action; Ctrl+X cancels it.\n")
 	content.WriteString("Ctrl+E exports the most recent result as a Markdown report.\n")
 	content.WriteString("Ctrl+O saves a configuration; Ctrl+R loads one into editable inputs without a request.\n")
-	fmt.Fprintf(&content, "Discovery limits: %d attempts, %s total, %s per attempt. TLS 1.3 suite enumeration is unsupported.\n",
+	fmt.Fprintf(&content, "Discovery limits: %d attempts, %s total, %s per attempt. Go cannot enforce explicit TLS 1.3 suites; unsupported combinations are retained as local limits.\n",
 		httpscheck.DiscoveryMaxAttempts, httpscheck.DiscoveryMaxDuration, httpscheck.DiscoveryAttemptTimeout)
 	if m.running {
 		if m.cancelDiscovery != nil {
@@ -271,29 +299,30 @@ func writeResult(content *strings.Builder, result httpscheck.Result) {
 	for _, warning := range result.Warnings {
 		fmt.Fprintln(content, warning)
 	}
-	fmt.Fprintf(content, "TLS: %s", result.TLS.Status)
+	fmt.Fprintf(content, "Backend: %s\nTLS: %s", httpscheck.SelectedBackend(result.Backend), result.TLS.Status)
 	content.WriteByte('\n')
-	fmt.Fprintf(content, "TLS version: %s\n", availableOrUnavailable(result.TLS.Version))
-	fmt.Fprintf(content, "Cipher suite: %s\n", availableOrUnavailable(result.TLS.CipherSuite))
-	if result.TLS.NegotiatedGroup.Available {
-		fmt.Fprintf(content, "Negotiated group: %s\n", result.TLS.NegotiatedGroup.Value)
-	} else if result.TLS.NegotiatedGroup.Reason != "" {
-		fmt.Fprintf(content, "Negotiated group: unavailable (%s)\n", result.TLS.NegotiatedGroup.Reason)
-	}
-	fmt.Fprintf(content, "Key exchange classification: %s\n", availableOrUnavailable(result.TLS.ExchangeClass))
-	fmt.Fprintf(content, "Key exchange components: %s\n", availableOrUnavailable(strings.Join(result.TLS.ExchangeComponents, ", ")))
+	fmt.Fprintf(content, "TLS version: %s\n", observedReportValueOrLegacy(result.TLS.VersionObservation, result.TLS.Version))
+	fmt.Fprintf(content, "Cipher suite: %s\n", observedReportValueOrLegacy(result.TLS.CipherSuiteObservation, result.TLS.CipherSuite))
+	writeCipherAndGroupDetails(content, result.TLS, "")
+	fmt.Fprintf(content, "Key exchange group: %s\n", observedReportValue(result.TLS.NegotiatedGroup))
+	fmt.Fprintf(content, "Key exchange classification: %s\n", exchangeReportValue(result.TLS, result.TLS.ExchangeClass))
+	fmt.Fprintf(content, "Key exchange components: %s\n", exchangeReportValue(result.TLS, strings.Join(result.TLS.ExchangeComponents, ", ")))
 	content.WriteString("ML-KEM numbers denote parameter sets, not security bits; exchange is separate from authentication.\n")
-	if result.TLS.HandshakeSignature.Available {
-		fmt.Fprintf(content, "TLS handshake signature scheme: %s\n", result.TLS.HandshakeSignature.Value)
-	} else {
-		fmt.Fprintf(content, "TLS handshake signature scheme: unavailable (%s)\n", result.TLS.HandshakeSignature.Reason)
-	}
-	fmt.Fprintf(content, "ALPN: %s\n", availableOrNone(result.TLS.ALPN))
+	fmt.Fprintf(content, "TLS handshake signature scheme: %s\n", observedReportValue(result.TLS.HandshakeSignature))
+	fmt.Fprintf(content, "ALPN: %s\n", observedReportValueOrLegacy(result.TLS.ALPNObservation, result.TLS.ALPN))
+	fmt.Fprintf(content, "Session resumption: %s\n", observedReportValue(result.TLS.Resumption))
 	fmt.Fprintf(content, "Certificate verification: %s\n", result.Verification.Status)
+	if result.Verification.Reason != "" {
+		fmt.Fprintf(content, "Verification reason: %s\n", result.Verification.Reason)
+	}
 	if result.Verification.Status == httpscheck.StatusUnverified {
 		content.WriteString("WARNING: certificate and hostname verification were disabled; this connection is unverified.\n")
 	}
-	content.WriteString("Certificate revocation: not checked\n")
+	if result.TLS.RevocationChecked {
+		content.WriteString("Certificate revocation: checked\n")
+	} else {
+		content.WriteString("Certificate revocation: not checked\n")
+	}
 	fmt.Fprintf(content, "HTTP: %s", result.HTTP.Status)
 	if result.HTTP.StatusCode != 0 {
 		fmt.Fprintf(content, " (%d)", result.HTTP.StatusCode)
@@ -324,29 +353,33 @@ func writeResult(content *strings.Builder, result httpscheck.Result) {
 func writeTLSCertificateDetails(content *strings.Builder, result httpscheck.TLSResult, indent string) {
 	detailIndent := indent + "  "
 	if len(result.PeerCertificates) == 0 {
-		fmt.Fprintf(content, "%sPeer certificates: unavailable\n", indent)
+		fmt.Fprintf(content, "%sPeer certificates: %s\n", indent, observedReportValue(result.PeerCertificatesObservation))
 	} else {
 		fmt.Fprintf(content, "%sPeer certificates: %d\n", indent, len(result.PeerCertificates))
 		for _, cert := range result.PeerCertificates {
-			fmt.Fprintf(content, "%sSubject: %s\n", detailIndent, cert.Subject)
-			fmt.Fprintf(content, "%sIssuer: %s\n", detailIndent, cert.Issuer)
-			fmt.Fprintf(content, "%sCertificate public key: %s; certificate signature: %s\n", detailIndent, cert.PublicKey, cert.Signature)
-			fmt.Fprintf(content, "%sValid: %s through %s\n", detailIndent, cert.NotBefore.Format(time.RFC3339), cert.NotAfter.Format(time.RFC3339))
-			if len(cert.DNSNames) > 0 {
-				fmt.Fprintf(content, "%sDNS names: %s\n", detailIndent, strings.Join(cert.DNSNames, ", "))
-			}
+			writeCertificateDetails(content, cert, detailIndent)
 		}
 	}
 	if len(result.VerifiedChains) == 0 {
-		fmt.Fprintf(content, "%sVerified chains: unavailable\n", indent)
+		fmt.Fprintf(content, "%sVerified chains: %s\n", indent, observedReportValue(result.VerifiedChainsObservation))
 		return
 	}
 	fmt.Fprintf(content, "%sVerified chains: %d\n", indent, len(result.VerifiedChains))
 	for chainIndex, chain := range result.VerifiedChains {
 		fmt.Fprintf(content, "%sChain %d:\n", detailIndent, chainIndex+1)
 		for _, cert := range chain {
-			fmt.Fprintf(content, "%s%s\n", indent+"    ", cert.Subject)
+			writeCertificateDetails(content, cert, indent+"    ")
 		}
+	}
+}
+
+func writeCertificateDetails(content *strings.Builder, cert httpscheck.CertificateInfo, indent string) {
+	fmt.Fprintf(content, "%sSubject: %s\n", indent, cert.Subject)
+	fmt.Fprintf(content, "%sIssuer: %s\n", indent, cert.Issuer)
+	fmt.Fprintf(content, "%sCertificate public key: %s; certificate issuer signature: %s\n", indent, availableOrUnavailable(cert.PublicKey), availableOrUnavailable(cert.Signature))
+	fmt.Fprintf(content, "%sValid: %s through %s\n", indent, cert.NotBefore.Format(time.RFC3339), cert.NotAfter.Format(time.RFC3339))
+	if len(cert.DNSNames) > 0 {
+		fmt.Fprintf(content, "%sDNS names: %s\n", indent, strings.Join(cert.DNSNames, ", "))
 	}
 }
 

@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/reinaldoborges/tls-test/internal/httpscheck"
 )
@@ -20,6 +21,7 @@ type Options struct {
 
 type inputs struct {
 	URL                  string
+	Backend              httpscheck.Backend
 	CustomCARequested    bool
 	TrustOnlyCustomRoots bool
 	SkipVerification     bool
@@ -28,7 +30,7 @@ type inputs struct {
 }
 
 func testInputs(c httpscheck.Config) inputs {
-	return inputs{c.URL, c.CustomCARequested || len(c.AdditionalCAPEM) > 0, c.TrustOnlyCustomRoots, c.SkipVerification, c.MaxResponseBytes, c.TLS}
+	return inputs{c.URL, httpscheck.SelectedBackend(c.Backend), c.CustomCARequested || len(c.AdditionalCAPEM) > 0, c.TrustOnlyCustomRoots, c.SkipVerification, c.MaxResponseBytes, c.TLS}
 }
 
 // HTTPS omits response body contents, which may contain arbitrary secrets.
@@ -39,6 +41,7 @@ func HTTPS(config httpscheck.Config, result httpscheck.Result, options Options) 
 	result.HTTP.Body = nil
 	redact := newRedactor(headers, options, config.URL)
 	return document("HTTPS test", httpsSummary(config, result), redact, options, []section{
+		{"Certificate terminology", certificateTerminology, false},
 		{"Outcome and observations", result, false},
 		{"Inputs", testInputs(config), false},
 		{"Response body", fmt.Sprintf("%d bytes retained; truncated: %t; contents omitted", bodyBytes, truncated), false},
@@ -50,13 +53,15 @@ func HTTPS(config httpscheck.Config, result httpscheck.Result, options Options) 
 func Discovery(config httpscheck.DiscoveryConfig, result httpscheck.DiscoveryResult, options Options) (string, error) {
 	redact := newRedactor(nil, options, config.Config.URL)
 	return document("Server capability discovery", discoverySummary(config, result), redact, options, []section{
+		{"Certificate terminology", certificateTerminology, false},
 		{"Outcome and observations (not a complete inventory)", result, false},
 		{"Inputs", struct {
-			HTTPS       inputs
-			Versions    []uint16
-			MaxAttempts int
-			MaxDuration string
-		}{testInputs(config.Config), config.Versions, config.MaxAttempts, config.MaxDuration.String()}, false},
+			HTTPS           inputs
+			Versions        []uint16
+			DefaultVersions bool
+			MaxAttempts     int
+			MaxDuration     string
+		}{testInputs(config.Config), config.Versions, config.DefaultVersions, config.MaxAttempts, config.MaxDuration.String()}, false},
 	})
 }
 
@@ -66,6 +71,8 @@ type section struct {
 	sanitized bool
 }
 
+const certificateTerminology = "PeerCertificates are sent by the peer; VerifiedChains are built by certificate verification. PublicKey describes the certificate public key; Signature is the certificate issuer signature algorithm, not the TLS handshake signature scheme. RevocationChecked reports whether revocation was checked."
+
 func document(title, summary string, redact redactor, options Options, sections []section) (string, error) {
 	var out strings.Builder
 	fmt.Fprintf(&out, "# %s report\n\n", title)
@@ -74,6 +81,7 @@ func document(title, summary string, redact redactor, options Options, sections 
 		fmt.Fprintf(&out, "    %s\n", redact.text(line))
 	}
 	out.WriteByte('\n')
+	out.WriteString("WARNING: certificate and test details may still contain sensitive data.\n\n")
 	if !options.FullQueries {
 		out.WriteString("URL queries are masked as [query masked]; text after a query may also be omitted.\n\n")
 	}
@@ -121,11 +129,72 @@ func httpsSummary(config httpscheck.Config, result httpscheck.Result) string {
 		}
 		summary.WriteByte('\n')
 	}
-	fmt.Fprintf(&summary, "TLS: %s; verification: %s", result.TLS.Status, result.Verification.Status)
+	fmt.Fprintf(&summary, "Backend: %s\nTLS: %s; verification: %s", httpscheck.SelectedBackend(config.Backend), result.TLS.Status, result.Verification.Status)
+	if result.Verification.Reason != "" {
+		fmt.Fprintf(&summary, "\nVerification reason: %s", result.Verification.Reason)
+	}
+	if result.TLS.RevocationChecked {
+		summary.WriteString("\nCertificate revocation: checked")
+	} else {
+		summary.WriteString("\nCertificate revocation: not checked")
+	}
+	fmt.Fprintf(&summary, "\nTLS version: %s\nCipher suite: %s\nKey exchange group: %s\nHandshake signature: %s\nALPN: %s\nSession resumption: %s",
+		observedValue(result.TLS.VersionObservation, result.TLS.Version),
+		observedValue(result.TLS.CipherSuiteObservation, result.TLS.CipherSuite),
+		observedValue(result.TLS.NegotiatedGroup, ""),
+		observedValue(result.TLS.HandshakeSignature, ""),
+		observedValue(result.TLS.ALPNObservation, result.TLS.ALPN),
+		observedValue(result.TLS.Resumption, ""))
+	fmt.Fprintf(&summary, "\nCipher algorithm: %s\nCipher key length: %s\nCipher mode: %s\nSuite hash: %s\nGroup details: %s",
+		observedValue(result.TLS.CipherAlgorithm, ""),
+		observedValue(result.TLS.CipherKeyLength, ""),
+		observedValue(result.TLS.CipherMode, ""),
+		observedValue(result.TLS.SuiteHash, ""),
+		observedValue(result.TLS.GroupDetails, ""))
 	if config.SkipVerification || result.Verification.Status == httpscheck.StatusUnverified {
 		summary.WriteString("\nWARNING: UNVERIFIED — certificate and hostname verification were disabled.")
 	}
 	return summary.String()
+}
+
+func observedValue(observation httpscheck.ObservedValue, legacy string) string {
+	switch observation.State {
+	case httpscheck.ObservationNegotiated:
+		if observation.Value == "" {
+			return "not negotiated"
+		}
+		return observation.Value
+	case httpscheck.ObservationObserved:
+		return "observed, not confirmed negotiated: " + observation.Value
+	case httpscheck.ObservationNotNegotiated:
+		return "not negotiated"
+	case httpscheck.ObservationUnavailable:
+		if observation.Reason != "" {
+			return "unavailable (" + observation.Reason + ")"
+		}
+		return "unavailable"
+	case httpscheck.ObservationInapplicable:
+		if observation.Reason != "" {
+			return "inapplicable (" + observation.Reason + ")"
+		}
+		return "inapplicable"
+	case httpscheck.ObservationUnobserved:
+		if observation.Reason != "" {
+			return "not yet observed (" + observation.Reason + ")"
+		}
+		return "not yet observed"
+	default:
+		if observation.Available {
+			return observation.Value
+		}
+		if legacy != "" {
+			return legacy
+		}
+		if observation.Reason != "" {
+			return "unavailable (" + observation.Reason + ")"
+		}
+		return "unavailable"
+	}
 }
 
 func discoverySummary(config httpscheck.DiscoveryConfig, result httpscheck.DiscoveryResult) string {
@@ -138,7 +207,21 @@ func discoverySummary(config httpscheck.DiscoveryConfig, result httpscheck.Disco
 	default:
 		summary.WriteString("Server capability discovery stopped.")
 	}
-	fmt.Fprintf(&summary, "\nCompleted observations: %d", len(result.Observations))
+	fmt.Fprintf(&summary, "\nBackend: %s\nCompleted observations: %d", httpscheck.SelectedBackend(config.Config.Backend), len(result.Observations))
+	fmt.Fprintf(&summary, "\n%d handshakes; elapsed %s", result.Attempted, result.Elapsed.Round(time.Millisecond))
+	if result.PlannedKnown {
+		fmt.Fprintf(&summary, "; %d planned combinations; %d unattempted", result.Planned, result.Unattempted)
+	} else {
+		summary.WriteString("; planned and unattempted combinations unknown")
+	}
+	for _, outcome := range []httpscheck.DiscoveryOutcome{
+		httpscheck.DiscoveryAccepted, httpscheck.DiscoveryMismatch, httpscheck.DiscoveryRejected,
+		httpscheck.DiscoveryInconclusive, httpscheck.DiscoveryLocalLimit, httpscheck.DiscoveryInapplicable,
+	} {
+		if count := result.OutcomeCounts[outcome]; count > 0 {
+			fmt.Fprintf(&summary, "\n%s: %d", outcome, count)
+		}
+	}
 	if result.Stopped != "" {
 		fmt.Fprintf(&summary, "\nStop reason: %s", result.Stopped)
 		if len(result.Observations) > 0 {

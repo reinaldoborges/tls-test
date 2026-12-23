@@ -39,7 +39,23 @@ func isRSASuite(id uint16) bool {
 	return strings.HasPrefix(tls.CipherSuiteName(id), "TLS_RSA_WITH_")
 }
 
+// ValidateKeyExchange checks that the active groups can be expressed without
+// local policy silently filtering the selection.
+func (o TLSOptions) ValidateKeyExchange() error {
+	_, max, _, err := o.versionBounds()
+	if err != nil {
+		return err
+	}
+	_, _, err = o.keyExchangeSettings(max)
+	return err
+}
+
 func (o TLSOptions) keyExchangeSettings(max uint16) ([]tls.CurveID, []uint16, error) {
+	min, _, _, err := o.versionBounds()
+	if err != nil {
+		return nil, nil, err
+	}
+	legacySuitesActive := min < tls.VersionTLS13
 	groups := o.Groups
 	if groups != nil && len(groups) == 0 {
 		return nil, nil, fmt.Errorf("empty key exchange group selection is invalid")
@@ -59,11 +75,16 @@ func (o TLSOptions) keyExchangeSettings(max uint16) ([]tls.CurveID, []uint16, er
 			return nil, nil, fmt.Errorf("explicit key exchange groups are unavailable under local %s policy", setting)
 		}
 	}
+	seen := make(map[tls.CurveID]bool, len(groups))
 	for _, id := range groups {
 		info, ok := groupInfo(id)
 		if !ok {
 			return nil, nil, fmt.Errorf("key exchange group %#04x is unsupported or locally unavailable", id)
 		}
+		if seen[id] {
+			return nil, nil, fmt.Errorf("duplicate key exchange group %s", id)
+		}
+		seen[id] = true
 		if o.DisableHybrid && info.class == "hybrid" {
 			return nil, nil, fmt.Errorf("hybrid group %s conflicts with disabling hybrid exchange", id)
 		}
@@ -74,7 +95,7 @@ func (o TLSOptions) keyExchangeSettings(max uint16) ([]tls.CurveID, []uint16, er
 	suites := o.CipherSuites
 	if suites != nil {
 		for _, id := range suites {
-			if isRSASuite(id) {
+			if legacySuitesActive && isRSASuite(id) {
 				return nil, nil, fmt.Errorf("RSA key exchange suite %s conflicts with group restrictions", tls.CipherSuiteName(id))
 			}
 		}

@@ -3,6 +3,7 @@ package httpscheck
 import (
 	"context"
 	"crypto/tls"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -71,7 +72,8 @@ func TestCipherSelectionValidation(t *testing.T) {
 		{"TLS 1.3 suite", TLSOptions{CipherSuites: []uint16{tls.TLS_AES_128_GCM_SHA256}}, "TLS 1.3", ""},
 		{"incompatible suite", TLSOptions{MinVersion: tls.VersionTLS10, MaxVersion: tls.VersionTLS11, AllowLegacy: true, CipherSuites: []uint16{tls.TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256}}, "incompatible", ""},
 		{"insecure needs opt-in", TLSOptions{CipherSuites: []uint16{tls.TLS_RSA_WITH_RC4_128_SHA}}, "opt-in", ""},
-		{"insecure warning", TLSOptions{CipherSuites: []uint16{tls.TLS_RSA_WITH_RC4_128_SHA}, AllowInsecureCiphers: true}, "", "insecure"},
+		{"old insecure flag is not legacy opt-in", TLSOptions{CipherSuites: []uint16{tls.TLS_RSA_WITH_RC4_128_SHA}, AllowInsecureCiphers: true}, "opt-in", ""},
+		{"insecure warning", TLSOptions{CipherSuites: []uint16{tls.TLS_RSA_WITH_RC4_128_SHA}, AllowLegacy: true}, "", "insecure"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -86,6 +88,31 @@ func TestCipherSelectionValidation(t *testing.T) {
 				t.Fatalf("expected warning containing %q: %+v", tt.warning, result)
 			}
 		})
+	}
+}
+
+func TestExplicitSignatureSchemesAreRejectedBeforeNetworkingWhenGoCannotConstrainThem(t *testing.T) {
+	connections := 0
+	server := httptest.NewUnstartedServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	server.Config.ConnState = func(_ net.Conn, state http.ConnState) {
+		if state == http.StateNew {
+			connections++
+		}
+	}
+	server.StartTLS()
+	defer server.Close()
+
+	result := NewService().Run(context.Background(), Config{
+		URL: server.URL,
+		TLS: TLSOptions{SignatureSchemes: []uint16{0x0401, 0x0807}},
+	})
+	if result.Failure == nil || result.Failure.Stage != StageInput ||
+		!strings.Contains(result.Failure.Message, "signature scheme") ||
+		!strings.Contains(result.Failure.Message, "Go") {
+		t.Fatalf("explicit signature selection should be rejected as a local input limitation: %+v failure=%+v", result, result.Failure)
+	}
+	if connections != 0 {
+		t.Fatalf("unsupported explicit signatures opened %d connections", connections)
 	}
 }
 
@@ -142,11 +169,29 @@ func TestTLS13NegotiatesWithNoOlderSuitesOrRestrictedOlderSuites(t *testing.T) {
 	for _, options := range []TLSOptions{
 		{MinVersion: tls.VersionTLS13, CipherSuites: []uint16{}},
 		{CipherSuites: []uint16{tls.TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256}},
+		{
+			MinVersion: tls.VersionTLS13, MaxVersion: tls.VersionTLS13,
+			CipherSuites: []uint16{tls.TLS_RSA_WITH_AES_128_GCM_SHA256},
+			Groups:       []tls.CurveID{tls.X25519},
+		},
 	} {
 		result := NewService().Run(context.Background(), Config{URL: server.URL, AdditionalCAPEM: serverCertificatePEM(t, server), TLS: options})
 		if result.Failure != nil || result.TLS.Version != "TLS 1.3" {
 			t.Fatalf("TLS 1.3 should not be constrained by older suites: %+v", result)
 		}
+
+	}
+}
+
+func TestTLS13IgnoresInactiveUnknownOlderCipher(t *testing.T) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	defer server.Close()
+	config := Config{URL: server.URL, AdditionalCAPEM: serverCertificatePEM(t, server), TLS: TLSOptions{
+		MinVersion: tls.VersionTLS13, CipherSuites: []uint16{0xffff},
+	}}
+	result := NewService().Run(context.Background(), config)
+	if result.Failure != nil || result.TLS.Version != "TLS 1.3" {
+		t.Fatalf("inactive suite affected TLS 1.3: %+v", result)
 	}
 }
 
@@ -160,11 +205,36 @@ func TestInsecureCipherOptInNegotiatesWithWarning(t *testing.T) {
 	defer server.Close()
 	config := Config{URL: server.URL, AdditionalCAPEM: serverCertificatePEM(t, server), TLS: TLSOptions{
 		MaxVersion: tls.VersionTLS12, CipherSuites: []uint16{tls.TLS_RSA_WITH_RC4_128_SHA},
-		AllowInsecureCiphers: true,
+		AllowLegacy: true,
 	}}
 	result := NewService().Run(context.Background(), config)
 	if result.Failure != nil || result.TLS.CipherSuite != "TLS_RSA_WITH_RC4_128_SHA" ||
 		!strings.Contains(strings.Join(result.Warnings, " "), "insecure") {
 		t.Fatalf("insecure cipher negotiation: %+v", result)
+	}
+}
+
+func TestHTTPSRejectsExplicitTLS13CipherSuiteBeforeNetworking(t *testing.T) {
+	requests := 0
+	server := httptest.NewTLSServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		requests++
+	}))
+	defer server.Close()
+
+	result := NewService().Run(context.Background(), Config{
+		URL:              server.URL,
+		SkipVerification: true,
+		TLS: TLSOptions{
+			MinVersion:        tls.VersionTLS13,
+			MaxVersion:        tls.VersionTLS13,
+			TLS13CipherSuites: []uint16{0x1301},
+		},
+	})
+	if result.Failure == nil || result.Failure.Stage != StageInput ||
+		!strings.Contains(result.Failure.Message, "Go crypto/tls cannot enforce") {
+		t.Fatalf("explicit TLS 1.3 suite was not rejected as input: %+v", result)
+	}
+	if requests != 0 {
+		t.Fatalf("unsupported explicit TLS 1.3 suite sent %d HTTP requests", requests)
 	}
 }

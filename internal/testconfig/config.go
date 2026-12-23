@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/reinaldoborges/tls-test/internal/discoveryversions"
+	"github.com/reinaldoborges/tls-test/internal/httpscheck"
 	"github.com/reinaldoborges/tls-test/internal/urlpolicy"
 )
 
@@ -59,29 +60,46 @@ var ErrAlreadyExists = errors.New("configuration file already exists")
 // operation. CA certificates are embedded as PEM bytes; private keys are
 // never accepted.
 type Config struct {
-	FormatVersion     int         `json:"format_version"`
-	Operation         Operation   `json:"operation"`
-	URL               string      `json:"url"`
-	TrustPolicy       TrustPolicy `json:"trust_policy"`
-	AdditionalCAPEM   []byte      `json:"additional_ca_pem,omitempty"`
-	TLS               TLSSettings `json:"tls"`
-	DiscoveryVersions string      `json:"discovery_versions,omitempty"`
+	FormatVersion     int                `json:"format_version"`
+	Operation         Operation          `json:"operation"`
+	Backend           httpscheck.Backend `json:"backend"`
+	URL               string             `json:"url"`
+	TrustPolicy       TrustPolicy        `json:"trust_policy"`
+	AdditionalCAPEM   []byte             `json:"additional_ca_pem,omitempty"`
+	TLS               TLSSettings        `json:"tls"`
+	DiscoveryVersions string             `json:"discovery_versions,omitempty"`
 }
 
 // TLSSettings retains the exact editable values used by the TUI, including
 // blank/default selections, rather than substituting local defaults.
 type TLSSettings struct {
-	Minimum       string `json:"minimum"`
-	Maximum       string `json:"maximum"`
-	CipherSuites  string `json:"cipher_suites"`
-	AllowLegacy   string `json:"allow_legacy"`
-	AllowInsecure string `json:"allow_insecure"`
-	Groups        string `json:"groups"`
-	DisableHybrid string `json:"disable_hybrid"`
+	Minimum                     string `json:"minimum"`
+	Maximum                     string `json:"maximum"`
+	VersionMode                 string `json:"version_mode,omitempty"`
+	Versions                    string `json:"versions,omitempty"`
+	VersionInitialized          bool   `json:"version_initialized,omitempty"`
+	VersionSnapshot             bool   `json:"version_snapshot,omitempty"`
+	CipherMode                  string `json:"cipher_mode,omitempty"`
+	CipherInitialized           bool   `json:"cipher_initialized,omitempty"`
+	CipherSuites                string `json:"cipher_suites"`
+	TLS13CipherSuiteMode        string `json:"tls13_cipher_suite_mode,omitempty"`
+	TLS13CipherSuites           string `json:"tls13_cipher_suites,omitempty"`
+	TLS13CipherSuiteInitialized bool   `json:"tls13_cipher_suite_initialized,omitempty"`
+	TLS13CipherSuiteSnapshot    bool   `json:"tls13_cipher_suite_snapshot,omitempty"`
+	SignatureMode               string `json:"signature_mode,omitempty"`
+	SignatureSchemes            string `json:"signature_schemes,omitempty"`
+	SignatureInitialized        bool   `json:"signature_initialized,omitempty"`
+	AllowLegacy                 string `json:"allow_legacy"`
+	AllowInsecure               string `json:"allow_insecure"`
+	Groups                      string `json:"groups"`
+	GroupMode                   string `json:"group_mode,omitempty"`
+	GroupSelections             string `json:"group_selections,omitempty"`
+	DisableHybrid               string `json:"disable_hybrid"`
 }
 
 // Marshal validates and encodes a configuration as indented JSON.
 func Marshal(config Config) ([]byte, error) {
+	config.Backend = httpscheck.SelectedBackend(config.Backend)
 	if err := config.Validate(); err != nil {
 		return nil, err
 	}
@@ -112,6 +130,9 @@ func Unmarshal(data []byte) (Config, error) {
 	if err := decoder.Decode(new(any)); err != io.EOF {
 		return Config{}, fmt.Errorf("configuration must contain one JSON object")
 	}
+	if config.Backend == "" {
+		return Config{}, fmt.Errorf("configuration has an empty TLS backend")
+	}
 	if err := config.Validate(); err != nil {
 		return Config{}, err
 	}
@@ -123,10 +144,31 @@ func requireConfigurationFields(data []byte) error {
 	if err := json.Unmarshal(data, &fields); err != nil {
 		return fmt.Errorf("could not decode test configuration: %w", err)
 	}
-	for _, name := range []string{"format_version", "operation", "url", "trust_policy", "tls"} {
+	for _, name := range []string{"format_version", "operation", "url", "trust_policy", "tls", "backend"} {
 		value, ok := fields[name]
 		if !ok || bytes.Equal(bytes.TrimSpace(value), []byte("null")) {
 			return fmt.Errorf("configuration is missing required field %q", name)
+		}
+	}
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	if _, err := decoder.Token(); err != nil {
+		return fmt.Errorf("could not decode test configuration: %w", err)
+	}
+	seen := make(map[string]bool)
+	for decoder.More() {
+		token, err := decoder.Token()
+		if err != nil {
+			return fmt.Errorf("could not decode test configuration: %w", err)
+		}
+		name := token.(string)
+		key := strings.ToLower(name)
+		if seen[key] {
+			return fmt.Errorf("configuration has duplicate field %q", key)
+		}
+		seen[key] = true
+		var value json.RawMessage
+		if err := decoder.Decode(&value); err != nil {
+			return fmt.Errorf("could not decode test configuration: %w", err)
 		}
 	}
 	var tlsFields map[string]json.RawMessage
@@ -227,6 +269,11 @@ func (config Config) Validate() error {
 	if config.Operation != HTTPSOperation && config.Operation != DiscoveryOperation {
 		return fmt.Errorf("unsupported operation %q", config.Operation)
 	}
+	switch httpscheck.SelectedBackend(config.Backend) {
+	case httpscheck.BackendGo, httpscheck.BackendOpenSSL:
+	default:
+		return fmt.Errorf("unsupported TLS backend %q", config.Backend)
+	}
 	if err := validateURL(config.URL); err != nil {
 		return err
 	}
@@ -244,8 +291,11 @@ func (config Config) Validate() error {
 	default:
 		return fmt.Errorf("unsupported trust policy %q", config.TrustPolicy)
 	}
-	if err := config.TLS.validate(); err != nil {
+	if err := config.TLS.validate(httpscheck.SelectedBackend(config.Backend), config.Operation); err != nil {
 		return err
+	}
+	if config.TLS.VersionMode != "" {
+		return nil
 	}
 	versions, err := parseDiscoveryVersions(config.DiscoveryVersions)
 	if err != nil {
@@ -327,30 +377,47 @@ func validateCAPEM(data []byte) error {
 	return nil
 }
 
-func (settings TLSSettings) validate() error {
-	minimum, err := ParseTLSVersion(settings.Minimum)
+func (settings TLSSettings) validate(backend httpscheck.Backend, operation Operation) error {
+	if settings.SignatureMode != "" && settings.SignatureMode != "default" && settings.SignatureMode != "explicit" {
+		return fmt.Errorf("unsupported TLS signature-scheme mode %q", settings.SignatureMode)
+	}
+	if settings.SignatureMode == "" && (settings.SignatureSchemes != "" || settings.SignatureInitialized) {
+		return fmt.Errorf("TLS signature-scheme selections require an explicit mode")
+	}
+	if settings.SignatureSchemes != "" {
+		schemes, explicit, err := httpscheck.ParseSignatureSchemes(settings.SignatureSchemes)
+		if err != nil {
+			return err
+		}
+		if !explicit || len(schemes) == 0 {
+			return fmt.Errorf("saved TLS signature schemes must be named selections")
+		}
+	}
+	versions, err := settings.ActiveVersions()
 	if err != nil {
 		return err
 	}
-	maximum, err := ParseTLSVersion(settings.Maximum)
-	if err != nil {
-		return err
+	min, max := versions[0], versions[0]
+	for _, version := range versions[1:] {
+		if version < min {
+			min = version
+		}
+		if version > max {
+			max = version
+		}
 	}
-	min, max := minimum, maximum
-	if min == 0 {
-		min = tls.VersionTLS12
-	}
-	if max == 0 {
-		max = tls.VersionTLS13
-	}
-	if min > max {
-		return fmt.Errorf("invalid TLS version range")
+	legacySuitesActive := false
+	for _, version := range versions {
+		if version <= tls.VersionTLS12 {
+			legacySuitesActive = true
+			break
+		}
 	}
 	allowLegacy, err := ParseOptIn(settings.AllowLegacy)
 	if err != nil {
 		return err
 	}
-	allowInsecure, err := ParseOptIn(settings.AllowInsecure)
+	_, err = ParseOptIn(settings.AllowInsecure)
 	if err != nil {
 		return err
 	}
@@ -361,14 +428,29 @@ func (settings TLSSettings) validate() error {
 	if min < tls.VersionTLS12 && !allowLegacy {
 		return fmt.Errorf("TLS 1.0 and 1.1 require explicit legacy opt-in")
 	}
-	suites, explicitSuites, err := ParseCipherSuites(settings.CipherSuites)
+	var suites []uint16
+	var explicitSuites bool
+	switch settings.CipherMode {
+	case "":
+		suites, explicitSuites, err = ParseCipherSuites(settings.CipherSuites)
+	case "default":
+	case "explicit":
+		if min < tls.VersionTLS13 {
+			suites, explicitSuites, err = ParseCipherSuites(settings.CipherSuites)
+			if err == nil && !explicitSuites {
+				suites, explicitSuites = []uint16{}, true
+			}
+		}
+	default:
+		return fmt.Errorf("unsupported cipher suite mode %q", settings.CipherMode)
+	}
 	if err != nil {
 		return err
 	}
-	if fips140.Enabled() && (min < tls.VersionTLS12 || explicitSuites) {
+	if fips140.Enabled() && (min < tls.VersionTLS12 || explicitSuites && legacySuitesActive) {
 		return fmt.Errorf("explicit legacy versions or cipher suites are unavailable under local FIPS policy")
 	}
-	if explicitSuites && len(suites) == 0 && min < tls.VersionTLS13 {
+	if explicitSuites && len(suites) == 0 && legacySuitesActive {
 		return fmt.Errorf("empty cipher suite selection is invalid when TLS 1.0–1.2 is enabled")
 	}
 	for _, id := range suites {
@@ -382,53 +464,160 @@ func (settings TLSSettings) validate() error {
 		if selected == nil {
 			return fmt.Errorf("cipher suite %#04x is unsupported or locally unavailable", id)
 		}
+		if !legacySuitesActive {
+			continue
+		}
 		compatible := false
 		for _, version := range selected.SupportedVersions {
 			if version == tls.VersionTLS13 {
 				return fmt.Errorf("individual TLS 1.3 cipher suite selection is unsupported: %s", selected.Name)
 			}
-			if version >= min && version <= max {
-				compatible = true
+			for _, active := range versions {
+				if version == active {
+					compatible = true
+				}
 			}
 		}
-		if !compatible {
+		if !compatible && operation != DiscoveryOperation {
 			return fmt.Errorf("cipher suite %s is incompatible with the selected TLS range", selected.Name)
 		}
-		if selected.Insecure && !allowInsecure {
+		if selected.Insecure && !allowLegacy {
 			return fmt.Errorf("insecure cipher suite %s requires explicit opt-in", selected.Name)
 		}
 	}
-	groups, explicitGroups, err := ParseGroups(settings.Groups)
+	tls13Suites, tls13Explicit, err := ParseTLS13CipherSuites(settings.TLS13CipherSuites)
 	if err != nil {
 		return err
 	}
-	if fips140.Enabled() && (explicitGroups || disableHybrid) {
-		return fmt.Errorf("explicit key exchange groups are unavailable under local FIPS policy")
+	switch settings.TLS13CipherSuiteMode {
+	case "", "default", "explicit":
+	default:
+		return fmt.Errorf("unsupported TLS 1.3 cipher suite mode %q", settings.TLS13CipherSuiteMode)
 	}
-	if explicitGroups || disableHybrid {
-		for _, setting := range strings.Split(os.Getenv("GODEBUG"), ",") {
-			if strings.HasPrefix(setting, "tlskex=") && setting != "tlskex=all" && setting != "tlskex=" {
-				return fmt.Errorf("explicit key exchange groups are unavailable under local %s policy", setting)
-			}
+	if settings.TLS13CipherSuiteMode == "" &&
+		(settings.TLS13CipherSuiteInitialized || settings.TLS13CipherSuiteSnapshot) {
+		return fmt.Errorf("TLS 1.3 cipher suite selections require an explicit mode")
+	}
+	if settings.TLS13CipherSuiteMode == "" && tls13Explicit {
+		return fmt.Errorf("TLS 1.3 cipher suite selections require an explicit mode")
+	}
+	if settings.TLS13CipherSuiteMode == "explicit" {
+		if !tls13Explicit {
+			tls13Suites = []uint16{}
+		}
+		options := httpscheck.TLSOptions{TLS13CipherSuites: tls13Suites}
+		validationBackend := backend
+		if operation == DiscoveryOperation && backend == httpscheck.BackendGo {
+			validationBackend = httpscheck.BackendOpenSSL
+		}
+		if err := options.ValidateTLS13CipherSuites(validationBackend, versions); err != nil {
+			return err
 		}
 	}
-	if explicitGroups && len(groups) == 0 {
+	groupMode := settings.GroupMode
+	groupSelections := settings.GroupSelections
+	if groupMode == "" {
+		groupMode = "default"
+		if strings.TrimSpace(settings.Groups) != "" &&
+			!strings.EqualFold(strings.TrimSpace(settings.Groups), "default") {
+			groupMode = "explicit"
+			groupSelections = settings.Groups
+		}
+	}
+	if groupMode != "default" && groupMode != "explicit" {
+		return fmt.Errorf("unsupported key exchange group mode %q", groupMode)
+	}
+	if settings.GroupMode == "default" && strings.TrimSpace(settings.Groups) != "" &&
+		!strings.EqualFold(strings.TrimSpace(settings.Groups), "default") {
+		return fmt.Errorf("default key exchange group mode cannot have an active explicit selection")
+	}
+	if groupSelections == "" && groupMode == "explicit" {
+		groupSelections = settings.Groups
+	}
+	groups, explicitGroups, err := ParseGroups(groupSelections)
+	if err != nil {
+		return err
+	}
+	activeGroups := groupMode == "explicit"
+	if settings.GroupMode == "" && explicitGroups {
+		activeGroups = true
+	}
+	if settings.GroupMode == "explicit" {
+		activeSelection, _, err := ParseGroups(settings.Groups)
+		if err != nil {
+			return err
+		}
+		if !sameGroupSet(activeSelection, groups) {
+			return fmt.Errorf("key exchange group mode and active selection disagree")
+		}
+	}
+	if activeGroups && len(groups) == 0 {
 		return fmt.Errorf("empty key exchange group selection is invalid")
 	}
 	for _, group := range groups {
 		if disableHybrid && isHybridGroup(group) {
 			return fmt.Errorf("hybrid group %s conflicts with disabling hybrid exchange", group)
 		}
-		if max < tls.VersionTLS13 && !isClassicalGroup(group) {
+		if operation != DiscoveryOperation && max < tls.VersionTLS13 && !isClassicalGroup(group) {
 			return fmt.Errorf("group %s requires TLS 1.3", group)
 		}
 		for _, id := range suites {
-			if strings.HasPrefix(tls.CipherSuiteName(id), "TLS_RSA_WITH_") {
+			if operation != DiscoveryOperation && legacySuitesActive && strings.HasPrefix(tls.CipherSuiteName(id), "TLS_RSA_WITH_") {
 				return fmt.Errorf("RSA key exchange suite %s conflicts with group restrictions", tls.CipherSuiteName(id))
 			}
 		}
 	}
 	return nil
+}
+
+// ActiveVersions resolves editable settings to the application's active
+// version set. An empty VersionMode represents a legacy range configuration.
+func (settings TLSSettings) ActiveVersions() ([]uint16, error) {
+	switch settings.VersionMode {
+	case "default", "explicit":
+		if settings.Minimum != "" || settings.Maximum != "" {
+			return nil, fmt.Errorf("TLS version mode cannot be combined with a version range")
+		}
+		versions, err := discoveryversions.Parse(settings.Versions)
+		if err != nil {
+			return nil, fmt.Errorf("invalid TLS version selection: %w", err)
+		}
+		if settings.VersionMode == "default" {
+			return []uint16{tls.VersionTLS12, tls.VersionTLS13}, nil
+		}
+		if len(versions) == 0 {
+			return nil, fmt.Errorf("select at least one TLS version")
+		}
+		return versions, nil
+	case "":
+		if settings.Versions != "" || settings.VersionInitialized || settings.VersionSnapshot {
+			return nil, fmt.Errorf("TLS version selections require an explicit version mode")
+		}
+		minimum, err := ParseTLSVersion(settings.Minimum)
+		if err != nil {
+			return nil, err
+		}
+		maximum, err := ParseTLSVersion(settings.Maximum)
+		if err != nil {
+			return nil, err
+		}
+		if minimum == 0 {
+			minimum = tls.VersionTLS12
+		}
+		if maximum == 0 {
+			maximum = tls.VersionTLS13
+		}
+		if minimum > maximum {
+			return nil, fmt.Errorf("invalid TLS version range")
+		}
+		var versions []uint16
+		for version := minimum; version <= maximum; version++ {
+			versions = append(versions, version)
+		}
+		return versions, nil
+	default:
+		return nil, fmt.Errorf("unsupported TLS version mode %q", settings.VersionMode)
+	}
 }
 
 // ParseTLSVersion parses an optional TLS version selection such as "1.2".
@@ -473,11 +662,16 @@ func ParseCipherSuites(value string) ([]uint16, bool, error) {
 		return []uint16{}, true, nil
 	}
 	selected := []uint16{}
+	seen := make(map[uint16]bool)
 	for _, name := range strings.Split(value, ",") {
 		name = strings.TrimSpace(name)
 		found := false
 		for _, suite := range append(tls.CipherSuites(), tls.InsecureCipherSuites()...) {
 			if name == suite.Name {
+				if seen[suite.ID] {
+					return selected, true, fmt.Errorf("duplicate cipher suite %q", name)
+				}
+				seen[suite.ID] = true
 				selected = append(selected, suite.ID)
 				found = true
 				break
@@ -488,6 +682,48 @@ func ParseCipherSuites(value string) ([]uint16, bool, error) {
 		}
 	}
 	return selected, true, nil
+}
+
+// ParseTLS13CipherSuites parses a default, empty, or comma-separated TLS 1.3
+// cipher-suite selection. The boolean reports whether the selection is
+// explicit.
+func ParseTLS13CipherSuites(value string) ([]uint16, bool, error) {
+	value = strings.TrimSpace(value)
+	if value == "" || strings.EqualFold(value, "default") {
+		return nil, false, nil
+	}
+	if strings.EqualFold(value, "none") {
+		return []uint16{}, true, nil
+	}
+	selected := []uint16{}
+	seen := make(map[uint16]bool)
+	for _, name := range strings.Split(value, ",") {
+		name = strings.TrimSpace(name)
+		var id uint16
+		for _, suite := range httpscheck.TLS13CipherSuiteCatalog() {
+			if name == suite.Name {
+				id = suite.ID
+				break
+			}
+		}
+		if id == 0 {
+			return selected, true, fmt.Errorf("TLS 1.3 cipher suite %q is unsupported or locally unavailable", name)
+		}
+		if seen[id] {
+			return selected, true, fmt.Errorf("duplicate TLS 1.3 cipher suite %s", name)
+		}
+		seen[id] = true
+		selected = append(selected, id)
+	}
+	return selected, true, nil
+}
+
+func isClassicalGroup(group tls.CurveID) bool {
+	return group == tls.X25519 || group == tls.CurveP256 || group == tls.CurveP384 || group == tls.CurveP521
+}
+
+func isHybridGroup(group tls.CurveID) bool {
+	return group == tls.X25519MLKEM768 || group == tls.SecP256r1MLKEM768 || group == tls.SecP384r1MLKEM1024
 }
 
 // ParseGroups parses a default, empty, or comma-separated group selection.
@@ -506,11 +742,16 @@ func ParseGroups(value string) ([]tls.CurveID, bool, error) {
 		tls.X25519MLKEM768, tls.SecP256r1MLKEM768, tls.SecP384r1MLKEM1024, tls.MLKEM1024,
 	}
 	selected := []tls.CurveID{}
+	seen := make(map[tls.CurveID]bool, len(strings.Split(value, ",")))
 	for _, name := range strings.Split(value, ",") {
 		name = strings.TrimSpace(name)
 		found := false
 		for _, id := range available {
 			if name == id.String() {
+				if seen[id] {
+					return selected, true, fmt.Errorf("duplicate key exchange group %s", name)
+				}
+				seen[id] = true
 				selected = append(selected, id)
 				found = true
 				break
@@ -554,10 +795,18 @@ func selectedRange(settings TLSSettings) (uint16, uint16) {
 	return minimum, maximum
 }
 
-func isClassicalGroup(group tls.CurveID) bool {
-	return group == tls.X25519 || group == tls.CurveP256 || group == tls.CurveP384 || group == tls.CurveP521
-}
-
-func isHybridGroup(group tls.CurveID) bool {
-	return group == tls.X25519MLKEM768 || group == tls.SecP256r1MLKEM768 || group == tls.SecP384r1MLKEM1024
+func sameGroupSet(left, right []tls.CurveID) bool {
+	if len(left) != len(right) {
+		return false
+	}
+	selected := make(map[tls.CurveID]bool, len(left))
+	for _, group := range left {
+		selected[group] = true
+	}
+	for _, group := range right {
+		if !selected[group] {
+			return false
+		}
+	}
+	return true
 }

@@ -16,6 +16,7 @@ import (
 
 type inputSnapshot struct {
 	url               string
+	backend           httpscheck.Backend
 	tls               httpscheck.TLSOptions
 	trust             trustMode
 	caPath            string
@@ -28,7 +29,7 @@ type inputSnapshot struct {
 
 func snapshotFromTestConfig(config testconfig.Config) inputSnapshot {
 	snapshot := inputSnapshot{
-		url: config.URL, trust: trustModeForPolicy(config.TrustPolicy),
+		url: config.URL, backend: config.Backend, trust: trustModeForPolicy(config.TrustPolicy),
 		settings: config.TLS, operation: config.Operation,
 		discoveryVersions: config.DiscoveryVersions,
 		embeddedCAPEM:     append([]byte(nil), config.AdditionalCAPEM...),
@@ -41,24 +42,52 @@ func snapshotFromTestConfig(config testconfig.Config) inputSnapshot {
 }
 
 func (m Model) inputSnapshot(options httpscheck.TLSOptions) inputSnapshot {
-	return inputSnapshot{
-		url: m.input.Value(), tls: options, trust: m.trust,
+	snapshot := inputSnapshot{
+		url: m.input.Value(), backend: httpscheck.SelectedBackend(m.backend), tls: options, trust: m.trust,
 		caPath: m.caInput.Value(), hasEmbeddedCA: m.hasEmbeddedCA,
 		embeddedCAPEM: append([]byte(nil), m.embeddedCAPEM...),
 		settings: testconfig.TLSSettings{
 			Minimum: m.tlsInputs[0].Value(), Maximum: m.tlsInputs[1].Value(),
+			VersionMode: m.versionMode, Versions: m.versionSelections, VersionInitialized: m.versionInitialized, VersionSnapshot: m.versionSnapshot,
+			CipherMode: m.cipherMode, CipherInitialized: m.cipherInitialized,
 			CipherSuites: m.tlsInputs[2].Value(), AllowLegacy: m.tlsInputs[3].Value(),
-			AllowInsecure: m.tlsInputs[4].Value(), Groups: m.tlsInputs[5].Value(),
+			TLS13CipherSuiteMode: m.tls13CipherSuiteMode, TLS13CipherSuites: m.tls13CipherSuites,
+			TLS13CipherSuiteInitialized: m.tls13CipherSuiteInitialized,
+			TLS13CipherSuiteSnapshot:    m.tls13CipherSuiteSnapshot,
+			AllowInsecure:               m.tlsInputs[4].Value(), Groups: m.tlsInputs[5].Value(),
 			DisableHybrid: m.tlsInputs[6].Value(),
+			SignatureMode: m.signatureMode, SignatureSchemes: m.signatureSelections,
+			SignatureInitialized: m.signatureInitialized,
+			GroupMode:            m.groupMode, GroupSelections: m.groupSelections,
 		},
 		operation: m.configOperation, discoveryVersions: m.tlsInputs[7].Value(),
 	}
+	value := strings.TrimSpace(m.tlsInputs[8].Value())
+	if value == "" || strings.EqualFold(value, "default") {
+		snapshot.settings.SignatureMode = "default"
+	} else {
+		snapshot.settings.SignatureMode = "explicit"
+		if !strings.EqualFold(value, "none") {
+			snapshot.settings.SignatureSchemes = value
+		} else {
+			snapshot.settings.SignatureSchemes = ""
+		}
+		snapshot.settings.SignatureInitialized = true
+	}
+	if snapshot.settings.VersionMode == "" && snapshot.settings.Minimum == "" &&
+		snapshot.settings.Maximum == "" && snapshot.discoveryVersions == "" {
+		snapshot.settings.VersionMode = "default"
+	}
+	if snapshot.settings.TLS13CipherSuiteMode == "" && snapshot.settings.TLS13CipherSuites == "" {
+		snapshot.settings.TLS13CipherSuiteMode = "default"
+	}
+	return snapshot
 }
 
 func (s inputSnapshot) testConfig(caPEM []byte) testconfig.Config {
 	return testconfig.Config{
 		FormatVersion: testconfig.CurrentFormatVersion,
-		Operation:     s.operation, URL: s.url, TrustPolicy: trustPolicy(s.trust),
+		Operation:     s.operation, Backend: httpscheck.SelectedBackend(s.backend), URL: s.url, TrustPolicy: trustPolicy(s.trust),
 		AdditionalCAPEM: append([]byte(nil), caPEM...), TLS: s.settings,
 		DiscoveryVersions: s.discoveryVersions,
 	}
@@ -67,6 +96,7 @@ func (s inputSnapshot) testConfig(caPEM []byte) testconfig.Config {
 func (s inputSnapshot) httpsConfig() httpscheck.Config {
 	return httpscheck.Config{
 		URL:                  s.url,
+		Backend:              httpscheck.SelectedBackend(s.backend),
 		TLS:                  s.tls,
 		SkipVerification:     s.trust == trustUnverified,
 		TrustOnlyCustomRoots: s.trust == trustCustomOnly,
@@ -165,6 +195,7 @@ func (m Model) exportContent() string {
 	out.WriteString(m.exportInput.View())
 	fmt.Fprintf(&out, "\nCtrl+B: full response headers: %t\nCtrl+Q: original URL queries: %t\n", m.exportHeaders, m.exportQueries)
 	out.WriteString("WARNING: Full headers may contain URL queries and other sensitive data.\n")
+	out.WriteString("WARNING: certificate and test details may still contain sensitive data.\n")
 	out.WriteString("Enter exports; Ctrl+G cancels. Options reset for every export.\n")
 	return out.String()
 }

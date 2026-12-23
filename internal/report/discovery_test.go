@@ -4,6 +4,7 @@ import (
 	"crypto/tls"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/reinaldoborges/tls-test/internal/httpscheck"
 	"github.com/reinaldoborges/tls-test/internal/report"
@@ -19,6 +20,11 @@ func TestCancelledDiscoveryRetainsObservationsAndMasksErrors(t *testing.T) {
 		Observations: []httpscheck.DiscoveryObservation{{
 			Version: tls.VersionTLS13, Outcome: httpscheck.DiscoveryInconclusive,
 			Detail: "failed https://other.test/?failure=secret",
+			Actual: httpscheck.TLSResult{
+				CipherAlgorithm: httpscheck.ObservedValue{State: httpscheck.ObservationObserved, Value: "AES", Available: true},
+				SuiteHash:       httpscheck.ObservedValue{State: httpscheck.ObservationObserved, Value: "SHA-256 (TLS 1.3 HKDF and transcript)", Available: true},
+				GroupDetails:    httpscheck.ObservedValue{State: httpscheck.ObservationObserved, Value: "X25519 (255-bit field); ML-KEM-768 (parameter set)", Available: true},
+			},
 		}},
 	}
 	got, err := report.Discovery(config, result, report.Options{})
@@ -32,13 +38,33 @@ func TestCancelledDiscoveryRetainsObservationsAndMasksErrors(t *testing.T) {
 		!strings.Contains(got[:details], "Partial results retained") {
 		t.Fatalf("cancelled partial report must lead with its outcome summary: %s", got)
 	}
-	for _, s := range []string{"context canceled", "inconclusive", "not a complete inventory", "[query masked]"} {
+	for _, s := range []string{"context canceled", "inconclusive", "not a complete inventory", "[query masked]",
+		`"CipherAlgorithm"`, "SHA-256 (TLS 1.3 HKDF and transcript)",
+		"X25519 (255-bit field); ML-KEM-768 (parameter set)", "observed, not confirmed negotiated"} {
 		if !strings.Contains(got, s) {
 			t.Errorf("missing %q: %s", s, got)
 		}
 	}
 	if strings.Contains(got, "secret") {
 		t.Fatalf("query leaked: %s", got)
+	}
+}
+
+func TestDiscoverySummaryShowsCountsAndDuration(t *testing.T) {
+	result := httpscheck.DiscoveryResult{Attempted: 2, Planned: 4, PlannedKnown: true, Unattempted: 1, Elapsed: time.Second,
+		Observations: []httpscheck.DiscoveryObservation{
+			{Outcome: httpscheck.DiscoveryAccepted}, {Outcome: httpscheck.DiscoveryInapplicable},
+			{Outcome: httpscheck.DiscoveryRejected},
+		}}
+	got, err := report.Discovery(httpscheck.DiscoveryConfig{}, result, report.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	summary := strings.Split(got, "## Outcome and observations")[0]
+	for _, value := range []string{"2 handshakes", "1 unattempted", "1s"} {
+		if !strings.Contains(summary, value) {
+			t.Errorf("summary missing %q: %s", value, summary)
+		}
 	}
 }
 

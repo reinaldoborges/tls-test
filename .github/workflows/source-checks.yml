@@ -1,0 +1,24 @@
+name: Source checks (not release validation)
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  source-tests:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.5'
+          cache: true
+      - name: Test source and evidence checker
+        run: go test -mod=readonly ./...
+      - name: Check native ARM64 guards on AMD64
+        run: ./scripts/test-arm64-image-guard.sh
+      - name: State release limitation
+        run: echo "Source checks do not validate a packaged candidate or approve any release."

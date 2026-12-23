@@ -8,6 +8,7 @@ import (
 	"charm.land/bubbles/v2/textinput"
 	tea "charm.land/bubbletea/v2"
 
+	"github.com/reinaldoborges/tls-test/internal/httpscheck"
 	"github.com/reinaldoborges/tls-test/internal/testconfig"
 )
 
@@ -109,7 +110,7 @@ func (m Model) updatePersistence(message tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 }
 
 func (m Model) configurationForSave() (testconfig.Config, error) {
-	options, err := parseTLSInputs(m.tlsInputs)
+	options, err := m.tlsOptions()
 	if err != nil {
 		return testconfig.Config{}, err
 	}
@@ -132,15 +133,32 @@ func (m Model) configurationForSave() (testconfig.Config, error) {
 
 func (m *Model) applyInputSnapshot(snapshot inputSnapshot) {
 	m.input.SetValue(snapshot.url)
+	m.backend = httpscheck.SelectedBackend(snapshot.backend)
 	m.trust = snapshot.trust
 	m.tlsInputs[0].SetValue(snapshot.settings.Minimum)
 	m.tlsInputs[1].SetValue(snapshot.settings.Maximum)
+	m.versionMode = snapshot.settings.VersionMode
+	m.versionSelections = snapshot.settings.Versions
+	m.versionInitialized = snapshot.settings.VersionInitialized
+	m.versionSnapshot = snapshot.settings.VersionSnapshot
+	m.cipherMode = snapshot.settings.CipherMode
+	m.cipherInitialized = snapshot.settings.CipherInitialized
+	m.tls13CipherSuiteMode = snapshot.settings.TLS13CipherSuiteMode
+	m.tls13CipherSuites = snapshot.settings.TLS13CipherSuites
+	m.tls13CipherSuiteInitialized = snapshot.settings.TLS13CipherSuiteInitialized
+	m.tls13CipherSuiteSnapshot = snapshot.settings.TLS13CipherSuiteSnapshot
+	m.signatureMode = snapshot.settings.SignatureMode
+	m.signatureSelections = snapshot.settings.SignatureSchemes
+	m.signatureInitialized = snapshot.settings.SignatureInitialized
+	m.groupMode = snapshot.settings.GroupMode
+	m.groupSelections = snapshot.settings.GroupSelections
 	m.tlsInputs[2].SetValue(snapshot.settings.CipherSuites)
 	m.tlsInputs[3].SetValue(snapshot.settings.AllowLegacy)
 	m.tlsInputs[4].SetValue(snapshot.settings.AllowInsecure)
 	m.tlsInputs[5].SetValue(snapshot.settings.Groups)
 	m.tlsInputs[6].SetValue(snapshot.settings.DisableHybrid)
 	m.tlsInputs[7].SetValue(snapshot.discoveryVersions)
+	m.tlsInputs[8].SetValue(signatureSelectorInput(m.signatureMode, m.signatureSelections))
 	m.configOperation = snapshot.operation
 	m.embeddedCAPEM = append([]byte(nil), snapshot.embeddedCAPEM...)
 	m.hasEmbeddedCA = snapshot.hasEmbeddedCA

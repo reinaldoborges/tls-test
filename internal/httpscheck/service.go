@@ -64,6 +64,7 @@ const (
 // Config contains the inputs for an HTTPS test.
 type Config struct {
 	URL                  string
+	Backend              Backend
 	AdditionalCAPEM      []byte
 	CustomCARequested    bool
 	TrustOnlyCustomRoots bool
@@ -79,6 +80,7 @@ type Service struct {
 
 // Result contains the observations and outcome of an HTTPS test.
 type Result struct {
+	Backend      Backend
 	TLS          TLSResult
 	Verification VerificationResult
 	HTTP         HTTPResult
@@ -88,22 +90,34 @@ type Result struct {
 
 // TLSResult contains the TLS handshake observations.
 type TLSResult struct {
-	Status             Status
-	Version            string
-	CipherSuite        string
-	NegotiatedGroup    ObservedValue
-	ExchangeClass      string
-	ExchangeComponents []string
-	HandshakeSignature ObservedValue
-	ALPN               string
-	PeerCertificates   []CertificateInfo
-	VerifiedChains     [][]CertificateInfo
-	RevocationChecked  bool
+	Status                      Status
+	Version                     string
+	VersionObservation          ObservedValue
+	CipherSuite                 string
+	CipherSuiteObservation      ObservedValue
+	CipherAlgorithm             ObservedValue
+	CipherKeyLength             ObservedValue
+	CipherMode                  ObservedValue
+	SuiteHash                   ObservedValue
+	NegotiatedGroup             ObservedValue
+	GroupDetails                ObservedValue
+	ExchangeClass               string
+	ExchangeComponents          []string
+	HandshakeSignature          ObservedValue
+	ALPN                        string
+	ALPNObservation             ObservedValue
+	Resumption                  ObservedValue
+	PeerCertificates            []CertificateInfo
+	VerifiedChains              [][]CertificateInfo
+	PeerCertificatesObservation ObservedValue
+	VerifiedChainsObservation   ObservedValue
+	RevocationChecked           bool
 }
 
 // VerificationResult contains the certificate verification outcome.
 type VerificationResult struct {
 	Status Status
+	Reason string
 }
 
 // HTTPResult contains the HTTP response status, headers, and retained body.
@@ -121,8 +135,30 @@ type Failure struct {
 	Message string
 }
 
-// ObservedValue represents a value that may not be available from a handshake.
+// ObservationState qualifies whether a TLS parameter was negotiated, unavailable,
+// inapplicable, or not yet observed.
+type ObservationState string
+
+const (
+	// ObservationNegotiated indicates that the parameter was confirmed as negotiated.
+	ObservationNegotiated ObservationState = "negotiated"
+	// ObservationObserved indicates that the parameter was observed but not confirmed as negotiated.
+	ObservationObserved ObservationState = "observed, not confirmed negotiated"
+	// ObservationPresent indicates that the parameter was observed.
+	ObservationPresent ObservationState = "observed"
+	// ObservationNotNegotiated indicates that the parameter was not negotiated.
+	ObservationNotNegotiated ObservationState = "not negotiated"
+	// ObservationUnavailable indicates that the parameter could not be determined.
+	ObservationUnavailable ObservationState = "unavailable"
+	// ObservationInapplicable indicates that the parameter does not apply.
+	ObservationInapplicable ObservationState = "inapplicable"
+	// ObservationUnobserved indicates that the parameter has not yet been observed.
+	ObservationUnobserved ObservationState = "not yet observed"
+)
+
+// ObservedValue represents a TLS parameter and why it may not be available.
 type ObservedValue struct {
+	State     ObservationState
 	Value     string
 	Available bool
 	Reason    string
@@ -147,18 +183,20 @@ func NewService() *Service {
 // Run performs one HTTPS request and reports its TLS, verification, and HTTP results.
 func (s *Service) Run(ctx context.Context, config Config) Result {
 	result := Result{
-		TLS: TLSResult{
-			Status: StatusNotAttempted,
-			NegotiatedGroup: ObservedValue{
-				Available: false,
-				Reason:    "no exchange observed",
-			},
-			HandshakeSignature: ObservedValue{Reason: "Go crypto/tls does not expose the handshake signature scheme"},
-		},
+		Backend:      SelectedBackend(config.Backend),
+		TLS:          initialTLSResult(config.Backend),
 		Verification: VerificationResult{Status: StatusNotAttempted},
 		HTTP:         HTTPResult{Status: StatusNotAttempted},
 	}
 
+	if err := ValidateBackend(config.Backend); err != nil {
+		markTLSBackendUnavailable(&result.TLS, err.Error())
+		result.Failure = &Failure{Stage: StageInput, Message: err.Error()}
+		return result
+	}
+	if result.Backend == BackendOpenSSL {
+		return s.runOpenSSL(ctx, config, result)
+	}
 	target, err := validateURL(config.URL)
 	if err != nil {
 		result.Failure = &Failure{Stage: StageInput, Message: err.Error()}
@@ -170,13 +208,29 @@ func (s *Service) Run(ctx context.Context, config Config) Result {
 		result.Failure = &Failure{Stage: StageInput, Message: err.Error()}
 		return result
 	}
+	activeVersions := make([]uint16, 0, int(maxVersion-minVersion)+1)
+	for version := minVersion; version <= maxVersion; version++ {
+		activeVersions = append(activeVersions, version)
+	}
+	if err := config.TLS.ValidateTLS13CipherSuites(config.Backend, activeVersions); err != nil {
+		result.Failure = &Failure{Stage: StageInput, Message: err.Error()}
+		return result
+	}
 	result.Warnings = warnings
-	groups, suites, err := config.TLS.keyExchangeSettings(maxVersion)
+	options := config.TLS
+	if minVersion >= tls.VersionTLS13 {
+		options.CipherSuites = nil
+	}
+	if err := options.validateSignatureSchemes(maxVersion); err != nil {
+		result.Failure = &Failure{Stage: StageInput, Message: err.Error()}
+		return result
+	}
+	groups, suites, err := options.keyExchangeSettings(maxVersion)
 	if err != nil {
 		result.Failure = &Failure{Stage: StageInput, Message: err.Error()}
 		return result
 	}
-	cipherWarnings, err := config.TLS.validateCiphers(minVersion, maxVersion)
+	cipherWarnings, err := options.validateCiphers(minVersion, maxVersion)
 	if err != nil {
 		result.Failure = &Failure{Stage: StageInput, Message: err.Error()}
 		return result
@@ -199,14 +253,16 @@ func (s *Service) Run(ctx context.Context, config Config) Result {
 	if err != nil {
 		result.Failure = &Failure{Stage: StageVerification, Message: err.Error()}
 		result.Verification.Status = StatusFailed
+		result.Verification.Reason = err.Error()
 		return result
 	}
 	if config.SkipVerification {
-		result.Verification.Status = StatusUnverified
+		result.Verification = VerificationResult{Status: StatusUnverified, Reason: "certificate and hostname verification disabled by configuration; verification was not attempted"}
 	}
 
 	var handshakeState tls.ConnectionState
 	var handshakeErr error
+	verification := result.Verification
 	handshakeObserved := false
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, target.String(), nil)
 	if err != nil {
@@ -228,10 +284,13 @@ func (s *Service) Run(ctx context.Context, config Config) Result {
 	tlsConfig.VerifyConnection = func(state tls.ConnectionState) error {
 		handshakeState = state
 		if config.SkipVerification {
+			verification = VerificationResult{Status: StatusUnverified, Reason: "certificate and hostname verification disabled"}
 			return nil
 		}
 		if len(state.PeerCertificates) == 0 {
-			return fmt.Errorf("server did not present a certificate")
+			err := fmt.Errorf("server did not present a certificate")
+			verification = VerificationResult{Status: StatusFailed, Reason: err.Error()}
+			return err
 		}
 		intermediates := x509.NewCertPool()
 		for _, cert := range state.PeerCertificates[1:] {
@@ -243,9 +302,11 @@ func (s *Service) Run(ctx context.Context, config Config) Result {
 			Intermediates: intermediates,
 		})
 		if err != nil {
+			verification = VerificationResult{Status: StatusFailed, Reason: err.Error()}
 			return err
 		}
 		handshakeState.VerifiedChains = chains
+		verification.Status = StatusSucceeded
 		return nil
 	}
 	transport := &http.Transport{
@@ -289,22 +350,19 @@ func (s *Service) Run(ctx context.Context, config Config) Result {
 	response, err := client.Do(request)
 	if handshakeObserved {
 		populateTLSResult(&result.TLS, handshakeState)
+		result.Verification = verification
 		if handshakeErr == nil && handshakeState.HandshakeComplete {
 			result.TLS.Status = StatusSucceeded
-			if config.SkipVerification {
-				result.Verification.Status = StatusUnverified
-			} else {
-				result.Verification.Status = StatusSucceeded
-			}
 		} else if handshakeErr != nil {
 			result.TLS.Status = StatusFailed
-			if isVerificationError(handshakeErr) {
-				result.Verification.Status = StatusFailed
-			}
 		}
+		populateCertificateObservations(&result.TLS, verification)
 	}
 	if err != nil {
 		stage := classifyFailure(err, handshakeObserved, handshakeErr)
+		if verification.Status == StatusFailed {
+			stage = StageVerification
+		}
 		result.Failure = &Failure{Stage: stage, Message: usefulError(err)}
 		if stage == StageVerification {
 			result.TLS.Status = StatusFailed
@@ -364,19 +422,49 @@ func serverName(address string) string {
 }
 
 func populateTLSResult(result *TLSResult, state tls.ConnectionState) {
-	result.Version = tlsVersionName(state.Version)
-	result.CipherSuite = tls.CipherSuiteName(state.CipherSuite)
+	if version := tlsVersionName(state.Version); version != "" {
+		result.Version = version
+		result.VersionObservation = tlsObservation(version, state.HandshakeComplete)
+	} else if state.HandshakeComplete {
+		result.VersionObservation = unavailableValue("Go crypto/tls did not expose a protocol version for this completed handshake")
+	}
+	if state.CipherSuite != 0 {
+		result.CipherSuite = tls.CipherSuiteName(state.CipherSuite)
+		result.CipherSuiteObservation = tlsObservation(result.CipherSuite, state.HandshakeComplete)
+	} else if state.HandshakeComplete {
+		result.CipherSuiteObservation = unavailableValue("Go crypto/tls did not expose a cipher suite for this completed handshake")
+	}
 	if state.CurveID != 0 {
-		result.NegotiatedGroup = ObservedValue{Value: state.CurveID.String(), Available: true}
+		result.NegotiatedGroup = tlsObservation(state.CurveID.String(), state.HandshakeComplete)
 		if group, ok := groupInfo(state.CurveID); ok {
 			result.ExchangeClass = group.class
 			result.ExchangeComponents = append([]string(nil), group.components...)
 		}
-	} else if state.HandshakeComplete && isRSASuite(state.CipherSuite) {
-		result.NegotiatedGroup = ObservedValue{Reason: "RSA key exchange has no negotiated group"}
+	} else if state.CipherSuite != 0 && isRSASuite(state.CipherSuite) {
+		result.NegotiatedGroup = ObservedValue{
+			State:  ObservationInapplicable,
+			Reason: "RSA key exchange has no negotiated group",
+		}
 		result.ExchangeClass = "RSA key exchange"
+	} else if state.HandshakeComplete {
+		result.NegotiatedGroup = unavailableValue("Go crypto/tls did not expose a negotiated group for this completed handshake")
 	}
+	populateDetailResult(result, state)
 	result.ALPN = state.NegotiatedProtocol
+	if state.NegotiatedProtocol != "" {
+		result.ALPNObservation = tlsObservation(state.NegotiatedProtocol, state.HandshakeComplete)
+	}
+	if state.HandshakeComplete {
+		if state.NegotiatedProtocol == "" {
+			result.ALPNObservation = ObservedValue{
+				State: ObservationNotNegotiated, Value: "not negotiated", Available: true,
+			}
+		}
+		result.Resumption = tlsObservation("not resumed", true)
+		if state.DidResume {
+			result.Resumption.Value = "resumed"
+		}
+	}
 	for _, cert := range state.PeerCertificates {
 		result.PeerCertificates = append(result.PeerCertificates, certificateInfo(cert))
 	}
@@ -387,6 +475,86 @@ func populateTLSResult(result *TLSResult, state tls.ConnectionState) {
 		}
 		result.VerifiedChains = append(result.VerifiedChains, verified)
 	}
+}
+
+func initialTLSResult(backend Backend) TLSResult {
+	result := TLSResult{
+		Status:                      StatusNotAttempted,
+		VersionObservation:          unobservedValue("TLS handshake has not been observed"),
+		CipherSuiteObservation:      unobservedValue("TLS handshake has not been observed"),
+		CipherAlgorithm:             unobservedValue("cipher suite has not been observed"),
+		CipherKeyLength:             unobservedValue("cipher suite has not been observed"),
+		CipherMode:                  unobservedValue("cipher suite has not been observed"),
+		SuiteHash:                   unobservedValue("cipher suite has not been observed"),
+		NegotiatedGroup:             unobservedValue("TLS key exchange has not been observed"),
+		GroupDetails:                unobservedValue("TLS key exchange has not been observed"),
+		ALPNObservation:             unobservedValue("TLS handshake has not been observed"),
+		Resumption:                  unobservedValue("TLS handshake has not been observed"),
+		PeerCertificatesObservation: unobservedValue("peer certificates have not yet been observed"),
+		VerifiedChainsObservation:   unobservedValue("certificate verification has not yet been attempted"),
+	}
+	result.HandshakeSignature = ObservedValue{
+		State:  ObservationUnavailable,
+		Reason: "Go crypto/tls does not expose the peer handshake signature scheme",
+	}
+	if SelectedBackend(backend) == BackendOpenSSL {
+		result.HandshakeSignature = unobservedValue("peer handshake signature has not yet been observed")
+	}
+	return result
+}
+
+func markTLSBackendUnavailable(result *TLSResult, reason string) {
+	result.VersionObservation = unavailableValue(reason)
+	result.CipherSuiteObservation = unavailableValue(reason)
+	result.CipherAlgorithm = unavailableValue(reason)
+	result.CipherKeyLength = unavailableValue(reason)
+	result.CipherMode = unavailableValue(reason)
+	result.SuiteHash = unavailableValue(reason)
+	result.NegotiatedGroup = unavailableValue(reason)
+	result.GroupDetails = unavailableValue(reason)
+	result.HandshakeSignature = unavailableValue(reason)
+	result.ALPNObservation = unavailableValue(reason)
+	result.Resumption = unavailableValue(reason)
+	result.PeerCertificatesObservation = unavailableValue(reason)
+	result.VerifiedChainsObservation = unavailableValue(reason)
+}
+
+func populateCertificateObservations(result *TLSResult, verification VerificationResult) {
+	if len(result.PeerCertificates) > 0 {
+		result.PeerCertificatesObservation = ObservedValue{State: ObservationPresent, Available: true}
+	} else if result.Status == StatusSucceeded {
+		result.PeerCertificatesObservation = unavailableValue("the completed handshake exposed no peer certificates")
+	}
+	switch verification.Status {
+	case StatusSucceeded:
+		if len(result.VerifiedChains) > 0 {
+			result.VerifiedChainsObservation = ObservedValue{State: ObservationPresent, Available: true}
+		} else {
+			result.VerifiedChainsObservation = unavailableValue("verification exposed no chains")
+		}
+	case StatusFailed:
+		result.VerifiedChainsObservation = ObservedValue{State: ObservationInapplicable, Reason: "certificate verification failed"}
+	case StatusUnverified:
+		result.VerifiedChainsObservation = ObservedValue{State: ObservationInapplicable, Reason: "certificate verification was disabled"}
+	}
+}
+
+func tlsObservation(value string, complete bool) ObservedValue {
+	state := ObservationObserved
+	reason := "handshake did not complete; parameter is not confirmed negotiated"
+	if complete {
+		state = ObservationNegotiated
+		reason = ""
+	}
+	return ObservedValue{State: state, Value: value, Available: true, Reason: reason}
+}
+
+func unobservedValue(reason string) ObservedValue {
+	return ObservedValue{State: ObservationUnobserved, Reason: reason}
+}
+
+func unavailableValue(reason string) ObservedValue {
+	return ObservedValue{State: ObservationUnavailable, Reason: reason}
 }
 
 func certificateInfo(cert *x509.Certificate) CertificateInfo {

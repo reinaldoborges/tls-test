@@ -29,6 +29,8 @@ For ARM64, use `./bin/tls-test-linux-arm64`. Only Linux x86-64 and ARM64 are
 targeted; macOS and Windows are not supported. Cross-building does not validate
 execution on the target architecture. The current release-validation status
 is in [the issue #18 evidence](evidence/issue-18-release-validation.md).
+The separately documented [ARM64 image candidate](arm64-image.md) includes
+experimental OpenSSL support but is not yet validated for release.
 
 The scripts pin the Go image by digest, enforce Go 1.27.5 with
 `GOTOOLCHAIN=local`, and use the versioned `go.mod` and `go.sum` with
@@ -43,24 +45,127 @@ navigation, and configuration loading never start a request. Activating Start
 does not add a per-run confirmation prompt. Use Tab/Shift+Tab or Up/Down to
 navigate controls, Alt+1/2/3 to switch areas, Left/Right to edit text, and
 Ctrl+C to quit. The boxed navigation rail and area help remain readable
-without color. The group multi-select uses Space to toggle and keeps Default
-exclusive of explicit selections; list order does not determine Go's
-negotiation preference. Ctrl+T cycles trust modes. Verification-disabled
+without color. The key-exchange group selector supports backend defaults or an
+exact multi-selection, search, and Apply/Cancel. Filtering preserves hidden
+choices; switching to defaults retains the prior explicit list. Backend or
+local-policy limitations are shown without discarding selections. Ctrl+T cycles
+trust modes. Verification-disabled
 operations are warned about before start, marked throughout execution and
 reporting, and reset the editable trust setting to system roots after start.
 The application starts on Configuration and makes no network request until
 Start is activated.
 
 The interface can save and load HTTPS or discovery configurations. Switching
-operations retains shared TLS/trust settings and discovery-specific versions.
+operations retains the shared TLS version selection and trust settings.
+The Backend control selects Go (the default) or OpenSSL for either operation.
+The standard build uses Go only. An experimental Linux cgo build may run
+OpenSSL **default-offer discovery and HTTPS GET** with system, system plus custom,
+or custom-only trust and hostname/IP verification. Explicit unverified mode
+disables verification with a warning. OpenSSL HTTPS advertises HTTP/2 and HTTP/1.1, uses the negotiated
+ALPN (or HTTP/1.1 when ALPN is absent), and reports it. HTTP/2 over TLS 1.2
+is supported with ECDHE RSA or ECDSA AES-GCM or ChaCha20-Poly1305 suites;
+other TLS 1.2 suites are explicitly refused for HTTP/2 after the handshake.
+An OpenSSL write requiring further TLS input is also refused, not retried
+with another backend. This experimental path does not establish release readiness.
+Explicit TLS selections fail locally. There is no automatic fallback to Go. The
+selected backend is saved and restored; files missing a backend or containing
+an unknown backend are rejected.
+
+To experiment, install matching OpenSSL 3.5 development headers and shared
+libraries, then run `CGO_ENABLED=1 go build -tags openssl ./cmd/tls-test`.
+The current release build script uses `CGO_ENABLED=0` and does not include
+OpenSSL. A binary linked to OpenSSL may fail at process startup if its shared
+libraries are missing; install the matching libraries or use the Go-only build.
+The experimental build requires the runtime libcrypto version to match its
+headers exactly, requires the resolved libssl and libcrypto paths to be in the
+same directory, reports both paths and their loaded ELF build IDs, validates
+a restricted OpenSSL configuration and loads system trust when selected. It refuses an
+empty eagerly loaded system trust store. It constrains the offer to TLS 1.2–1.3
+without weakening a stricter configured protocol range.
+Before contacting the target, an in-process controlled TLS 1.3 handshake
+checks the peer-signature-name API against a known signature; its temporary
+test root exists only in that self-test's context. Provider,
+configuration, runtime or self-test failures are local errors. No global
+loader, provider or trust configuration is changed. These checks do not prove
+safe same-SONAME coexistence, exact libssl patch identity, target packaging,
+or release readiness. A local policy that prevents the TLS 1.3 self-test also
+prevents both operations, even if TLS 1.2 alone might otherwise work.
+
+The experimental OpenSSL path currently uses only its default TLS offer:
+explicit key-exchange groups (including hybrid or pure ML-KEM) and explicit
+handshake signature schemes (including ML-DSA) are rejected as local
+limitations before target networking. It does not silently substitute a
+different offer or fall back to Go. The default offer's actual negotiated
+group and peer handshake signature are reported when OpenSSL exposes them;
+this is not evidence that a particular PQ algorithm is available or
+interoperable on every runtime/provider. The controlled PQC checks below
+validate the Go baseline against independent peers, not PQ support in the
+application's OpenSSL backend.
+
+The Ubuntu 24.04 AMD64 private-runtime archive is built and checked with
+`./scripts/package-ubuntu2404-amd64.sh` and
+`./scripts/check-ubuntu-private-openssl.sh`. It bundles matching OpenSSL 3.5.10
+shared libraries and its upstream legacy provider; the default provider is
+built into libcrypto. Use the archive's `tls-test` wrapper, not its internal
+binary, so loaded-library identity is checked against the private directory.
+The packager runs only on a clean native Ubuntu 24.04 AMD64 tree, uses the
+checksum-pinned Go 1.27.5 Linux AMD64 archive and the host C toolchain/libc, and
+does not use Docker.
+`tls-test --openssl-diagnostics` prints runtime paths/build IDs, runtime
+version, default-provider availability, a legacy-provider load self-test,
+configured TLS bounds, loaded trust certificates, and the 3.5
+peer-signature-name self-test result without making a network request.
+
+The private build uses Ubuntu's standard `/usr/lib/ssl` config and trust
+defaults, which link to `/etc/ssl` configuration and trust targets.
+The launcher sets a process-local `OPENSSL_MODULES` path when the caller has
+not supplied a non-empty override. It preserves explicit non-empty caller
+`OPENSSL_MODULES`, `OPENSSL_CONF`, `SSL_CERT_FILE`, and `SSL_CERT_DIR`; no
+global loader, trust, or provider setting is changed.
+The package check exercises the default host config/trust, a custom CA file,
+bundled legacy-provider loading under a TLS 1.3 minimum policy, unavailable
+provider failure, provider dependency resolution and same-SONAME system-library
+interposition rejection.
+These checks do not establish compatibility with every host policy. The
+package is not automatically updated by Ubuntu; install refreshed project
+archives as OpenSSL 3.5 LTS patches are published. Missing link-time
+dependencies can prevent startup before diagnostics are available; verify the
+archive checksum, fully extract it, and ensure Ubuntu's standard `libc6` and
+ELF loader are present. OpenSSL libraries/providers are bundled; do not
+replace system OpenSSL to repair a damaged archive. Alternatively, select an
+explicitly built Go-only binary. Release status and uncompleted native
+validation are recorded in
+[issue #51 evidence](evidence/issue-51-private-openssl.md).
+
+The configuration must be a readable regular file, at most 1 MiB. The
+experimental backend supports the built-in default provider, the OpenSSL
+legacy provider when explicitly configured, and an optional `system_default`
+policy containing only `MinProtocol` and `MaxProtocol`.
+Includes, pragmas, escapes, environment expansions, other provider settings,
+configuration modules and TLS commands are refused, not ignored. The backend
+uses an isolated OpenSSL library context and applies the supported policy
+explicitly; it disables OpenSSL's automatic configuration loading within this
+process. It does not edit the host's configuration. A changed configuration or
+`OPENSSL_MODULES` path requires restarting the program. These checks do not validate arbitrary host
+policy or an Omarchy archive; see [Omarchy investigation and diagnostics](evidence/issue-53-omarchy.md).
+
+In the issue #49 development environment, system OpenSSL 3.5.7 was present but
+its development headers were absent. Testing used matching locally extracted
+Debian development files and the system 3.5.7 libraries.
+
 Saving warns about sensitive URLs and queries, uses owner-only file permissions,
 and confirms overwrites; loading restores the saved operation and inputs but
 never starts a connection. Embedded CA certificates remain reusable and
 private keys are rejected. Discovery can be cancelled with Ctrl+X, including
 below the minimum terminal size; HTTPS cancellation is not available in the
-pane. The Report area begins with an outcome summary and provides scrollable
-HTTPS details or discovery observations. Use Tab to focus Export report and
-Enter to open the guarded export workflow.
+pane. The Report area begins with an outcome summary. Left/Right selects a
+TLS, certificate, HTTP, discovery, or individual attempt section; Space or
+Enter expands or collapses it. Up/Down and Ctrl+U/D scroll. Press `/`, type
+text and press Enter to search section and attempt details, including collapsed
+ones; `n` finds the next matching section. Escape cancels search. The selected
+section is marked with `›` and its expansion state with `[+]` or `[-]`.
+Use Tab to focus Export report and Enter to open the guarded export workflow.
+Export includes the complete report regardless of collapsed sections.
 
 Certificate and hostname verification use system roots by default. Press
 Ctrl+T to cycle through system roots, system plus custom CAs, custom CAs only,
@@ -71,61 +176,127 @@ invalid, expired, or non-CA material is reported as an error.
 
 Disabling verification is dangerous: the endpoint's identity is not checked.
 The screen warns before the test and marks its outcome unverified. The choice
-resets to system trust after starting that test. Peer certificates and verified
-chains are reported separately; verification does not check revocation, and
-the TLS handshake signature scheme is unavailable through Go's TLS API.
-Use Tab to access TLS controls. The default range is TLS 1.2–1.3. Enter
-minimum and maximum versions (1.0, 1.1, 1.2 or 1.3); the range includes every
-intermediate version. SSL is unsupported. TLS 1.0 and 1.1 are obsolete and
-require an explicit `yes` opt-in.
+resets to system trust after starting that test. Reports distinguish certificates
+sent by the peer from chains built by verification, which may include roots the
+peer did not send. They show each certificate's public key and issuer-signature
+algorithm separately from the TLS handshake signature scheme. RSA sizes are
+modulus bits, EC sizes are curve bits, and Ed25519 size is the encoded public
+key size; these are not security-strength estimates. Verification failures
+retain the peer certificates and include the reason when available.
+Verification does not check revocation. Reports include the selected backend, negotiated
+TLS version, cipher suite,
+key-exchange group, ALPN and session-resumption result when the backend exposes
+them. Values unavailable from a backend, inapplicable to the negotiated
+parameters, and not yet observed are labelled separately. Partial TLS
+observations and their failure stage remain available if verification,
+handshake completion, or the later HTTP response fails. Go's TLS API does not
+expose the peer handshake signature scheme, so that value is explicitly
+unavailable with Go. Experimental OpenSSL discovery reports the peer handshake
+signature when available, separately from certificate issuer signatures.
+
+For recognized observed suites, reports also identify the record cipher,
+its key length, mode or AEAD, and the suite hash with its protocol role.
+For TLS 1.3 the hash is used by HKDF and the handshake transcript; for
+TLS 1.2 it identifies the PRF, while CBC and stream suites also identify
+their separate record MAC. TLS 1.0/1.1 use the MD5/SHA-1 PRF. These
+are not the certificate or handshake signature algorithms. Group details
+describe classical curve sizes and identify ML-KEM parameter sets separately;
+parameter-set numbers are not security bits, and hybrid components have no
+invented combined size. Unknown suites and groups are not guessed. The
+same qualified details appear for each discovery attempt and in exports.
+
+Use Tab to focus TLS versions and Enter to open the selector. Press `d` for
+backend defaults or `e` for an explicit set, Up/Down to move, Space to toggle,
+`/` to filter, Enter to apply, and Esc to cancel. Enter or Esc ends filtering
+without clearing it. Filtering preserves hidden selections and switching to
+defaults retains the explicit list. The known Go default snapshot, TLS
+1.2–1.3, pre-fills the first explicit selection; it is labeled as a snapshot.
+OpenSSL defaults are not enumerated or assumed. The selected mode
+and explicit list are saved with the configuration.
+
+The TLS signature-scheme selector uses the same searchable, exact-set
+semantics; list order is not a preference. Defaults and prior selections are
+retained across backend changes and saved with the configuration. Signature
+schemes do not apply to TLS 1.0/1.1, so selections remain inactive there. The
+Go TLS client currently exposes no control for constraining its advertised
+`signature_algorithms` offer, and experimental OpenSSL discovery does not yet
+support explicit signature selections.
+Consequently, explicit selections active for TLS 1.2 or newer are clearly
+blocked as a local limitation before networking; they are never silently
+ignored. No separate certificate-chain signature policy is provided.
+
+Go HTTPS tests require a contiguous explicit selection and reject gaps before
+connecting; discovery can probe noncontiguous versions separately. SSL is
+unsupported. TLS 1.0 and 1.1 are obsolete and require an explicit `yes`
+legacy opt-in before selection.
 
 Use Ctrl+L to show the implemented TLS 1.0–1.2 cipher catalog and Ctrl+N to
 page through it. Enter comma-separated exact suite names, `default`, or `none`.
 Insecure suites (marked `*`) require a separate `yes` opt-in. An explicit empty
-selection is rejected unless the range is TLS 1.3 only. Individual TLS 1.3
-cipher selection is unsupported; older-suite restrictions do not constrain
-TLS 1.3. Unavailable, incompatible, and unsupported options fail rather than
-reverting to defaults. Explicit older-suite selections and legacy versions
-are rejected under local FIPS mode, where availability cannot be guaranteed.
+selection is rejected unless the range is TLS 1.3 only. Older-suite
+restrictions do not constrain TLS 1.3. Unavailable, incompatible, and
+unsupported options fail rather than reverting to defaults. Explicit
+older-suite selections and legacy versions are rejected under local FIPS mode,
+where availability cannot be guaranteed.
+
+Use Tab to focus TLS 1.3 cipher suites and Enter to open their independent
+default/exact selector. Search with `/`; filtering does not discard hidden
+choices. Switching to defaults retains the prior explicit list. Entering
+explicit mode snapshots the known Go defaults when available; the snapshot is
+identified in the selector. Go cannot enforce an exact TLS 1.3 suite list, so
+an active explicit selection is flagged and blocked before networking.
+OpenSSL defaults are unknown and explicit suite selections are unavailable; selections
+remain saved and are flagged rather than silently changed when switching
+backends. The five standard TLS 1.3 suites are selectable: AES-128-GCM,
+AES-256-GCM, ChaCha20-Poly1305, AES-128-CCM, and AES-128-CCM-8.
 
 Use Ctrl+D and Ctrl+U to scroll through the controls and results.
 
-The group field accepts comma-separated Go group names: `X25519`, `CurveP256`,
-`CurveP384`, `CurveP521`, `X25519MLKEM768`, `SecP256r1MLKEM768`,
-`SecP384r1MLKEM1024`, and `MLKEM1024`. Use `default` for Go's defaults or
-`none` to explicitly select no groups (an error). Pure ML-KEM-1024 requires
-explicit selection. The hybrid-disable control uses classical groups unless
-an explicit selection is supplied; hybrid entries then conflict. Go chooses
-its own preference order and PQ groups require TLS 1.3. Group restrictions
-exclude RSA key-exchange suites; explicit conflicting suites are rejected.
-To avoid silently filtered selections, explicit group controls are rejected
-under FIPS mode or a restrictive `GODEBUG=tlskex` policy. Other local policies
-and peer capabilities may still prevent a handshake; failure is not proof of
-server non-support.
+The key-exchange group selector offers backend defaults or an exact allowed
+group set. It includes classical X25519 and NIST curves, hybrid
+X25519/P-256/P-384 with ML-KEM, and pure ML-KEM-1024. Hybrid groups combine key
+exchange mechanisms, not certificate signatures. PQ groups require TLS 1.3;
+when TLS 1.3 is inactive they remain visible and retained, but are marked
+inactive. Go chooses its own negotiation preference order, not the selector
+list order. TLS 1.3 allowed groups are distinct from initial key shares, so an
+allowed group can be negotiated after a HelloRetryRequest. The hybrid-disable
+control is retained for default mode; explicitly selecting a hybrid group while
+hybrid exchange is disabled is rejected. Group restrictions exclude RSA
+key-exchange suites; explicit conflicting suites are rejected. Duplicate,
+empty, unknown, locally unavailable, or policy-filtered active groups fail
+before networking where detectable, including under FIPS mode or a restrictive
+`GODEBUG=tlskex` policy. Other peer limitations can still prevent a handshake;
+failure is not proof of server non-support.
 
 ## Server capability discovery
 
-Select Server capability discovery in Configuration, enter the desired
-discovery versions as a comma-separated list, and use the shared version range,
-suite, group, legacy, insecure-suite and trust controls. Activate the focused
+Select Server capability discovery in Configuration and use the shared version
+selector, suite, group, legacy, insecure-suite and trust controls. Activate the focused
 Start button to begin; Ctrl+X cancels discovery only. Startup, editing,
 navigation and loading never connect. Ctrl+S does not start an operation. The
-configured range bounds
-the selected versions. Explicit suites and groups are tested as individual
+version selector offers either a single default offer or the exact selected
+versions as separate probes. Explicit suites and groups are tested as individual
 combinations; `default` uses the ordinary offer, subject to the other
 restrictions, instead of enumerating it. Discovery connects directly to the URL
 host and port using fresh TLS handshakes, without session reuse or HTTP
 requests.
 
-Discovery stops after at most 32 combinations, 30 seconds total, or 5 seconds
-per handshake. Cancellation retains completed observations. Each observation
+Discovery stops after at most 32 network handshakes, 30 seconds total, or 5 seconds
+per handshake. Local limitations and inapplicable combinations do not consume
+the handshake budget. The execution screen shows progress, and cancellation
+retains completed observations and identifies unattempted combinations. Each observation
 shows requested and actual parameters; accepted means every explicitly
 requested parameter matched. A rejected combination does not establish
 server-wide non-support. Timeouts, trust failures and ambiguous errors are
-inconclusive. Local limitations are reported separately; in particular Go
-cannot enumerate or restrict individual TLS 1.3 cipher suites, so combining
-an explicit older suite with TLS 1.3 is reported as a local limitation rather
-than silently dropping the suite. Results are partial observations, not a
+inconclusive. TLS 1.0–1.2 and TLS 1.3 suite selections are independent.
+Applicable combinations are attempted; selections paired with an inapplicable
+version are retained as inapplicable observations without a network attempt.
+Go cannot enforce explicit TLS 1.3 suite selections, so those attempts are
+recorded as local limitations while other applicable combinations continue.
+Explicit signature-scheme selection is blocked at Start for Go because it cannot
+enforce that offer; the discovery service records individual selections as
+local limitations instead of server rejection. Experimental OpenSSL discovery
+accepts only the default offer and is never substituted with Go. Results are partial observations, not a
 complete inventory. Verification opt-out applies to one discovery run and
 is prominently marked unverified.
 
@@ -134,14 +305,16 @@ is prominently marked unverified.
 After an HTTPS test or discovery finishes (including a failure or cancellation),
 open Report with Alt+3, focus Export report with Tab, and press Enter. Enter a
 destination and press Enter to export. Existing files require confirmation
-before overwrite; filesystem errors are shown in the export screen. Ctrl+G
-cancels. No report is written automatically.
+before overwrite; new and overwritten reports use owner-only permissions.
+Filesystem errors are shown in the export screen. Ctrl+G cancels. No report is
+written automatically.
 
 Reports mask response-header values and URL queries by default, including in
 errors. Masked text is labelled; conservative query masking may omit additional
 text after a question mark. Response-body contents and CA material are omitted.
 The terminal itself displays response headers and body, which may contain
-sensitive data; protect your terminal and exported files.
+sensitive data. Certificate and test details in exported reports may still
+contain sensitive data; protect your terminal and exported files.
 For each export, Ctrl+B independently opts into whole response-header values
 and Ctrl+Q opts into original URL queries. Full headers may themselves contain
 URL queries and other sensitive data even when Ctrl+Q is off. Both choices
@@ -202,7 +375,7 @@ the fixture result and guarded Export action.
 While the HTTPS operation is active, resize below 80 columns or 25 rows and
 verify resize guidance replaces the pane while the request continues; restore
 the minimum size and inspect its report. Then select Server capability
-discovery, set versions to `1.2,1.3`, and start it against the same fixture.
+discovery, select explicit TLS 1.2 and 1.3, and start it against the same fixture.
 After roughly four seconds, press Ctrl+X while the second delayed handshake is
 active; verify the completed observation is retained and cancellation is
 reported. Ctrl+C quits even below the minimum. This check uses only the
@@ -236,4 +409,10 @@ authentication using Rustls 0.23.49 with AWS-LC 1.20.0. The runner reports
 negotiated groups and sends TLS probes only to loopback peers. Cold runs may
 download the pinned images and locked Cargo dependencies. Exit status `2` means
 the end-to-end ML-DSA TLS authentication check remains blocked.
-See [the recorded issue #14 evidence](evidence/issue-14-pqc-interoperability.md).
+See [the issue #65 run evidence](evidence/issue-65-pqc-interoperability.md)
+and [the detailed issue #14 history](evidence/issue-14-pqc-interoperability.md).
+The two key-exchange probes use ECDSA certificates to isolate exchange from
+authentication. Trusted ML-DSA authentication is a separate Rustls peer test;
+Go also validates the ML-DSA chain separately. These checks preserve the
+pre-native Go baseline and do not claim that OpenSSL's default offer supports
+the same groups or authentication algorithms.

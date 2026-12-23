@@ -1,0 +1,2 @@
+# Image-owned defaults: no provider or TLS policy overrides.
+config_diagnostics = 1
