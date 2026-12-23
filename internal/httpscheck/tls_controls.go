@@ -32,6 +32,8 @@ type TLSOptions struct {
 	SignatureSchemes []uint16
 }
 
+// TLS13CipherSuite describes a TLS 1.3 cipher suite supported by the
+// configuration catalog.
 type TLS13CipherSuite struct {
 	ID   uint16
 	Name string

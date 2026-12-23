@@ -140,13 +140,20 @@ type Failure struct {
 type ObservationState string
 
 const (
-	ObservationNegotiated    ObservationState = "negotiated"
-	ObservationObserved      ObservationState = "observed, not confirmed negotiated"
-	ObservationPresent       ObservationState = "observed"
+	// ObservationNegotiated indicates that the parameter was confirmed as negotiated.
+	ObservationNegotiated ObservationState = "negotiated"
+	// ObservationObserved indicates that the parameter was observed but not confirmed as negotiated.
+	ObservationObserved ObservationState = "observed, not confirmed negotiated"
+	// ObservationPresent indicates that the parameter was observed.
+	ObservationPresent ObservationState = "observed"
+	// ObservationNotNegotiated indicates that the parameter was not negotiated.
 	ObservationNotNegotiated ObservationState = "not negotiated"
-	ObservationUnavailable   ObservationState = "unavailable"
-	ObservationInapplicable  ObservationState = "inapplicable"
-	ObservationUnobserved    ObservationState = "not yet observed"
+	// ObservationUnavailable indicates that the parameter could not be determined.
+	ObservationUnavailable ObservationState = "unavailable"
+	// ObservationInapplicable indicates that the parameter does not apply.
+	ObservationInapplicable ObservationState = "inapplicable"
+	// ObservationUnobserved indicates that the parameter has not yet been observed.
+	ObservationUnobserved ObservationState = "not yet observed"
 )
 
 // ObservedValue represents a TLS parameter and why it may not be available.

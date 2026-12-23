@@ -6,7 +6,9 @@ import "fmt"
 type Backend string
 
 const (
-	BackendGo      Backend = "go"
+	// BackendGo selects the standard library Go TLS implementation.
+	BackendGo Backend = "go"
+	// BackendOpenSSL selects the native OpenSSL TLS implementation.
 	BackendOpenSSL Backend = "openssl"
 )
 
