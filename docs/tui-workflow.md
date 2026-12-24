@@ -1,8 +1,9 @@
 # TUI workflow specification
 
-**Status:** durable specification for the backend-free pivot target, not a
-claim that this documentation-only change implements or verifies that target.
-The [historical TUI acceptance record](history.md#historical-tui-acceptance)
+**Status:** durable specification for the backend-free pivot. The
+[pivot verification record](evidence/issue-114-pivot-verification.md)
+documents checks of the implemented baseline at its recorded revision. The
+[historical TUI acceptance record](history.md#historical-tui-acceptance)
 describes the pre-pivot product and must not be read as pivot acceptance.
 
 ## Authority and precedence
@@ -128,8 +129,9 @@ and release gate scope are in the [history](history.md).
 
 ## Fresh pivot verification checklist
 
-This is a carry-forward verification list, **not evidence of completed
-verification**:
+This carry-forward list records the status at the time of the documentation
+task. See the [pivot verification record](evidence/issue-114-pivot-verification.md)
+for the later checks and their scope.
 
 | Area | Pivot check | Status in this documentation task |
 |---|---|---|
