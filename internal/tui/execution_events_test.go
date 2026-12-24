@@ -2,9 +2,7 @@ package tui
 
 import (
 	"context"
-	"fmt"
 	"net/http"
-	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -12,7 +10,7 @@ import (
 	"charm.land/bubbles/v2/spinner"
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
-	"github.com/reinaldoborges/tls-test/internal/httpscheck"
+	"github.com/reinaldoborges/tls-test/internal/operation"
 )
 
 func TestExecutionShowsRequestedOperationAndEventHistory(t *testing.T) {
@@ -33,20 +31,20 @@ func TestExecutionShowsRequestedOperationAndEventHistory(t *testing.T) {
 
 type eventDiscoveryService struct {
 	testService
-	config chan httpscheck.DiscoveryConfig
+	config chan operation.DiscoveryRequest
 }
 
-func (s *eventDiscoveryService) Discover(ctx context.Context, config httpscheck.DiscoveryConfig) httpscheck.DiscoveryResult {
+func (s *eventDiscoveryService) Discover(ctx context.Context, config operation.DiscoveryRequest) operation.DiscoveryResult {
 	s.config <- config
 	<-ctx.Done()
-	return httpscheck.DiscoveryResult{Stopped: "cancelled", Observations: []httpscheck.DiscoveryObservation{
-		{FailureStage: httpscheck.StageTLS, Outcome: httpscheck.DiscoveryInconclusive},
+	return operation.DiscoveryResult{Stopped: "cancelled", Observations: []operation.DiscoveryObservation{
+		{FailureStage: operation.FailureTLS, Outcome: operation.DiscoveryInconclusive},
 	}}
 }
 
 func TestExecutionDiscoveryEventsPauseResumeAndOverflow(t *testing.T) {
-	service := &eventDiscoveryService{config: make(chan httpscheck.DiscoveryConfig, 1)}
-	model := NewControlPaneModel(service)
+	service := &eventDiscoveryService{config: make(chan operation.DiscoveryRequest, 1)}
+	model := NewControlPaneModelWithOperations(service, service)
 	model.input.SetValue("https://example.test/")
 	model.tlsInputs[7].SetValue("1.2")
 	model = switchControlPaneOperation(t, model)
@@ -55,7 +53,7 @@ func TestExecutionDiscoveryEventsPauseResumeAndOverflow(t *testing.T) {
 	batch := command().(tea.BatchMsg)
 	done := make(chan tea.Msg, 1)
 	go func() { done <- batch[len(batch)-1]() }()
-	var config httpscheck.DiscoveryConfig
+	var config operation.DiscoveryRequest
 	select {
 	case config = <-service.config:
 	case <-time.After(5 * time.Second):
@@ -63,7 +61,7 @@ func TestExecutionDiscoveryEventsPauseResumeAndOverflow(t *testing.T) {
 	}
 
 	for i := 1; i <= 20; i++ {
-		config.Progress(httpscheck.DiscoveryProgress{Attempted: i, Completed: i, Planned: 2000})
+		config.Progress(operation.DiscoveryProgress{Attempted: i, Completed: i, Planned: 2000})
 	}
 	next, _ := model.Update(spinner.TickMsg{})
 	model = next.(ControlPaneModel)
@@ -83,7 +81,7 @@ func TestExecutionDiscoveryEventsPauseResumeAndOverflow(t *testing.T) {
 		t.Fatal("no progress event visible")
 	}
 	model, _ = pressControlPaneKey(t, model, tea.KeyF4)
-	config.Progress(httpscheck.DiscoveryProgress{Attempted: 21, Completed: 21, Planned: 2000})
+	config.Progress(operation.DiscoveryProgress{Attempted: 21, Completed: 21, Planned: 2000})
 	next, _ = model.Update(spinner.TickMsg{})
 	model = next.(ControlPaneModel)
 	next, _ = model.Update(tea.WindowSizeMsg{Width: 100, Height: 25})
@@ -112,7 +110,7 @@ func TestExecutionDiscoveryEventsPauseResumeAndOverflow(t *testing.T) {
 	}
 	model, _ = pressControlPaneKey(t, model, 'f')
 	for i := 22; i <= 1121; i++ {
-		config.Progress(httpscheck.DiscoveryProgress{Attempted: i, Completed: i, Planned: 2000})
+		config.Progress(operation.DiscoveryProgress{Attempted: i, Completed: i, Planned: 2000})
 	}
 	next, _ = model.Update(spinner.TickMsg{})
 	model = next.(ControlPaneModel)
@@ -142,7 +140,7 @@ func TestExecutionDiscoveryEventsPauseResumeAndOverflow(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("second discovery did not start")
 	}
-	config.Progress(httpscheck.DiscoveryProgress{Attempted: 777, Completed: 777, Planned: 777})
+	config.Progress(operation.DiscoveryProgress{Attempted: 777, Completed: 777, Planned: 777})
 	next, _ = model.Update(spinner.TickMsg{})
 	model = next.(ControlPaneModel)
 	if view := ansi.Strip(model.View().Content); strings.Contains(view, "777") {
@@ -155,18 +153,24 @@ func TestExecutionDiscoveryEventsPauseResumeAndOverflow(t *testing.T) {
 		t.Fatal("second discovery did not stop")
 	}
 }
-func TestExecutionHTTPSFixtureHistoryPrivacyAndNavigation(t *testing.T) {
-	requested := make(chan struct{})
-	release := make(chan struct{})
-	fixture := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		close(requested)
-		<-release
-		w.Header().Set("X-Private", "header-secret")
-		fmt.Fprint(w, "body-secret")
-	}))
-	defer fixture.Close()
-	model := NewControlPaneModel(httpscheck.NewService())
-	model.input.SetValue(fixture.URL + "/?token=query-secret")
+func TestExecutionHTTPSOperationHistoryPrivacyAndNavigation(t *testing.T) {
+	service := &blockingHTTPSService{
+		started: make(chan struct{}), release: make(chan struct{}),
+		result: operation.HTTPSResult{HTTP: operation.HTTPResponse{
+			Status: operation.StatusSucceeded, StatusCode: http.StatusOK,
+			Headers: http.Header{"X-Private": {"header-secret"}},
+			Body:    []byte("body-secret"),
+		}},
+	}
+	defer func() {
+		select {
+		case <-service.release:
+		default:
+			close(service.release)
+		}
+	}()
+	model := NewControlPaneModel(service)
+	model.input.SetValue("https://example.test/?token=query-secret")
 	model.trust = trustUnverified
 	model = focusControlPaneStart(t, model)
 	model, command := pressControlPaneKey(t, model, tea.KeyEnter)
@@ -174,25 +178,23 @@ func TestExecutionHTTPSFixtureHistoryPrivacyAndNavigation(t *testing.T) {
 	done := make(chan tea.Msg, 1)
 	go func() { done <- batch[len(batch)-1]() }()
 	select {
-	case <-requested:
+	case <-service.started:
 	case <-time.After(5 * time.Second):
-		close(release)
-		t.Fatal("fixture did not receive request")
+		t.Fatal("operation spy did not receive the request")
 	}
 	model, _ = pressControlPaneKey(t, model, tea.KeyUp)
 	if view := ansi.Strip(model.View().Content); !strings.Contains(view, "paused; 0 unread") ||
 		!strings.Contains(view, "Started HTTPS test") {
-		close(release)
 		t.Fatalf("could not inspect live fixture history: %s", view)
 	}
 	model, _ = pressControlPaneKey(t, model, tea.KeyF4)
-	close(release)
+	close(service.release)
 	select {
 	case msg := <-done:
 		next, _ := model.Update(msg)
 		model = next.(ControlPaneModel)
 	case <-time.After(5 * time.Second):
-		t.Fatal("fixture did not return")
+		t.Fatal("operation spy did not return")
 	}
 	if !strings.Contains(ansi.Strip(model.View().Content), "* F4 Report") {
 		t.Fatal("completion stole focus")
@@ -200,7 +202,7 @@ func TestExecutionHTTPSFixtureHistoryPrivacyAndNavigation(t *testing.T) {
 	model, _ = pressControlPaneKey(t, model, tea.KeyF3)
 	view := ansi.Strip(model.View().Content)
 	if !strings.Contains(view, "paused; 1 unread") {
-		t.Fatalf("fixture completion did not preserve paused history: %s", view)
+		t.Fatalf("operation completion did not preserve paused history: %s", view)
 	}
 	model, _ = pressControlPaneKey(t, model, 'f')
 	view = ansi.Strip(model.View().Content)
@@ -221,8 +223,8 @@ func TestExecutionInvalidStartPreservesHistoryAndStaleResultIsIgnored(t *testing
 	model = focusControlPaneStart(t, model)
 	model, _ = pressControlPaneKey(t, model, tea.KeyEnter)
 	oldID := model.activeRunID
-	next, _ := model.Update(controlPaneResultMsg{runID: oldID, result: httpscheck.Result{
-		Failure:  &httpscheck.Failure{Stage: httpscheck.StageHTTP, Message: "query-secret"},
+	next, _ := model.Update(controlPaneResultMsg{runID: oldID, result: operation.HTTPSResult{
+		Failure:  &operation.Failure{Stage: operation.FailureHTTP, Message: "query-secret"},
 		Warnings: []string{"header-secret"},
 	}})
 	model = next.(ControlPaneModel)
@@ -243,8 +245,8 @@ func TestExecutionInvalidStartPreservesHistoryAndStaleResultIsIgnored(t *testing
 	model.input.SetValue("https://example.test/new")
 	model = focusControlPaneStart(t, model)
 	model, _ = pressControlPaneKey(t, model, tea.KeyEnter)
-	next, _ = model.Update(controlPaneResultMsg{runID: oldID, result: httpscheck.Result{
-		Failure: &httpscheck.Failure{Stage: httpscheck.StageTLS},
+	next, _ = model.Update(controlPaneResultMsg{runID: oldID, result: operation.HTTPSResult{
+		Failure: &operation.Failure{Stage: operation.FailureTLS},
 	}})
 	model = next.(ControlPaneModel)
 	view = ansi.Strip(model.View().Content)

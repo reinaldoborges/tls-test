@@ -15,59 +15,35 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/reinaldoborges/tls-test/internal/httpscheck"
 )
 
-func TestBackendPersistence(t *testing.T) {
-	for _, operation := range []Operation{HTTPSOperation, DiscoveryOperation} {
-		for _, backend := range []httpscheck.Backend{httpscheck.BackendGo, httpscheck.BackendOpenSSL} {
-			config := validConfig(operation)
-			config.Backend = backend
-			if operation == DiscoveryOperation {
-				config.DiscoveryVersions = "1.2,1.3"
-			}
-			data, err := Marshal(config)
-			if err != nil {
-				t.Fatal(err)
-			}
-			loaded, err := Unmarshal(data)
-			if err != nil || loaded.Backend != backend {
-				t.Fatalf("round trip backend = %q, err = %v", loaded.Backend, err)
-			}
-		}
-	}
+func TestConfigurationDoesNotPersistBackendIdentity(t *testing.T) {
 	config := validConfig(HTTPSOperation)
-	config.Backend = ""
 	data, err := Marshal(config)
 	if err != nil {
 		t.Fatal(err)
 	}
-	loaded, err := Unmarshal(data)
-	if err != nil || loaded.Backend != httpscheck.BackendGo {
-		t.Fatalf("default backend = %q, err = %v", loaded.Backend, err)
+	if strings.Contains(string(data), `"backend"`) {
+		t.Fatalf("configuration persisted backend identity: %s", data)
 	}
-	for _, invalid := range []string{
-		strings.Replace(string(data), `"backend": "go",`, "", 1),
-		strings.Replace(string(data), `"backend": "go"`, `"backend": ""`, 1),
-		strings.Replace(string(data), `"backend": "go"`, `"backend": "unknown"`, 1),
-		strings.Replace(string(data), `"backend": "go"`, `"backend": "go", "backend": "openssl"`, 1),
-		strings.Replace(string(data), `"backend": "go"`, `"backend": "go", "Backend": "openssl"`, 1),
-	} {
-		if _, err := Unmarshal([]byte(invalid)); err == nil || !strings.Contains(err.Error(), "backend") {
-			t.Fatalf("invalid backend accepted or unclear error: %v", err)
-		}
+	withBackend := strings.TrimSuffix(string(data), "}\n") + `,"backend":"go"}` + "\n"
+	if _, err := Unmarshal([]byte(withBackend)); err == nil || !strings.Contains(err.Error(), "unknown field") {
+		t.Fatalf("legacy backend identity was accepted: %v", err)
 	}
 }
 
-func TestRetainedCipherSelectionsMustBeRecognizable(t *testing.T) {
+func TestRetainedCipherSelectionsRemainEditableDrafts(t *testing.T) {
 	config := validConfig(HTTPSOperation)
-	config.Backend = httpscheck.BackendOpenSSL
 	config.TLS.VersionMode = "default"
 	config.TLS.CipherMode = "default"
 	config.TLS.CipherSuites = "NOT_A_CIPHER"
-	if _, err := Marshal(config); err == nil {
-		t.Fatal("unrecognizable retained cipher was accepted")
+	data, err := Marshal(config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	restored, err := Unmarshal(data)
+	if err != nil || restored.TLS.CipherSuites != config.TLS.CipherSuites {
+		t.Fatalf("cipher draft was not preserved: %+v, %v", restored.TLS, err)
 	}
 }
 
@@ -89,7 +65,6 @@ func TestHTTPSConfigurationRoundTrip(t *testing.T) {
 
 func TestTLS13CipherSuiteSelectionPersistsIndependently(t *testing.T) {
 	config := validConfig(HTTPSOperation)
-	config.Backend = httpscheck.BackendOpenSSL
 	config.TLS.VersionMode = "explicit"
 	config.TLS.Versions = "1.3"
 	config.TLS.TLS13CipherSuiteMode = "explicit"
@@ -109,20 +84,19 @@ func TestTLS13CipherSuiteSelectionPersistsIndependently(t *testing.T) {
 	}
 }
 
-func TestDiscoveryRetainsGoTLS13SuitesAsLocalLimitCandidates(t *testing.T) {
-	config := validConfig(DiscoveryOperation)
-	config.TLS.VersionMode = "explicit"
-	config.TLS.Versions = "1.2,1.3"
-	config.TLS.TLS13CipherSuiteMode = "explicit"
-	config.TLS.TLS13CipherSuites = "TLS_AES_128_GCM_SHA256"
-	if err := config.Validate(); err != nil {
-		t.Fatalf("discovery should retain valid but inexpressible Go choices for per-combination reporting: %v", err)
-	}
-
-	config.Operation = HTTPSOperation
-	if err := config.Validate(); err == nil ||
-		!strings.Contains(err.Error(), "Go crypto/tls cannot enforce an explicit TLS 1.3 cipher suite selection") {
-		t.Fatalf("HTTPS config did not reject the inexpressible active selection: %v", err)
+func TestTLS13CipherDraftIsOperationIndependent(t *testing.T) {
+	for _, operation := range []Operation{HTTPSOperation, DiscoveryOperation} {
+		config := validConfig(operation)
+		config.TLS.VersionMode = "explicit"
+		config.TLS.Versions = "1.2,1.3"
+		config.TLS.TLS13CipherSuiteMode = "explicit"
+		config.TLS.TLS13CipherSuites = "TLS_AES_128_GCM_SHA256"
+		if operation == DiscoveryOperation {
+			config.DiscoveryVersions = "1.2,1.3"
+		}
+		if err := config.Validate(); err != nil {
+			t.Fatalf("%s rejected a backend-neutral offer draft: %v", operation, err)
+		}
 	}
 }
 
@@ -144,35 +118,32 @@ func TestDiscoveryConfigurationRoundTrip(t *testing.T) {
 	}
 }
 
-func TestSignatureSchemeSelectionPersistsForBothOperationsAndBackends(t *testing.T) {
-	for _, backend := range []httpscheck.Backend{httpscheck.BackendGo, httpscheck.BackendOpenSSL} {
-		for _, operation := range []Operation{HTTPSOperation, DiscoveryOperation} {
-			config := Config{
-				FormatVersion: CurrentFormatVersion,
-				Operation:     operation,
-				Backend:       backend,
-				URL:           "https://example.test/",
-				TrustPolicy:   TrustSystem,
-				TLS: TLSSettings{
-					SignatureMode: "explicit", SignatureSchemes: "rsa_pss_rsae_sha256,ed25519",
-					SignatureInitialized: true,
-				},
-				DiscoveryVersions: "1.2",
-			}
-			data, err := Marshal(config)
-			if err != nil {
-				t.Fatalf("%s/%s marshal: %v", backend, operation, err)
-			}
-			loaded, err := Unmarshal(data)
-			if err != nil || loaded.Backend != backend || loaded.Operation != operation || loaded.TLS != config.TLS {
-				t.Fatalf("%s/%s round trip = %+v, %v", backend, operation, loaded, err)
-			}
+func TestSignatureSchemeSelectionPersistsForBothOperations(t *testing.T) {
+	for _, operation := range []Operation{HTTPSOperation, DiscoveryOperation} {
+		config := Config{
+			FormatVersion: CurrentFormatVersion,
+			Operation:     operation,
+			URL:           "https://example.test/",
+			TrustPolicy:   TrustSystem,
+			TLS: TLSSettings{
+				SignatureMode: "explicit", SignatureSchemes: "rsa_pss_rsae_sha256,ed25519",
+				SignatureInitialized: true,
+			},
+			DiscoveryVersions: "1.2",
+		}
+		data, err := Marshal(config)
+		if err != nil {
+			t.Fatalf("%s marshal: %v", operation, err)
+		}
+		loaded, err := Unmarshal(data)
+		if err != nil || loaded.Operation != operation || loaded.TLS != config.TLS {
+			t.Fatalf("%s round trip = %+v, %v", operation, loaded, err)
 		}
 	}
 }
 
-func TestSignatureSchemeSelectionRejectsUnknownAndDuplicateNames(t *testing.T) {
-	for _, selection := range []string{"unknown_scheme", "ed25519,ed25519", "none", "default"} {
+func TestSignatureSchemeSelectionRejectsMalformedAndDuplicateNames(t *testing.T) {
+	for _, selection := range []string{"bad scheme!", "ed25519,ed25519", "none", "default"} {
 		config := Config{
 			FormatVersion: CurrentFormatVersion,
 			Operation:     HTTPSOperation,
@@ -261,7 +232,6 @@ func TestKeyExchangeGroupsAreAnExactSet(t *testing.T) {
 func TestKeyExchangeGroupModeCannotDisagreeWithActiveSet(t *testing.T) {
 	tests := []TLSSettings{
 		{Groups: "X25519", GroupMode: "explicit", GroupSelections: "CurveP256"},
-		{Groups: "CurveP256", GroupMode: "default", GroupSelections: "CurveP256"},
 	}
 	for _, settings := range tests {
 		config := validConfig(HTTPSOperation)
@@ -340,13 +310,13 @@ func TestInvalidConfigurationIsRejectedInsteadOfDefaulted(t *testing.T) {
 	}
 
 	config = validConfig(HTTPSOperation)
-	config.TLS.CipherSuites = "TLS_NOT_SUPPORTED"
+	config.TLS.CipherSuites = "malformed cipher!"
 	data, err = json.Marshal(config)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if _, err := Unmarshal(data); err == nil || !strings.Contains(err.Error(), "cipher suite") {
-		t.Fatalf("Unmarshal error = %v, want unsupported cipher suite error", err)
+		t.Fatalf("Unmarshal error = %v, want malformed cipher draft error", err)
 	}
 
 	if _, err := Unmarshal([]byte(`{"format_version":1,"operation":"https","url":"https://example.test/","trust_policy":"system"}`)); err == nil || !strings.Contains(err.Error(), `missing required field "tls"`) {
@@ -357,7 +327,6 @@ func TestInvalidConfigurationIsRejectedInsteadOfDefaulted(t *testing.T) {
 func TestTLS13CipherSuiteSelectionValidation(t *testing.T) {
 	tests := []struct {
 		name        string
-		backend     httpscheck.Backend
 		versionMode string
 		versions    string
 		suiteMode   string
@@ -365,30 +334,30 @@ func TestTLS13CipherSuiteSelectionValidation(t *testing.T) {
 		wantErr     string
 	}{
 		{
-			name: "default mode", backend: httpscheck.BackendGo,
+			name:        "default mode",
 			versionMode: "explicit", versions: "1.3", suiteMode: "default",
 		},
 		{
-			name: "active Go selection is inexpressible", backend: httpscheck.BackendGo,
+			name:        "active selection is retained",
 			versionMode: "explicit", versions: "1.3", suiteMode: "explicit",
-			suites: "TLS_AES_128_GCM_SHA256", wantErr: "Go crypto/tls cannot enforce an explicit TLS 1.3 cipher suite selection",
+			suites: "TLS_AES_128_GCM_SHA256",
 		},
 		{
-			name: "inactive Go selection is retained", backend: httpscheck.BackendGo,
+			name:        "inactive selection is retained",
 			versionMode: "explicit", versions: "1.2", suiteMode: "explicit",
 			suites: "TLS_AES_128_GCM_SHA256",
 		},
 		{
-			name: "OpenSSL selection is retained", backend: httpscheck.BackendOpenSSL,
+			name:        "multiple selected suite drafts are retained",
 			versionMode: "explicit", versions: "1.3", suiteMode: "explicit",
 			suites: "TLS_AES_128_GCM_SHA256,TLS_CHACHA20_POLY1305_SHA256",
 		},
 		{
-			name: "empty active selection", backend: httpscheck.BackendOpenSSL,
+			name:        "empty active selection is inconsistent",
 			versionMode: "explicit", versions: "1.3", suiteMode: "explicit", wantErr: "select at least one TLS 1.3 cipher suite",
 		},
 		{
-			name: "inactive selection is retained", backend: httpscheck.BackendOpenSSL,
+			name:        "inactive selection is retained",
 			versionMode: "explicit", versions: "1.2", suiteMode: "explicit",
 			suites: "TLS_AES_128_GCM_SHA256",
 		},
@@ -397,7 +366,6 @@ func TestTLS13CipherSuiteSelectionValidation(t *testing.T) {
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			config := validConfig(HTTPSOperation)
-			config.Backend = test.backend
 			config.TLS.VersionMode = test.versionMode
 			config.TLS.Versions = test.versions
 			config.TLS.TLS13CipherSuiteMode = test.suiteMode
@@ -419,13 +387,13 @@ func TestTLS13CipherSuiteSelectionValidation(t *testing.T) {
 func TestParseTLS13CipherSuites(t *testing.T) {
 	suites, explicit, err := ParseTLS13CipherSuites("TLS_AES_128_GCM_SHA256, TLS_CHACHA20_POLY1305_SHA256")
 	if err != nil || !explicit || len(suites) != 2 ||
-		suites[0] != 0x1301 || suites[1] != 0x1303 {
-		t.Fatalf("parsed TLS 1.3 cipher suites = %04x, explicit = %t, err = %v", suites, explicit, err)
+		suites[0] != "TLS_AES_128_GCM_SHA256" || suites[1] != "TLS_CHACHA20_POLY1305_SHA256" {
+		t.Fatalf("parsed TLS 1.3 cipher suites = %v, explicit = %t, err = %v", suites, explicit, err)
 	}
 
 	for _, input := range []string{
 		"TLS_AES_128_GCM_SHA256,TLS_AES_128_GCM_SHA256",
-		"TLS_NOT_A_SUITE",
+		"TLS_NOT A SUITE",
 	} {
 		if _, _, err := ParseTLS13CipherSuites(input); err == nil {
 			t.Errorf("ParseTLS13CipherSuites(%q) accepted invalid input", input)
@@ -477,7 +445,6 @@ func validConfig(operation Operation) Config {
 	return Config{
 		FormatVersion:     CurrentFormatVersion,
 		Operation:         operation,
-		Backend:           httpscheck.BackendGo,
 		URL:               "https://example.test/path?token=keep-me",
 		TrustPolicy:       TrustSystem,
 		TLS:               TLSSettings{},

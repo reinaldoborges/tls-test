@@ -1,18 +1,27 @@
 package tui
 
 import (
-	"crypto/tls"
 	"fmt"
 	"strings"
 
 	"charm.land/bubbles/v2/textinput"
-	"github.com/reinaldoborges/tls-test/internal/discoveryversions"
-	"github.com/reinaldoborges/tls-test/internal/httpscheck"
+
+	"github.com/reinaldoborges/tls-test/internal/operation"
 	"github.com/reinaldoborges/tls-test/internal/testconfig"
 )
 
 func newTLSInputs() []textinput.Model {
-	labels := []string{"Min TLS (default 1.2): ", "Max TLS (default 1.3): ", "TLS 1.0–1.2 Cipher suites (default/none/names): ", "Allow legacy TLS 1.0/1.1? (yes/no): ", "Allow insecure suites? (yes/no): ", "Groups (default/none/names): ", "Disable hybrid groups? (yes/no): ", "Discovery versions (e.g. 1.2,1.3): ", "TLS signature schemes (default/none/names): "}
+	labels := []string{
+		"Min TLS (draft): ",
+		"Max TLS (draft): ",
+		"TLS 1.0–1.2 cipher suites (draft): ",
+		"Allow legacy TLS 1.0/1.1? (yes/no): ",
+		"Allow insecure suites? (yes/no): ",
+		"Groups (draft): ",
+		"Disable hybrid groups? (yes/no): ",
+		"Discovery versions (draft): ",
+		"TLS signature schemes (draft): ",
+	}
 	inputs := make([]textinput.Model, len(labels))
 	for i, label := range labels {
 		inputs[i] = textinput.New()
@@ -21,40 +30,6 @@ func newTLSInputs() []textinput.Model {
 		inputs[i].CharLimit = 4096
 	}
 	return inputs
-}
-
-func parseTLSInputs(inputs []textinput.Model) (httpscheck.TLSOptions, error) {
-	options, err := parseTLSInputsWithoutCiphers(inputs)
-	if err != nil {
-		return options, err
-	}
-	options.CipherSuites, _, err = testconfig.ParseCipherSuites(inputs[2].Value())
-	return options, err
-}
-
-func parseTLSInputsWithoutCiphers(inputs []textinput.Model) (httpscheck.TLSOptions, error) {
-	var options httpscheck.TLSOptions
-	var err error
-	if options.MinVersion, err = testconfig.ParseTLSVersion(inputs[0].Value()); err != nil {
-		return options, err
-	}
-	if options.MaxVersion, err = testconfig.ParseTLSVersion(inputs[1].Value()); err != nil {
-		return options, err
-	}
-	if options.AllowLegacy, err = testconfig.ParseOptIn(inputs[3].Value()); err != nil {
-		return options, err
-	}
-	if options.AllowInsecureCiphers, err = testconfig.ParseOptIn(inputs[4].Value()); err != nil {
-		return options, err
-	}
-	if options.DisableHybrid, err = testconfig.ParseOptIn(inputs[6].Value()); err != nil {
-		return options, err
-	}
-	if options.Groups, _, err = testconfig.ParseGroups(inputs[5].Value()); err != nil {
-		return options, err
-	}
-	options.SignatureSchemes, _, err = httpscheck.ParseSignatureSchemes(inputs[8].Value())
-	return options, err
 }
 
 func signatureSelectorInput(mode, selections string) string {
@@ -67,103 +42,115 @@ func signatureSelectorInput(mode, selections string) string {
 	return selections
 }
 
-func (m Model) tlsOptions() (httpscheck.TLSOptions, error) {
-	options, err := parseTLSInputsWithoutCiphers(m.tlsInputs)
+func (m Model) tlsOptions() (operation.Offer, error) {
+	settings := testconfig.TLSSettings{
+		Minimum: m.tlsInputs[0].Value(), Maximum: m.tlsInputs[1].Value(),
+		VersionMode: m.versionMode, Versions: m.versionSelections,
+		VersionInitialized: m.versionInitialized, VersionSnapshot: m.versionSnapshot,
+		CipherMode: m.cipherMode, CipherInitialized: m.cipherInitialized,
+		CipherSuites:         m.tlsInputs[2].Value(),
+		TLS13CipherSuiteMode: m.tls13CipherSuiteMode, TLS13CipherSuites: m.tls13CipherSuites,
+		TLS13CipherSuiteInitialized: m.tls13CipherSuiteInitialized,
+		TLS13CipherSuiteSnapshot:    m.tls13CipherSuiteSnapshot,
+		SignatureMode:               m.signatureMode, SignatureSchemes: m.signatureSelections,
+		SignatureInitialized: m.signatureInitialized,
+		GroupMode:            m.groupMode, GroupSelections: m.groupSelections,
+		Groups: m.tlsInputs[5].Value(), AllowLegacy: m.tlsInputs[3].Value(),
+		AllowInsecure: m.tlsInputs[4].Value(), DisableHybrid: m.tlsInputs[6].Value(),
+	}
+	if value := strings.TrimSpace(m.tlsInputs[8].Value()); value != "" && !strings.EqualFold(value, "default") {
+		settings.SignatureMode = "explicit"
+		if !strings.EqualFold(value, "none") {
+			settings.SignatureSchemes = value
+		}
+	}
+	if err := settings.ValidateDraft(); err != nil {
+		return operation.Offer{}, err
+	}
+	versions, err := settings.ActiveVersions()
 	if err != nil {
-		return options, err
+		return operation.Offer{}, err
 	}
-	if m.versionMode == "explicit" {
-		options.Versions, err = discoveryversions.Parse(m.versionSelections)
-		if err == nil && options.Versions == nil {
-			options.Versions = []uint16{}
+	offer := operation.Offer{Versions: versions}
+	legacyVersionActive := len(versions) == 0
+	for _, version := range versions {
+		if version != operation.TLS13 {
+			legacyVersionActive = true
+			break
 		}
 	}
-	if err != nil {
-		return options, err
-	}
-	if m.cipherMode == "" {
-		options.CipherSuites, _, err = testconfig.ParseCipherSuites(m.tlsInputs[2].Value())
-		options.AllowInsecureCiphers = options.AllowLegacy
-	} else if m.cipherMode == "explicit" {
-		versions, versionErr := (testconfig.TLSSettings{
-			Minimum: m.tlsInputs[0].Value(), Maximum: m.tlsInputs[1].Value(),
-			VersionMode: m.versionMode, Versions: m.versionSelections,
-		}).ActiveVersions()
-		if versionErr != nil {
-			return options, versionErr
+	if legacyVersionActive && (settings.CipherMode == "explicit" || settings.CipherMode == "" &&
+		strings.TrimSpace(settings.CipherSuites) != "" && !strings.EqualFold(strings.TrimSpace(settings.CipherSuites), "default")) {
+		names, _, parseErr := testconfig.ParseCipherSuites(settings.CipherSuites)
+		if parseErr != nil {
+			return operation.Offer{}, parseErr
 		}
-		for _, version := range versions {
-			if version < tls.VersionTLS13 {
-				var explicit bool
-				options.CipherSuites, explicit, err = testconfig.ParseCipherSuites(m.tlsInputs[2].Value())
-				if err == nil && !explicit {
-					options.CipherSuites = []uint16{}
-				}
-				options.AllowInsecureCiphers = options.AllowLegacy
-				break
-			}
-		}
-	} else if m.cipherMode != "default" {
-		return options, fmt.Errorf("unsupported cipher suite mode %q", m.cipherMode)
+		offer.CipherSuites = names
 	}
-	if err == nil {
-		var suites []uint16
-		var explicit bool
-		suites, explicit, err = testconfig.ParseTLS13CipherSuites(m.tls13CipherSuites)
-		if err == nil && m.tls13CipherSuiteMode == "explicit" {
-			if !explicit {
-				suites = []uint16{}
-			}
-			options.TLS13CipherSuites = suites
+	if settings.TLS13CipherSuiteMode == "explicit" {
+		names, _, parseErr := testconfig.ParseTLS13CipherSuites(settings.TLS13CipherSuites)
+		if parseErr != nil {
+			return operation.Offer{}, parseErr
+		}
+		offer.TLS13CipherSuites = names
+	}
+	groupSelections := settings.GroupSelections
+	if groupSelections == "" {
+		groupSelections = settings.Groups
+	}
+	if settings.GroupMode == "explicit" || settings.GroupMode == "" &&
+		strings.TrimSpace(groupSelections) != "" && !strings.EqualFold(strings.TrimSpace(groupSelections), "default") {
+		names, _, parseErr := testconfig.ParseGroups(groupSelections)
+		if parseErr != nil {
+			return operation.Offer{}, parseErr
+		}
+		offer.Groups = names
+	}
+	if settings.SignatureMode == "explicit" {
+		names, parseErr := operation.ParseOfferNames(settings.SignatureSchemes)
+		if parseErr != nil {
+			return operation.Offer{}, fmt.Errorf("invalid signature scheme draft: %w", parseErr)
+		}
+		offer.SignatureSchemes = make([]operation.SignatureScheme, len(names))
+		for i, name := range names {
+			offer.SignatureSchemes[i] = operation.SignatureScheme(name)
 		}
 	}
-	return options, err
+	return offer, operation.ValidateOffer(offer)
 }
 
-func requestedTLSVersions(options httpscheck.TLSOptions) string {
-	if options.Versions != nil {
-		names := make([]string, 0, len(options.Versions))
-		for _, version := range options.Versions {
-			names = append(names, tls.VersionName(version))
-		}
-		return strings.Join(names, ", ")
+func requestedTLSVersions(offer operation.Offer) string {
+	if len(offer.Versions) == 0 {
+		return "unspecified; no local default is assumed"
 	}
-	if options.MinVersion == 0 && options.MaxVersion == 0 {
-		return "default (TLS 1.2–1.3)"
+	versions := make([]string, len(offer.Versions))
+	for i, version := range offer.Versions {
+		versions[i] = string(version)
 	}
-	return defaultValue(options.MinVersion) + "–" + defaultValue(options.MaxVersion)
+	return strings.Join(versions, ", ")
 }
 
 func writeTLSControls(content *strings.Builder, inputs []textinput.Model, catalog bool, page int) {
 	for _, input := range inputs {
 		fmt.Fprintln(content, input.View())
 	}
-	content.WriteString("Versions form a contiguous range; intermediate versions cannot be excluded. SSL is unsupported.\n")
+	content.WriteString("TLS protocol choices are backend-neutral drafts; executability and compatibility cannot currently be assessed.\n")
+	content.WriteString("SSL is not a TLS version.\n")
 	content.WriteString("Warning: TLS 1.0/1.1 and insecure suites are unsafe; opt in only for authorized diagnostics.\n")
-	content.WriteString("TLS 1.0–1.2 suites are independent of TLS 1.3 suites. Explicit TLS 1.3 suite selections are unavailable in both backends.\n")
+	content.WriteString("TLS 1.0–1.2 suites are independent of TLS 1.3 suites. Unspecified means an empty offer; no backend defaults are assumed.\n")
 	content.WriteString("Enter comma-separated TLS 1.0–1.2 suite names; Ctrl+L toggles the suite catalog.\n")
-	content.WriteString("Groups: X25519, CurveP256, CurveP384, CurveP521, X25519MLKEM768, SecP256r1MLKEM768, SecP384r1MLKEM1024, MLKEM1024 (pure PQC, explicit only).\n")
-	content.WriteString("Use comma-separated names, default, or none; hybrid exchange is not hybrid authentication.\n")
-	content.WriteString("Signature schemes: IANA names; explicit Go offers are unavailable because crypto/tls has no client offer control.\n")
+	content.WriteString("Groups: X25519, CurveP256, CurveP384, CurveP521, X25519MLKEM768, SecP256r1MLKEM768, SecP384r1MLKEM1024, MLKEM1024 (draft names).\n")
+	content.WriteString("Use comma-separated names, default (unspecified), or none; hybrid exchange is not hybrid authentication.\n")
+	content.WriteString("Signature schemes are protocol-name drafts. This catalog is not exhaustive and does not establish support.\n")
 	if !catalog {
 		return
 	}
-	var older []*tls.CipherSuite
-	for _, suite := range append(tls.CipherSuites(), tls.InsecureCipherSuites()...) {
-		if len(suite.SupportedVersions) == 1 && suite.SupportedVersions[0] == tls.VersionTLS13 {
-			continue
-		}
-		older = append(older, suite)
-	}
-	const pageSize = 8
-	pages := (len(older) + pageSize - 1) / pageSize
+	suites := operation.KnownLegacyCipherSuites()
+	const pageSize = 4
+	pages := (len(suites) + pageSize - 1) / pageSize
 	page %= pages
-	fmt.Fprintf(content, "Implemented TLS 1.0–1.2 suites, page %d/%d (* insecure; Ctrl+N next):\n", page+1, pages)
-	for _, suite := range older[page*pageSize : min((page+1)*pageSize, len(older))] {
-		marker := ""
-		if suite.Insecure {
-			marker = " *"
-		}
-		fmt.Fprintf(content, "  %s%s\n", suite.Name, marker)
+	fmt.Fprintf(content, "Known TLS 1.0–1.2 cipher-suite names (non-exhaustive, not an execution claim), page %d/%d:\n", page+1, pages)
+	for _, suite := range suites[page*pageSize : min((page+1)*pageSize, len(suites))] {
+		fmt.Fprintf(content, "  %s\n", suite)
 	}
 }

@@ -8,7 +8,7 @@ import (
 	"time"
 
 	"github.com/charmbracelet/x/ansi"
-	"github.com/reinaldoborges/tls-test/internal/httpscheck"
+	"github.com/reinaldoborges/tls-test/internal/operation"
 	"github.com/reinaldoborges/tls-test/internal/testconfig"
 )
 
@@ -32,7 +32,7 @@ type progressQueue struct {
 	discarded int
 }
 
-func (q *progressQueue) add(progress httpscheck.DiscoveryProgress) {
+func (q *progressQueue) add(progress operation.DiscoveryProgress) {
 	event := executionEvent{time.Now(), fmt.Sprintf(
 		"Progress: %d/%d combinations processed; %d handshakes.",
 		progress.Completed, progress.Planned, progress.Attempted)}
@@ -88,7 +88,7 @@ func (m *ControlPaneModel) drainProgress() {
 	}
 }
 
-func (m *ControlPaneModel) recordHTTPSResult(result httpscheck.Result) {
+func (m *ControlPaneModel) recordHTTPSResult(result operation.HTTPSResult) {
 	now := time.Now()
 	if len(result.Warnings) > 0 {
 		m.appendEvent(now, fmt.Sprintf("Warnings returned: %d; details in Report.", len(result.Warnings)))
@@ -99,17 +99,17 @@ func (m *ControlPaneModel) recordHTTPSResult(result httpscheck.Result) {
 	m.appendEvent(now, "Ended: "+m.status)
 }
 
-func executionFailureStage(stage httpscheck.Stage) string {
+func executionFailureStage(stage operation.FailureStage) string {
 	switch stage {
-	case httpscheck.StageInput, httpscheck.StageConnection, httpscheck.StageTLS,
-		httpscheck.StageVerification, httpscheck.StageHTTP, httpscheck.StageResponse:
+	case operation.FailureInput, operation.FailureConnection, operation.FailureTLS,
+		operation.FailureVerification, operation.FailureHTTP, operation.FailureResponse:
 		return string(stage)
 	default:
 		return "unknown"
 	}
 }
 
-func (m *ControlPaneModel) recordDiscoveryResult(result httpscheck.DiscoveryResult) {
+func (m *ControlPaneModel) recordDiscoveryResult(result operation.DiscoveryResult) {
 	now := time.Now()
 	if len(result.Warnings) > 0 {
 		m.appendEvent(now, fmt.Sprintf("Warnings returned: %d; details in Report.", len(result.Warnings)))
@@ -147,6 +147,11 @@ func (m ControlPaneModel) executionSummary() string {
 	var out strings.Builder
 	out.WriteString("Execution\n")
 	if m.runStarted.IsZero() {
+		if !m.hasHTTPSExecutor() ||
+			m.configOperation == testconfig.DiscoveryOperation && !m.hasDiscoveryExecutor() {
+			out.WriteString("No backend is available; Start cannot issue a request or create a result.\n")
+			return out.String()
+		}
 		out.WriteString("Ready — no request has been made.\n")
 		return out.String()
 	}
@@ -154,8 +159,7 @@ func (m ControlPaneModel) executionSummary() string {
 	if m.running {
 		elapsed = time.Since(m.runStarted)
 	}
-	fmt.Fprintf(&out, "Operation: %s | Backend: %s\n", controlPaneOperationName(m.runOperation),
-		httpscheck.SelectedBackend(m.requestedConfig.Backend))
+	fmt.Fprintf(&out, "Operation: %s\n", controlPaneOperationName(m.runOperation))
 	fmt.Fprintf(&out, "Target: %s\n", executionTarget(m.reportURL))
 	status := m.status
 	if m.running {
@@ -177,7 +181,7 @@ func (m ControlPaneModel) executionSummary() string {
 		} else {
 			out.WriteString("Progress: awaiting discovery counts.\n")
 		}
-		fmt.Fprintf(&out, "Limits: %d handshakes, %s.\n", httpscheck.DiscoveryMaxAttempts, httpscheck.DiscoveryMaxDuration)
+		fmt.Fprintf(&out, "Limits: %d handshakes, %s.\n", operation.DiscoveryMaxAttempts, operation.DiscoveryMaxDuration)
 	} else if m.running {
 		out.WriteString("Running one bounded HTTPS GET; progress indeterminate.\n")
 	}

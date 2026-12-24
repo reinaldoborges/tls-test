@@ -6,7 +6,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 
-	"github.com/reinaldoborges/tls-test/internal/httpscheck"
+	"github.com/reinaldoborges/tls-test/internal/operation"
 )
 
 func TestCustomOnlyChoiceAndMissingCAFile(t *testing.T) {
@@ -28,16 +28,18 @@ func TestCustomOnlyChoiceAndMissingCAFile(t *testing.T) {
 		t.Fatalf("missing CA file must fail visibly before testing: %s", model.View().Content)
 	}
 	model.caInput.SetValue("../../README.md")
+	model.hasEmbeddedCA = true
+	model.embeddedCAPEM = persistenceTestCA(t)
 	_, cmd = model.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 	_ = cmd()
-	if !service.config.TrustOnlyCustomRoots || len(service.config.AdditionalCAPEM) == 0 {
+	if service.config.Trust != operation.TrustCustomOnly || len(service.config.AdditionalCAPEM) == 0 {
 		t.Fatalf("custom-only settings not passed to service: %+v", service.config)
 	}
 }
 
 func TestUnverifiedOutcomeWarning(t *testing.T) {
 	model := NewModel(&testService{})
-	updated, _ := model.Update(resultMsg(httpscheck.Result{Verification: httpscheck.VerificationResult{Status: httpscheck.StatusUnverified}}))
+	updated, _ := model.Update(resultMsg(operation.HTTPSResult{CertificateVerification: operation.Verification{Status: operation.StatusUnverified}}))
 	view := updated.(Model).View().Content
 	if !strings.Contains(view, "Certificate verification: unverified") || !strings.Contains(view, "WARNING") {
 		t.Fatalf("unverified result must remain visible: %s", view)

@@ -1,35 +1,20 @@
 package main
 
 import (
-	"context"
 	"strings"
 	"testing"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
 
-	"github.com/reinaldoborges/tls-test/internal/httpscheck"
 	"github.com/reinaldoborges/tls-test/internal/tui"
 )
 
-type modelTestService struct {
-	calls int
-}
-
-func (s *modelTestService) Run(_ context.Context, _ httpscheck.Config) httpscheck.Result {
-	s.calls++
-	return httpscheck.Result{}
-}
-
 func TestDefaultModelIsControlPaneAndDoesNotStartRequest(t *testing.T) {
-	service := &modelTestService{}
-	model := newModel(service)
+	model := newModel()
 	pane, ok := model.(tui.ControlPaneModel)
 	if !ok {
 		t.Fatalf("default model type = %T, want tui.ControlPaneModel", model)
-	}
-	if service.calls != 0 {
-		t.Fatal("constructing the default model started a request")
 	}
 	for _, expected := range []string{"Configuration", "Execution", "Report"} {
 		if !strings.Contains(ansi.Strip(pane.View().Content), expected) {
@@ -38,8 +23,13 @@ func TestDefaultModelIsControlPaneAndDoesNotStartRequest(t *testing.T) {
 	}
 	for range 32 {
 		if strings.Contains(ansi.Strip(pane.View().Content), "› Start HTTPS test") {
-			if service.calls != 0 {
-				t.Fatal("navigating the default model started a request")
+			next, command := pane.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+			if command != nil {
+				t.Fatal("unavailable production operation emitted an execution command")
+			}
+			pane = next.(tui.ControlPaneModel)
+			if !strings.Contains(pane.View().Content, "No backend is available") {
+				t.Fatal("unavailable operation was not explained")
 			}
 			return
 		}

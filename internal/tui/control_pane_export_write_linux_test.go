@@ -13,7 +13,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 
-	"github.com/reinaldoborges/tls-test/internal/httpscheck"
+	"github.com/reinaldoborges/tls-test/internal/operation"
 )
 
 func TestControlPaneReportsActualExportWriteFailure(t *testing.T) {
@@ -23,7 +23,7 @@ func TestControlPaneReportsActualExportWriteFailure(t *testing.T) {
 			t.Fatal(err)
 		}
 		model := NewControlPaneModel(&controlPaneTestService{})
-		model.result = &httpscheck.Result{}
+		model.result = &operation.HTTPSResult{}
 		model, _ = pressControlPaneKey(t, model, tea.KeyF4)
 		model = focusReportExport(t, model)
 		model, _ = pressControlPaneKey(t, model, tea.KeyEnter)

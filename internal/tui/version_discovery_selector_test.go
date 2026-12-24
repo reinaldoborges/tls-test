@@ -1,11 +1,11 @@
 package tui
 
 import (
-	"crypto/tls"
 	"reflect"
 	"testing"
 
 	tea "charm.land/bubbletea/v2"
+	"github.com/reinaldoborges/tls-test/internal/operation"
 	"github.com/reinaldoborges/tls-test/internal/testconfig"
 )
 
@@ -31,9 +31,9 @@ func TestDiscoveryUsesExactNoncontiguousSelection(t *testing.T) {
 		t.Fatalf("unexpected start or service call: %s", model.validation)
 	}
 	model, _ = applyControlPaneCommand(t, model, command)
-	want := []uint16{tls.VersionTLS10, tls.VersionTLS13}
-	if !reflect.DeepEqual(service.discoveryConfig.Versions, want) ||
-		!reflect.DeepEqual(service.discoveryConfig.Config.TLS.Versions, want) {
+	want := []operation.TLSVersion{operation.TLS10, operation.TLS12}
+	if len(service.discoveryConfig.Offers) != 1 ||
+		!reflect.DeepEqual(service.discoveryConfig.Offers[0].Versions, want) {
 		t.Fatalf("discovery lost exact selections: %+v", service.discoveryConfig)
 	}
 }

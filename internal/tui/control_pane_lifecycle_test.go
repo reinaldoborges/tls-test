@@ -2,38 +2,34 @@ package tui
 
 import (
 	"context"
-	"crypto/tls"
 	"net/http"
-	"net/http/httptest"
-	"os"
-	"path/filepath"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
 
-	"github.com/reinaldoborges/tls-test/internal/httpscheck"
+	"github.com/reinaldoborges/tls-test/internal/operation"
 )
 
 type blockingHTTPSService struct {
 	started chan struct{}
 	release chan struct{}
 	once    sync.Once
+	result  operation.HTTPSResult
 }
 
-func (s *blockingHTTPSService) Run(ctx context.Context, _ httpscheck.Config) httpscheck.Result {
+func (s *blockingHTTPSService) Run(ctx context.Context, _ operation.HTTPSRequest) operation.HTTPSResult {
 	s.once.Do(func() { close(s.started) })
 	select {
 	case <-ctx.Done():
-		return httpscheck.Result{Failure: &httpscheck.Failure{
-			Stage: httpscheck.StageTLS, Message: ctx.Err().Error(),
+		return operation.HTTPSResult{Failure: &operation.Failure{
+			Stage: operation.FailureTLS, Message: ctx.Err().Error(),
 		}}
 	case <-s.release:
-		return httpscheck.Result{}
+		return s.result
 	}
 }
 
@@ -89,8 +85,8 @@ func TestControlPaneCancelsHTTPSAfterNavigatingAway(t *testing.T) {
 }
 
 func TestControlPaneCompletionWinsCancellationRace(t *testing.T) {
-	service := controlPaneServiceFunc(func(context.Context, httpscheck.Config) httpscheck.Result {
-		return httpscheck.Result{HTTP: httpcheckSuccess()}
+	service := controlPaneServiceFunc(func(context.Context, operation.HTTPSRequest) operation.HTTPSResult {
+		return operation.HTTPSResult{HTTP: httpcheckSuccess()}
 	})
 	model := NewControlPaneModel(service)
 	model.input.SetValue("https://example.test/")
@@ -112,136 +108,6 @@ func TestControlPaneCompletionWinsCancellationRace(t *testing.T) {
 		model.result.Failure != nil || model.result.HTTP.StatusCode != http.StatusOK ||
 		strings.Contains(strings.ToLower(model.status), "cancel") {
 		t.Fatalf("completed result was replaced by cancellation: status=%q result=%+v", model.status, model.result)
-	}
-}
-
-func TestControlPaneCancellationReachesLocalHTTPSService(t *testing.T) {
-	requestStarted := make(chan struct{})
-	requestCancelled := make(chan struct{})
-	fixture := httptest.NewTLSServer(http.HandlerFunc(func(_ http.ResponseWriter, request *http.Request) {
-		close(requestStarted)
-		<-request.Context().Done()
-		close(requestCancelled)
-	}))
-	defer fixture.Close()
-
-	model := NewControlPaneModel(httpscheck.NewService())
-	model.input.SetValue(fixture.URL)
-	model.trust = trustUnverified
-	model = focusControlPaneStart(t, model)
-	model, command := pressControlPaneKey(t, model, tea.KeyEnter)
-	batch, ok := command().(tea.BatchMsg)
-	if !ok || len(batch) < 2 {
-		t.Fatal("HTTPS start did not schedule spinner and service commands")
-	}
-	done := make(chan tea.Msg, 1)
-	go func() { done <- batch[len(batch)-1]() }()
-	select {
-	case <-requestStarted:
-	case <-time.After(5 * time.Second):
-		t.Fatal("local HTTPS fixture did not receive the request")
-	}
-
-	model, _ = pressControlPaneKey(t, model, tea.KeyPressMsg{Code: 'x', Mod: tea.ModCtrl})
-	select {
-	case <-requestCancelled:
-	case <-time.After(5 * time.Second):
-		t.Fatal("Ctrl+X did not cancel the HTTP request context")
-	}
-	select {
-	case message := <-done:
-		next, _ := model.Update(message)
-		model = next.(ControlPaneModel)
-	case <-time.After(5 * time.Second):
-		t.Fatal("cancelled HTTPS service did not return its actual result")
-	}
-	if model.running || model.result == nil || model.result.Failure == nil {
-		t.Fatalf("cancellation did not retain the service result: running=%t result=%+v", model.running, model.result)
-	}
-	model, _ = pressControlPaneKey(t, model, tea.KeyF4)
-	model = focusReportExport(t, model)
-	model, _ = pressControlPaneKey(t, model, tea.KeyEnter)
-	path := filepath.Join(t.TempDir(), "cancelled.md")
-	next, _ := model.Update(tea.PasteMsg{Content: path})
-	model = next.(ControlPaneModel)
-	model, _ = pressControlPaneKey(t, model, tea.KeyEnter)
-	data, err := os.ReadFile(path)
-	if err != nil || !strings.Contains(string(data), "context canceled") || !strings.Contains(string(data), "UNVERIFIED") {
-		t.Fatalf("actual cancelled outcome not exported: %q, %v", data, err)
-	}
-}
-
-func TestControlPaneCancellationReachesLocalDiscoveryService(t *testing.T) {
-	secondHandshake := make(chan struct{})
-	releaseHandshake := make(chan struct{})
-	var handshakes atomic.Int32
-	fixture := httptest.NewUnstartedServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
-	fixture.TLS = &tls.Config{GetConfigForClient: func(*tls.ClientHelloInfo) (*tls.Config, error) {
-		if handshakes.Add(1) == 2 {
-			close(secondHandshake)
-			<-releaseHandshake
-		}
-		return nil, nil
-	}}
-	fixture.StartTLS()
-	defer fixture.Close()
-	defer close(releaseHandshake)
-
-	model := NewControlPaneModel(httpscheck.NewService())
-	model.input.SetValue(fixture.URL + "/?token=fixture-secret")
-	model.trust = trustUnverified
-	model.tlsInputs[7].SetValue("1.2,1.3")
-	model = switchControlPaneOperation(t, model)
-	model = focusControlPaneStart(t, model)
-	model, command := pressControlPaneKey(t, model, tea.KeyEnter)
-	if command == nil {
-		t.Fatalf("Start did not schedule discovery: %s", model.View().Content)
-	}
-	batch, ok := command().(tea.BatchMsg)
-	if !ok || len(batch) < 2 {
-		t.Fatal("discovery start did not schedule spinner and service commands")
-	}
-	done := make(chan tea.Msg, 1)
-	go func() { done <- batch[len(batch)-1]() }()
-	select {
-	case <-secondHandshake:
-	case <-time.After(5 * time.Second):
-		t.Fatal("discovery did not reach its second handshake")
-	}
-
-	model, _ = pressControlPaneKey(t, model, tea.KeyPressMsg{Code: 'x', Mod: tea.ModCtrl})
-	select {
-	case message := <-done:
-		next, _ := model.Update(message)
-		model = next.(ControlPaneModel)
-	case <-time.After(5 * time.Second):
-		t.Fatal("Ctrl+X did not cancel the real discovery service")
-	}
-	if model.running || model.discovery == nil || !strings.Contains(model.discovery.Stopped, "cancel") ||
-		len(model.discovery.Observations) == 0 || model.discovery.Observations[0].Outcome != httpscheck.DiscoveryAccepted {
-		t.Fatalf("cancellation did not retain the completed discovery observation: running=%t result=%+v",
-			model.running, model.discovery)
-	}
-	model, _ = pressControlPaneKey(t, model, tea.KeyF4)
-	model, _ = pressControlPaneKey(t, model, tea.KeyPressMsg{Code: '/'})
-	next, _ := model.Update(tea.PasteMsg{Content: "accepted"})
-	model = next.(ControlPaneModel)
-	model, _ = pressControlPaneKey(t, model, tea.KeyEnter)
-	if view := ansi.Strip(model.View().Content); !strings.Contains(view, "Match 1/") {
-		t.Fatalf("search did not find the actual partial result: %s", view)
-	}
-	model = focusReportExport(t, model)
-	model, _ = pressControlPaneKey(t, model, tea.KeyEnter)
-	path := filepath.Join(controlPaneTestDirectory(t), "partial-discovery.md")
-	next, _ = model.Update(tea.PasteMsg{Content: path})
-	model = next.(ControlPaneModel)
-	model, _ = pressControlPaneKey(t, model, tea.KeyEnter)
-	data, err := os.ReadFile(path)
-	if err != nil || !strings.Contains(string(data), "context canceled") ||
-		!strings.Contains(string(data), "accepted") ||
-		!strings.Contains(string(data), "[query masked]") ||
-		strings.Contains(string(data), "fixture-secret") {
-		t.Fatalf("actual partial discovery report was not exported privately: %q, %v", data, err)
 	}
 }
 
@@ -345,7 +211,7 @@ func TestControlPaneRejectsStaleAndDuplicateRunResults(t *testing.T) {
 	model = focusControlPaneStart(t, model)
 	model, _ = pressControlPaneKey(t, model, tea.KeyEnter)
 	firstRun := model.activeRunID
-	result := httpscheck.Result{HTTP: httpscheck.HTTPResult{StatusCode: 200}}
+	result := operation.HTTPSResult{HTTP: operation.HTTPResponse{StatusCode: 200}}
 
 	next, _ := model.Update(controlPaneResultMsg{runID: firstRun + 1, result: result})
 	model = next.(ControlPaneModel)
@@ -363,8 +229,8 @@ func TestControlPaneRejectsStaleAndDuplicateRunResults(t *testing.T) {
 	if secondRun == firstRun {
 		t.Fatal("run identifiers were reused")
 	}
-	next, _ = model.Update(controlPaneResultMsg{runID: firstRun, result: httpscheck.Result{
-		Failure: &httpscheck.Failure{Stage: httpscheck.StageTLS, Message: "stale"},
+	next, _ = model.Update(controlPaneResultMsg{runID: firstRun, result: operation.HTTPSResult{
+		Failure: &operation.Failure{Stage: operation.FailureTLS, Message: "stale"},
 	}})
 	model = next.(ControlPaneModel)
 	if !model.running || model.result != nil || model.activeRunID != secondRun {

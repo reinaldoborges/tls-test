@@ -2,7 +2,6 @@ package tui
 
 import (
 	"context"
-	"crypto/tls"
 	"io"
 	"strings"
 	"testing"
@@ -10,22 +9,22 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 
-	"github.com/reinaldoborges/tls-test/internal/httpscheck"
+	"github.com/reinaldoborges/tls-test/internal/operation"
 )
 
-type captureTLSService struct{ calls chan httpscheck.Config }
+type captureTLSService struct{ calls chan operation.HTTPSRequest }
 
-func (s *captureTLSService) Run(_ context.Context, config httpscheck.Config) httpscheck.Result {
+func (s *captureTLSService) Run(_ context.Context, config operation.HTTPSRequest) operation.HTTPSResult {
 	s.calls <- config
-	return httpscheck.Result{Warnings: []string{"Warning: legacy TLS"}}
+	return operation.HTTPSResult{Warnings: []string{"Warning: legacy TLS"}}
 }
 
 func TestTerminalTLSControlsReachService(t *testing.T) {
 	input, writer := io.Pipe()
-	service := &captureTLSService{calls: make(chan httpscheck.Config, 1)}
+	service := &captureTLSService{calls: make(chan operation.HTTPSRequest, 1)}
 	model := NewModel(service)
 	view := model.View().Content
-	for _, text := range []string{"SSL", "intermediate", "TLS 1.3", "insecure"} {
+	for _, text := range []string{"SSL", "TLS 1.0–1.2", "TLS 1.3", "insecure"} {
 		if !strings.Contains(view, text) {
 			t.Fatalf("controls do not explain %q: %s", text, view)
 		}
@@ -41,10 +40,11 @@ func TestTerminalTLSControlsReachService(t *testing.T) {
 	}
 	select {
 	case config := <-service.calls:
-		if config.TLS.MinVersion != tls.VersionTLS10 || config.TLS.MaxVersion != tls.VersionTLS12 ||
-			!config.TLS.AllowLegacy || !config.TLS.AllowInsecureCiphers ||
-			len(config.TLS.CipherSuites) != 1 || config.TLS.CipherSuites[0] != tls.TLS_RSA_WITH_RC4_128_SHA {
-			t.Fatalf("TLS controls lost: %+v", config.TLS)
+		if len(config.Offer.Versions) != 3 || config.Offer.Versions[0] != operation.TLS10 ||
+			config.Offer.Versions[1] != operation.TLS11 || config.Offer.Versions[2] != operation.TLS12 || !config.AllowLegacy ||
+			!config.AllowInsecureCiphers || len(config.Offer.CipherSuites) != 1 ||
+			config.Offer.CipherSuites[0] != operation.CipherSuite("TLS_RSA_WITH_RC4_128_SHA") {
+			t.Fatalf("TLS controls lost: %+v", config)
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("terminal controls did not reach service")
@@ -52,12 +52,13 @@ func TestTerminalTLSControlsReachService(t *testing.T) {
 }
 
 func TestInvalidTLSInputDoesNotStartTestAndWarningsAreShown(t *testing.T) {
-	service := &captureTLSService{calls: make(chan httpscheck.Config, 1)}
+	service := &captureTLSService{calls: make(chan operation.HTTPSRequest, 1)}
 	model := NewModel(service)
 	model.tlsInputs[0].SetValue("SSL3")
 	updated, cmd := model.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 	model = updated.(Model)
-	if cmd != nil || !strings.Contains(model.View().Content, "SSL is unsupported") {
+	if cmd != nil || model.result == nil || model.result.Failure == nil ||
+		!strings.Contains(strings.ToLower(model.result.Failure.Message), "ssl") {
 		t.Fatalf("invalid input should fail locally: %s", model.View().Content)
 	}
 	select {
@@ -65,14 +66,14 @@ func TestInvalidTLSInputDoesNotStartTestAndWarningsAreShown(t *testing.T) {
 		t.Fatal("invalid input reached service")
 	default:
 	}
-	updated, _ = model.Update(resultMsg(httpscheck.Result{Warnings: []string{"Warning: legacy TLS"}}))
+	updated, _ = model.Update(resultMsg(operation.HTTPSResult{Warnings: []string{"Warning: legacy TLS"}}))
 	if !strings.Contains(updated.(Model).View().Content, "Warning: legacy TLS") {
 		t.Fatal("service warnings are not visible")
 	}
 }
 
 func TestGroupControlsReachService(t *testing.T) {
-	service := &captureTLSService{calls: make(chan httpscheck.Config, 1)}
+	service := &captureTLSService{calls: make(chan operation.HTTPSRequest, 1)}
 	model := NewModel(service)
 	model.input.SetValue("https://example.test")
 	model.tlsInputs[5].SetValue("X25519,MLKEM1024")
@@ -83,7 +84,7 @@ func TestGroupControlsReachService(t *testing.T) {
 	}
 	cmd()
 	config := <-service.calls
-	if !config.TLS.DisableHybrid || len(config.TLS.Groups) != 2 || config.TLS.Groups[0] != tls.X25519 || config.TLS.Groups[1] != tls.MLKEM1024 {
-		t.Fatalf("group controls lost: %+v", config.TLS)
+	if !config.DisableHybrid || len(config.Offer.Groups) != 2 || config.Offer.Groups[0] != operation.Group("X25519") || config.Offer.Groups[1] != operation.Group("MLKEM1024") {
+		t.Fatalf("group controls lost: %+v", config)
 	}
 }

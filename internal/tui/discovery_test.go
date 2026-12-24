@@ -2,30 +2,29 @@ package tui
 
 import (
 	"context"
-	"crypto/tls"
 	"strings"
 	"testing"
 
 	tea "charm.land/bubbletea/v2"
-	"github.com/reinaldoborges/tls-test/internal/httpscheck"
+	"github.com/reinaldoborges/tls-test/internal/operation"
 )
 
 type discoveryTestService struct {
 	testService
 	discoveryCalls int
-	config         httpscheck.DiscoveryConfig
+	config         operation.DiscoveryRequest
 	progressReady  chan struct{}
 }
 
-func (s *discoveryTestService) Discover(ctx context.Context, config httpscheck.DiscoveryConfig) httpscheck.DiscoveryResult {
+func (s *discoveryTestService) Discover(ctx context.Context, config operation.DiscoveryRequest) operation.DiscoveryResult {
 	s.discoveryCalls++
 	s.config = config
 	if s.progressReady != nil {
-		config.Progress(httpscheck.DiscoveryProgress{Attempted: 1, Completed: 1, Planned: 3})
+		config.Progress(operation.DiscoveryProgress{Attempted: 1, Completed: 1, Planned: 3})
 		close(s.progressReady)
 	}
 	<-ctx.Done()
-	return httpscheck.DiscoveryResult{Stopped: "cancelled", Observations: []httpscheck.DiscoveryObservation{{Version: tls.VersionTLS12, Outcome: httpscheck.DiscoveryAccepted}}}
+	return operation.DiscoveryResult{Stopped: "cancelled", Observations: []operation.DiscoveryObservation{{Version: operation.TLS12, Outcome: operation.DiscoveryAccepted}}}
 }
 
 func TestControlPaneShowsDiscoveryProgress(t *testing.T) {
@@ -65,7 +64,8 @@ func TestDiscoveryIsSeparateAndCancellable(t *testing.T) {
 	model, _ = pressControlPaneKey(t, model, tea.KeyPressMsg{Code: 'x', Mod: tea.ModCtrl})
 	next, _ := model.Update(<-done)
 	model = next.(ControlPaneModel)
-	if service.discoveryCalls != 1 || service.calls != 0 || len(service.config.Versions) != 1 || service.config.Versions[0] != tls.VersionTLS12 {
+	if service.discoveryCalls != 1 || service.calls != 0 || len(service.config.Offers) != 1 ||
+		len(service.config.Offers[0].Versions) != 1 || service.config.Offers[0].Versions[0] != operation.TLS12 {
 		t.Fatalf("unexpected discovery config: %+v", service.config)
 	}
 	model, _ = pressControlPaneKey(t, model, tea.KeyPressMsg{Code: tea.KeyF4})

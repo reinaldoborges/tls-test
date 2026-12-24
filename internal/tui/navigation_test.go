@@ -10,7 +10,7 @@ import (
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
 
-	"github.com/reinaldoborges/tls-test/internal/httpscheck"
+	"github.com/reinaldoborges/tls-test/internal/operation"
 	"github.com/reinaldoborges/tls-test/internal/testconfig"
 )
 
@@ -18,7 +18,7 @@ func TestExecutionAndSelectionModeUseColorWithPlainFallback(t *testing.T) {
 	t.Setenv("NO_COLOR", "")
 	t.Setenv("TERM", "xterm-256color")
 	model := NewControlPaneModel(&controlPaneTestService{})
-	model.result = &httpscheck.Result{}
+	model.result = &operation.HTTPSResult{}
 	model.runStarted = time.Now()
 	model.selectArea(controlPaneExecution)
 	if !strings.Contains(model.View().Content, controlPaneStyles.focused.Render("Report available (F4).")) {
@@ -31,12 +31,16 @@ func TestExecutionAndSelectionModeUseColorWithPlainFallback(t *testing.T) {
 		if mode == "explicit" {
 			model, _ = pressControlPaneKey(t, model, tea.KeyPressMsg{Code: 'e', Text: "e"})
 		}
-		if !strings.Contains(model.View().Content, controlPaneStyles.focused.Render("Mode: "+mode)) {
+		selected := "[Unspecified]"
+		if mode == "explicit" {
+			selected = "[Explicit]"
+		}
+		if !strings.Contains(model.View().Content, controlPaneStyles.focused.Render(selected)) {
 			t.Errorf("selector %s mode is not colored", mode)
 		}
 	}
 	t.Setenv("NO_COLOR", "1")
-	if view := model.View().Content; view != ansi.Strip(view) || !strings.Contains(view, "Mode: explicit") {
+	if view := model.View().Content; view != ansi.Strip(view) || !strings.Contains(view, "[Explicit]") {
 		t.Fatal("selector mode does not have a readable NO_COLOR fallback")
 	}
 	model, _ = pressControlPaneKey(t, model, tea.KeyPressMsg{Code: tea.KeyEscape})
@@ -51,7 +55,7 @@ func TestConfigurationFocusFollowsVisibleOrder(t *testing.T) {
 	model.width, model.height = 200, 80
 	model.setFocus(controlPaneOperationFocus)
 	labels := []string{
-		"Operation:", "Backend:", "HTTPS URL:", "Trust:", "CA PEM file:", "Replace CA from file",
+		"Operation:", "HTTPS URL:", "Trust:", "CA PEM file:", "Replace CA from file",
 		"TLS versions:", "Edit selections (TLS versions)",
 		"Cipher suites ≤1.2:", "Edit selections (cipher suites ≤1.2)",
 		"TLS 1.3 cipher suites:", "Edit selections (TLS 1.3 cipher suites)",
@@ -208,8 +212,8 @@ func TestConfigurationUsesPrototypeSectionsAndActionLabels(t *testing.T) {
 			t.Errorf("action %q is missing or has redundant brackets:\n%s", action, view)
 		}
 	}
-	if !strings.Contains(view, "[Default]  Explicit") || strings.Contains(view, "[Explicit]") {
-		t.Errorf("default and explicit modes are not visibly segmented:\n%s", view)
+	if !strings.Contains(view, "[Unspecified]  Explicit") || strings.Contains(view, "[Explicit]") {
+		t.Errorf("unspecified and explicit modes are not visibly segmented:\n%s", view)
 	}
 }
 
@@ -236,8 +240,11 @@ func TestConfigurationInputUsesNativeCursor(t *testing.T) {
 func TestClickingURLAfterTabFocusRestoresEditingAndCursor(t *testing.T) {
 	model := NewControlPaneModel(&controlPaneTestService{})
 	model.input.SetValue("https://example.test/abc")
-	for range 3 {
+	for range 10 {
 		model, _ = pressControlPaneKey(t, model, tea.KeyPressMsg{Code: tea.KeyTab, Mod: tea.ModShift})
+		if model.tabFocus {
+			break
+		}
 	}
 	if !model.tabFocus {
 		t.Fatal("Shift+Tab did not reach the tab strip")
@@ -461,7 +468,7 @@ func TestPlainTextKeepsTabFocusAndOutcomesDistinct(t *testing.T) {
 	}
 
 	model.selectArea(controlPaneReport)
-	model.result = &httpscheck.Result{HTTP: httpscheck.HTTPResult{Status: httpscheck.StatusSucceeded}}
+	model.result = &operation.HTTPSResult{HTTP: operation.HTTPResponse{Status: operation.StatusSucceeded}}
 	model = expandReportSection(t, model, "Outcome")
 	plain = ansi.Strip(model.View().Content)
 	if !strings.Contains(plain, "Outcome: HTTPS test completed") {
@@ -484,8 +491,8 @@ func TestPageKeysScrollTheActivePaneWithoutChangingFocus(t *testing.T) {
 
 func TestControlPaneMouseSelectsTabsAndWheelScrollKeepsKeyboardFocus(t *testing.T) {
 	model := NewControlPaneModel(&controlPaneTestService{})
-	model.result = &httpscheck.Result{
-		HTTP: httpscheck.HTTPResult{Body: []byte(strings.Repeat("long report content ", 100))},
+	model.result = &operation.HTTPSResult{
+		HTTP: operation.HTTPResponse{Body: []byte(strings.Repeat("long report content ", 100))},
 	}
 
 	x := 2

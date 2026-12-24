@@ -9,22 +9,21 @@ import (
 	"charm.land/bubbles/v2/textinput"
 	tea "charm.land/bubbletea/v2"
 
-	"github.com/reinaldoborges/tls-test/internal/httpscheck"
+	"github.com/reinaldoborges/tls-test/internal/operation"
+	"github.com/reinaldoborges/tls-test/internal/report"
 	"github.com/reinaldoborges/tls-test/internal/testconfig"
 )
 
 // Service runs an HTTPS test for the TUI.
-type Service interface {
-	Run(context.Context, httpscheck.Config) httpscheck.Result
-}
+type Service = operation.HTTPSOperation
 
 // Model is the state of the TLS test terminal interface.
 type Model struct {
 	service                     Service
+	discoveryService            operation.DiscoveryOperation
 	input                       textinput.Model
 	caInput                     textinput.Model
 	trust                       trustMode
-	backend                     httpscheck.Backend
 	tlsInputs                   []textinput.Model
 	versionMode                 string
 	versionSelections           string
@@ -42,13 +41,14 @@ type Model struct {
 	width                       int
 	height                      int
 	scroll                      int
-	result                      *httpscheck.Result
-	discovery                   *httpscheck.DiscoveryResult
+	result                      *operation.HTTPSResult
+	discovery                   *operation.DiscoveryResult
 	cancelDiscovery             context.CancelFunc
 	running                     bool
 	focusCmd                    tea.Cmd
-	reportConfig                httpscheck.Config
-	discoveryConfig             httpscheck.DiscoveryConfig
+	reportConfig                operation.HTTPSRequest
+	discoveryConfig             operation.DiscoveryRequest
+	reportMetadata              report.OperationMetadata
 	exportInput                 textinput.Model
 	exporting                   bool
 	exportConfirm               bool
@@ -69,10 +69,20 @@ type Model struct {
 	groupSelections             string
 }
 
-type resultMsg httpscheck.Result
+type resultMsg operation.HTTPSResult
 
 // NewModel creates a TUI model backed by service.
 func NewModel(service Service) Model {
+	var discovery operation.DiscoveryOperation
+	if candidate, ok := service.(operation.DiscoveryOperation); ok {
+		discovery = candidate
+	}
+	return NewModelWithOperations(service, discovery)
+}
+
+// NewModelWithOperations creates a TUI model with independent operation
+// executors for HTTPS testing and capability discovery.
+func NewModelWithOperations(service operation.HTTPSOperation, discovery operation.DiscoveryOperation) Model {
 	input := textinput.New()
 	input.Prompt = "HTTPS URL: "
 	input.Placeholder = "https://example.test/"
@@ -83,8 +93,8 @@ func NewModel(service Service) Model {
 	caInput.Placeholder = "path/to/ca.pem"
 	caInput.SetWidth(72)
 	model := Model{
-		service: service, input: input, caInput: caInput, tlsInputs: newTLSInputs(),
-		focusCmd: focusCmd, persistence: newPersistencePrompt(), configOperation: testconfig.HTTPSOperation, backend: httpscheck.BackendGo,
+		service: service, discoveryService: discovery, input: input, caInput: caInput, tlsInputs: newTLSInputs(),
+		focusCmd: focusCmd, persistence: newPersistencePrompt(), configOperation: testconfig.HTTPSOperation,
 	}
 	model.persistence.baseline = model.formSnapshot()
 	return model
@@ -102,13 +112,15 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.width, m.height = message.Width, message.Height
 		return m, nil
 	case resultMsg:
-		result := httpscheck.Result(message)
+		result := operation.HTTPSResult(message)
 		m.result = &result
+		m.reportMetadata.CompletedAt = time.Now()
 		m.running = false
 		return m, nil
 	case discoveryMsg:
-		result := httpscheck.DiscoveryResult(message)
+		result := operation.DiscoveryResult(message)
 		m.discovery = &result
+		m.reportMetadata.CompletedAt = time.Now()
 		m.running = false
 		m.cancelDiscovery = nil
 		return m, nil
@@ -167,10 +179,6 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			return m, nil
 		}
-		if message.Code == 'b' && message.Mod&tea.ModCtrl != 0 {
-			m.toggleBackend()
-			return m, nil
-		}
 		if message.Code == 't' && message.Mod&tea.ModCtrl != 0 {
 			m.scroll = 0
 			m.trust = (m.trust + 1) % trustModeCount
@@ -200,10 +208,13 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			options, err := m.tlsOptions()
 			snapshot := m.inputSnapshot(options)
-			config := snapshot.httpsConfig()
-			m.reportConfig = config
+			request, requestErr := snapshot.httpsRequest()
+			if err == nil {
+				err = requestErr
+			}
+			m.reportConfig = request
 			if err != nil {
-				m.result = &httpscheck.Result{Backend: config.Backend, TLS: httpscheck.TLSResult{Status: httpscheck.StatusNotAttempted}, Verification: httpscheck.VerificationResult{Status: httpscheck.StatusNotAttempted}, HTTP: httpscheck.HTTPResult{Status: httpscheck.StatusNotAttempted}, Failure: &httpscheck.Failure{Stage: httpscheck.StageInput, Message: err.Error()}}
+				m.result = &operation.HTTPSResult{Failure: &operation.Failure{Stage: operation.FailureInput, Message: err.Error()}}
 				m.discovery = nil
 				return m, nil
 			}
@@ -274,14 +285,7 @@ func (m Model) content() string {
 	}
 	content.WriteString(m.input.View())
 	fmt.Fprintf(&content, "\nTrust: %s (Ctrl+T to change)\n", m.trust)
-	fmt.Fprintf(&content, "Backend: %s (Ctrl+B to change)\n", httpscheck.SelectedBackend(m.backend))
-	if m.backend == httpscheck.BackendOpenSSL {
-		if httpscheck.ValidateBackend(m.backend) != nil {
-			content.WriteString("OpenSSL is unavailable; select Go to run a test.\n")
-		} else {
-			content.WriteString("OpenSSL supports default offers and configured trust; HTTPS supports HTTP/1.1 and HTTP/2.\n")
-		}
-	}
+	content.WriteString("Backend compatibility cannot currently be assessed; TLS offers are editable drafts only.\n")
 	fmt.Fprintf(&content, "Saved configuration operation: %s (Ctrl+P to switch)\n", m.configOperation)
 	if m.trust.usesCA() {
 		content.WriteString(m.caInput.View())
@@ -296,8 +300,7 @@ func (m Model) content() string {
 	content.WriteString("Server capability discovery is available from Configuration using its focused Start action; Ctrl+X cancels it.\n")
 	content.WriteString("Ctrl+E exports the most recent result as a Markdown report.\n")
 	content.WriteString("Ctrl+O saves a configuration; Ctrl+R loads one into editable inputs without a request.\n")
-	fmt.Fprintf(&content, "Discovery limits: %d attempts, %s total, %s per attempt. Go cannot enforce explicit TLS 1.3 suites; unsupported combinations are retained as local limits.\n",
-		httpscheck.DiscoveryMaxAttempts, httpscheck.DiscoveryMaxDuration, httpscheck.DiscoveryAttemptTimeout)
+	content.WriteString("Discovery evaluates only explicitly represented offers; unsupported combinations remain unassessed without an executor.\n")
 	if m.running {
 		if m.cancelDiscovery != nil {
 			content.WriteString("\nRunning discovery… Ctrl+X cancels.\n")
@@ -316,11 +319,11 @@ func (m Model) content() string {
 	return content.String()
 }
 
-func writeResult(content *strings.Builder, result httpscheck.Result) {
+func writeResult(content *strings.Builder, result operation.HTTPSResult) {
 	for _, warning := range result.Warnings {
 		fmt.Fprintln(content, warning)
 	}
-	fmt.Fprintf(content, "Backend: %s\nTLS: %s", httpscheck.SelectedBackend(result.Backend), result.TLS.Status)
+	fmt.Fprintf(content, "TLS: %s", result.TLS.Status)
 	content.WriteByte('\n')
 	fmt.Fprintf(content, "TLS version: %s\n", observedReportValueOrLegacy(result.TLS.VersionObservation, result.TLS.Version))
 	fmt.Fprintf(content, "Cipher suite: %s\n", observedReportValueOrLegacy(result.TLS.CipherSuiteObservation, result.TLS.CipherSuite))
@@ -332,11 +335,11 @@ func writeResult(content *strings.Builder, result httpscheck.Result) {
 	fmt.Fprintf(content, "TLS handshake signature scheme: %s\n", observedReportValue(result.TLS.HandshakeSignature))
 	fmt.Fprintf(content, "ALPN: %s\n", observedReportValueOrLegacy(result.TLS.ALPNObservation, result.TLS.ALPN))
 	fmt.Fprintf(content, "Session resumption: %s\n", observedReportValue(result.TLS.Resumption))
-	fmt.Fprintf(content, "Certificate verification: %s\n", result.Verification.Status)
-	if result.Verification.Reason != "" {
-		fmt.Fprintf(content, "Verification reason: %s\n", result.Verification.Reason)
+	fmt.Fprintf(content, "Certificate verification: %s\n", result.CertificateVerification.Status)
+	if result.CertificateVerification.Reason != "" {
+		fmt.Fprintf(content, "Verification reason: %s\n", result.CertificateVerification.Reason)
 	}
-	if result.Verification.Status == httpscheck.StatusUnverified {
+	if result.CertificateVerification.Status == operation.StatusUnverified {
 		content.WriteString("WARNING: certificate and hostname verification were disabled; this connection is unverified.\n")
 	}
 	if result.TLS.RevocationChecked {
@@ -371,7 +374,7 @@ func writeResult(content *strings.Builder, result httpscheck.Result) {
 	writeTLSCertificateDetails(content, result.TLS, "")
 }
 
-func writeTLSCertificateDetails(content *strings.Builder, result httpscheck.TLSResult, indent string) {
+func writeTLSCertificateDetails(content *strings.Builder, result operation.TLSHandshake, indent string) {
 	detailIndent := indent + "  "
 	if len(result.PeerCertificates) == 0 {
 		fmt.Fprintf(content, "%sPeer certificates: %s\n", indent, observedReportValue(result.PeerCertificatesObservation))
@@ -394,7 +397,7 @@ func writeTLSCertificateDetails(content *strings.Builder, result httpscheck.TLSR
 	}
 }
 
-func writeCertificateDetails(content *strings.Builder, cert httpscheck.CertificateInfo, indent string) {
+func writeCertificateDetails(content *strings.Builder, cert operation.Certificate, indent string) {
 	fmt.Fprintf(content, "%sSubject: %s\n", indent, cert.Subject)
 	fmt.Fprintf(content, "%sIssuer: %s\n", indent, cert.Issuer)
 	fmt.Fprintf(content, "%sCertificate public key: %s; certificate issuer signature: %s\n", indent, availableOrUnavailable(cert.PublicKey), availableOrUnavailable(cert.Signature))

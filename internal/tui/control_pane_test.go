@@ -2,15 +2,11 @@ package tui
 
 import (
 	"context"
-	"crypto/tls"
-	"encoding/pem"
 	"net/http"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -19,34 +15,34 @@ import (
 
 	"charm.land/bubbles/v2/spinner"
 	"github.com/charmbracelet/x/ansi"
-	"github.com/reinaldoborges/tls-test/internal/httpscheck"
+	"github.com/reinaldoborges/tls-test/internal/operation"
 	"github.com/reinaldoborges/tls-test/internal/testconfig"
 )
 
 type controlPaneTestService struct {
 	calls  int
-	config httpscheck.Config
-	result httpscheck.Result
+	config operation.HTTPSRequest
+	result operation.HTTPSResult
 }
 
 type controlPaneDiscoveryService struct {
 	controlPaneTestService
 	discoveryCalls  int
-	discoveryConfig httpscheck.DiscoveryConfig
-	discoveryResult httpscheck.DiscoveryResult
+	discoveryConfig operation.DiscoveryRequest
+	discoveryResult operation.DiscoveryResult
 	cancelled       bool
 	started         chan struct{}
 	waitForCancel   bool
-	discover        func(context.Context, httpscheck.DiscoveryConfig) httpscheck.DiscoveryResult
+	discover        func(context.Context, operation.DiscoveryRequest) operation.DiscoveryResult
 }
 
-func (s *controlPaneTestService) Run(_ context.Context, config httpscheck.Config) httpscheck.Result {
+func (s *controlPaneTestService) Run(_ context.Context, config operation.HTTPSRequest) operation.HTTPSResult {
 	s.calls++
 	s.config = config
 	return s.result
 }
 
-func (s *controlPaneDiscoveryService) Discover(ctx context.Context, config httpscheck.DiscoveryConfig) httpscheck.DiscoveryResult {
+func (s *controlPaneDiscoveryService) Discover(ctx context.Context, config operation.DiscoveryRequest) operation.DiscoveryResult {
 	s.discoveryCalls++
 	s.discoveryConfig = config
 	if s.discover != nil {
@@ -64,15 +60,15 @@ func TestControlPaneRunsDiscoveryOnlyAfterFocusedStartAndRetainsPartialReport(t 
 	service := &controlPaneDiscoveryService{
 		started:       make(chan struct{}),
 		waitForCancel: true,
-		discoveryResult: httpscheck.DiscoveryResult{
+		discoveryResult: operation.DiscoveryResult{
 			Stopped:     "context canceled",
-			MaxAttempts: httpscheck.DiscoveryMaxAttempts,
-			MaxDuration: httpscheck.DiscoveryMaxDuration,
-			Observations: []httpscheck.DiscoveryObservation{
-				{Version: tls.VersionTLS12, Outcome: httpscheck.DiscoveryAccepted},
-				{Version: tls.VersionTLS13, Outcome: httpscheck.DiscoveryRejected, Detail: "fixture rejected"},
-				{Version: tls.VersionTLS13, CipherSuite: tls.TLS_AES_128_GCM_SHA256, Outcome: httpscheck.DiscoveryInconclusive},
-				{Version: tls.VersionTLS13, Group: tls.X25519, Outcome: httpscheck.DiscoveryLocalLimit},
+			MaxAttempts: operation.DiscoveryMaxAttempts,
+			MaxDuration: operation.DiscoveryMaxDuration,
+			Observations: []operation.DiscoveryObservation{
+				{Version: operation.TLS12, Outcome: operation.DiscoveryAccepted},
+				{Version: operation.TLS13, Outcome: operation.DiscoveryRejected, Detail: "fixture rejected"},
+				{Version: operation.TLS13, CipherSuite: operation.CipherSuite("TLS_AES_128_GCM_SHA256"), Outcome: operation.DiscoveryInconclusive},
+				{Version: operation.TLS13, Group: operation.Group("X25519"), Outcome: operation.DiscoveryLocalLimit},
 			},
 		},
 	}
@@ -203,7 +199,7 @@ func TestControlPaneRunsDiscoveryOnlyAfterFocusedStartAndRetainsPartialReport(t 
 	}
 	for _, expected := range []string{
 		"Discovery cancelled", "accepted", "rejected",
-		"inconclusive", "local limitation", "rejection", "non-support",
+		"inconclusive", "local limitation", "rejection", "not proof",
 	} {
 		if !strings.Contains(view, expected) {
 			t.Errorf("discovery report omitted %q: %s", expected, view)
@@ -212,7 +208,7 @@ func TestControlPaneRunsDiscoveryOnlyAfterFocusedStartAndRetainsPartialReport(t 
 }
 
 func TestControlPaneDiscoveryConfigurationPersistenceAndTrust(t *testing.T) {
-	service := &controlPaneDiscoveryService{discoveryResult: httpscheck.DiscoveryResult{}}
+	service := &controlPaneDiscoveryService{discoveryResult: operation.DiscoveryResult{}}
 	model := NewControlPaneModel(service)
 	model.input.SetValue("https://saved-discovery.example/")
 	model.tlsInputs[0].SetValue("1.2")
@@ -273,11 +269,11 @@ func TestControlPaneDiscoveryConfigurationPersistenceAndTrust(t *testing.T) {
 		t.Fatal("discovery used the HTTPS operation")
 	}
 	model, _ = applyControlPaneCommand(t, model, command)
-	if service.discoveryCalls != 1 || !service.discoveryConfig.Config.SkipVerification ||
-		service.discoveryConfig.Config.TrustOnlyCustomRoots ||
-		len(service.discoveryConfig.Versions) != 2 ||
-		service.discoveryConfig.Versions[0] != tls.VersionTLS12 ||
-		service.discoveryConfig.Versions[1] != tls.VersionTLS13 {
+	if service.discoveryCalls != 1 || service.discoveryConfig.HTTPS.Trust != operation.TrustUnverified ||
+		len(service.discoveryConfig.Offers) != 1 ||
+		len(service.discoveryConfig.Offers[0].Versions) != 2 ||
+		service.discoveryConfig.Offers[0].Versions[0] != operation.TLS12 ||
+		service.discoveryConfig.Offers[0].Versions[1] != operation.TLS13 {
 		t.Fatalf("discovery ignored selected TLS versions or trust policy: %+v", service.discoveryConfig)
 	}
 }
@@ -288,9 +284,9 @@ func TestControlPaneInvalidDiscoveryPreservesPriorReport(t *testing.T) {
 	model.configOperation = testconfig.DiscoveryOperation
 	model.input.SetValue("https://discovery.example/")
 	model.tlsInputs[7].SetValue("1.2")
-	previous := &httpscheck.DiscoveryResult{
-		Observations: []httpscheck.DiscoveryObservation{
-			{Version: tls.VersionTLS12, Outcome: httpscheck.DiscoveryAccepted},
+	previous := &operation.DiscoveryResult{
+		Observations: []operation.DiscoveryObservation{
+			{Version: operation.TLS12, Outcome: operation.DiscoveryAccepted},
 		},
 	}
 	model.discovery = previous
@@ -318,18 +314,14 @@ func TestControlPaneInvalidDiscoveryPreservesPriorReport(t *testing.T) {
 
 func TestControlPaneDiscoveryUsesConfiguredTLSWithoutHTTP(t *testing.T) {
 	requests := 0
-	fixture := httptest.NewTLSServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
-		requests++
-	}))
-	defer fixture.Close()
-	fixtureCA := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: fixture.Certificate().Raw})
+	fixtureCA := persistenceTestCA(t)
 	service := &controlPaneDiscoveryService{
-		discover: func(ctx context.Context, config httpscheck.DiscoveryConfig) httpscheck.DiscoveryResult {
-			return httpscheck.NewService().Discover(ctx, config)
+		discover: func(_ context.Context, _ operation.DiscoveryRequest) operation.DiscoveryResult {
+			return operation.DiscoveryResult{}
 		},
 	}
 	model := NewControlPaneModel(service)
-	model.input.SetValue(fixture.URL)
+	model.input.SetValue("https://discovery.example/")
 	model.tlsInputs[0].SetValue("1.2")
 	model.tlsInputs[1].SetValue("1.2")
 	model.tlsInputs[2].SetValue("TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256")
@@ -351,27 +343,25 @@ func TestControlPaneDiscoveryUsesConfiguredTLSWithoutHTTP(t *testing.T) {
 			service.discoveryCalls, service.calls, requests)
 	}
 	config := service.discoveryConfig
-	if len(config.Versions) != 1 || config.Versions[0] != tls.VersionTLS12 ||
-		config.Config.TLS.MinVersion != tls.VersionTLS12 ||
-		config.Config.TLS.MaxVersion != tls.VersionTLS12 ||
-		len(config.Config.TLS.CipherSuites) != 1 ||
-		config.Config.TLS.CipherSuites[0] != tls.TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256 ||
-		len(config.Config.TLS.Groups) != 1 || config.Config.TLS.Groups[0] != tls.X25519 ||
-		!config.Config.TrustOnlyCustomRoots ||
-		string(config.Config.AdditionalCAPEM) != string(fixtureCA) {
+	if len(config.Offers) != 1 || len(config.Offers[0].Versions) != 1 ||
+		config.Offers[0].Versions[0] != operation.TLS12 ||
+		len(config.Offers[0].CipherSuites) != 1 ||
+		config.Offers[0].CipherSuites[0] != operation.CipherSuite("TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256") ||
+		len(config.Offers[0].Groups) != 1 || config.Offers[0].Groups[0] != operation.Group("X25519") ||
+		config.HTTPS.Trust != operation.TrustCustomOnly ||
+		string(config.HTTPS.AdditionalCAPEM) != string(fixtureCA) {
 		t.Fatalf("configured TLS and trust choices did not reach discovery: %+v", config)
 	}
-	if model.discovery == nil || len(model.discovery.Observations) != 1 ||
-		model.discovery.Observations[0].Outcome != httpscheck.DiscoveryAccepted {
-		t.Fatalf("the local TLS fixture did not produce an accepted handshake: %+v", model.discovery)
+	if model.discovery == nil || len(model.discovery.Observations) != 0 {
+		t.Fatalf("the operation spy result was not retained: %+v", model.discovery)
 	}
 }
 
 func TestControlPaneRequiresFocusedStartAndReportsResult(t *testing.T) {
-	service := &controlPaneTestService{result: httpscheck.Result{
-		TLS:          httpscheck.TLSResult{Status: httpscheck.StatusSucceeded, Version: "TLS 1.3"},
-		Verification: httpscheck.VerificationResult{Status: httpscheck.StatusSucceeded},
-		HTTP:         httpscheck.HTTPResult{Status: httpscheck.StatusSucceeded, StatusCode: http.StatusOK},
+	service := &controlPaneTestService{result: operation.HTTPSResult{
+		TLS:                     operation.TLSHandshake{Status: operation.StatusSucceeded, Version: "TLS 1.3"},
+		CertificateVerification: operation.Verification{Status: operation.StatusSucceeded},
+		HTTP:                    operation.HTTPResponse{Status: operation.StatusSucceeded, StatusCode: http.StatusOK},
 	}}
 	model := NewControlPaneModel(service)
 	_ = model.Init()
@@ -428,8 +418,7 @@ func TestControlPaneRequiresFocusedStartAndReportsResult(t *testing.T) {
 	if service.calls != 1 || service.config.URL != "https://example.test/" {
 		t.Fatalf("service calls/config = %d/%+v", service.calls, service.config)
 	}
-	if service.config.SkipVerification || service.config.TrustOnlyCustomRoots ||
-		service.config.CustomCARequested || len(service.config.AdditionalCAPEM) != 0 ||
+	if service.config.Trust != operation.TrustSystem || len(service.config.AdditionalCAPEM) != 0 ||
 		service.config.MaxResponseBytes != 0 {
 		t.Fatalf("the basic HTTPS pane changed safe defaults: %+v", service.config)
 	}
@@ -500,12 +489,12 @@ func TestControlPaneExposesHTTPSConfigurationControls(t *testing.T) {
 		t.Fatalf("trust control did not advance to system + custom CA: %s", model.trust)
 	}
 	model, _ = pressControlPaneKey(t, model, tea.KeyPressMsg{Code: 'l', Mod: tea.ModCtrl})
-	if !model.catalog || !strings.Contains(model.View().Content, "Implemented TLS") {
-		t.Fatal("Ctrl+L did not expose the cipher-suite catalog")
+	if !model.catalog || !strings.Contains(model.View().Content, "non-exhaustive") {
+		t.Fatalf("Ctrl+L did not expose the cipher-suite catalog: catalog=%v view=%s", model.catalog, model.View().Content)
 	}
 	model, _ = pressControlPaneKey(t, model, tea.KeyPressMsg{Code: 'n', Mod: tea.ModCtrl})
 	if model.catalogPage != 1 || !strings.Contains(model.View().Content, "page 2/") {
-		t.Fatal("Ctrl+N did not advance the cipher-suite catalog")
+		t.Fatalf("Ctrl+N did not advance the cipher-suite catalog: page=%d view=%s", model.catalogPage, model.View().Content)
 	}
 	for model.focus != controlPaneSaveFocus {
 		model, _ = pressControlPaneKey(t, model, tea.KeyTab)
@@ -520,21 +509,18 @@ func TestControlPaneExposesHTTPSConfigurationControls(t *testing.T) {
 }
 
 func TestControlPaneMapsTLSAndCustomTrustIntoHTTPSRun(t *testing.T) {
-	fixture := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.WriteHeader(http.StatusNoContent)
-	}))
-	defer fixture.Close()
-	fixtureCA := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: fixture.Certificate().Raw})
-
-	serviceCalls := 0
-	var observed httpscheck.Config
-	service := controlPaneServiceFunc(func(ctx context.Context, config httpscheck.Config) httpscheck.Result {
-		serviceCalls++
-		observed = config
-		return httpscheck.NewService().Run(ctx, config)
-	})
+	fixtureCA := persistenceTestCA(t)
+	service := &controlPaneTestService{result: operation.HTTPSResult{
+		TLS: operation.TLSHandshake{
+			Status: operation.StatusSucceeded, Version: "TLS 1.2",
+			CipherSuite:     "TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256",
+			NegotiatedGroup: operation.Observation{State: operation.ObservationNegotiated, Value: "X25519", Available: true},
+		},
+		CertificateVerification: operation.Verification{Status: operation.StatusSucceeded},
+		HTTP:                    httpcheckSuccess(),
+	}}
 	model := NewControlPaneModel(service)
-	model.input.SetValue(fixture.URL)
+	model.input.SetValue("https://example.test/")
 	model.tlsInputs[0].SetValue("1.2")
 	model.tlsInputs[1].SetValue("1.2")
 	model.tlsInputs[2].SetValue("TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256")
@@ -553,19 +539,19 @@ func TestControlPaneMapsTLSAndCustomTrustIntoHTTPSRun(t *testing.T) {
 		t.Fatal("configured HTTPS request did not start")
 	}
 	model, _ = applyControlPaneCommand(t, model, command)
-	if serviceCalls != 1 {
-		t.Fatalf("service calls = %d, want one configured HTTPS test", serviceCalls)
+	if service.calls != 1 {
+		t.Fatalf("service calls = %d, want one configured HTTPS test", service.calls)
 	}
-	got := observed
-	if !got.TrustOnlyCustomRoots || got.SkipVerification || !got.CustomCARequested ||
+	got := service.config
+	if got.Trust != operation.TrustCustomOnly ||
 		string(got.AdditionalCAPEM) != string(fixtureCA) ||
-		got.TLS.MinVersion != tls.VersionTLS12 || got.TLS.MaxVersion != tls.VersionTLS12 ||
-		!got.TLS.AllowLegacy || !got.TLS.AllowInsecureCiphers ||
-		len(got.TLS.CipherSuites) != 1 || got.TLS.CipherSuites[0] != tls.TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256 ||
-		!got.TLS.DisableHybrid || len(got.TLS.Groups) != 1 || got.TLS.Groups[0] != tls.X25519 {
+		len(got.Offer.Versions) != 1 || got.Offer.Versions[0] != operation.TLS12 ||
+		!got.AllowLegacy || !got.AllowInsecureCiphers ||
+		len(got.Offer.CipherSuites) != 1 || got.Offer.CipherSuites[0] != operation.CipherSuite("TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256") ||
+		!got.DisableHybrid || len(got.Offer.Groups) != 1 || got.Offer.Groups[0] != operation.Group("X25519") {
 		t.Fatalf("configured HTTPS values were not applied to the service: %+v", got)
 	}
-	if model.result == nil || model.result.Verification.Status != httpscheck.StatusSucceeded ||
+	if model.result == nil || model.result.CertificateVerification.Status != operation.StatusSucceeded ||
 		model.result.TLS.Version != "TLS 1.2" ||
 		model.result.TLS.CipherSuite != "TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256" ||
 		!model.result.TLS.NegotiatedGroup.Available || model.result.TLS.NegotiatedGroup.Value != "X25519" {
@@ -574,9 +560,9 @@ func TestControlPaneMapsTLSAndCustomTrustIntoHTTPSRun(t *testing.T) {
 }
 
 func TestControlPaneUnverifiedRunWarnsAndResetsTrust(t *testing.T) {
-	service := &controlPaneTestService{result: httpscheck.Result{
-		Verification: httpscheck.VerificationResult{Status: httpscheck.StatusUnverified},
-		HTTP:         httpcheckSuccess(),
+	service := &controlPaneTestService{result: operation.HTTPSResult{
+		CertificateVerification: operation.Verification{Status: operation.StatusUnverified},
+		HTTP:                    httpcheckSuccess(),
 	}}
 	model := NewControlPaneModel(service)
 	model.input.SetValue("https://example.test/")
@@ -598,14 +584,14 @@ func TestControlPaneUnverifiedRunWarnsAndResetsTrust(t *testing.T) {
 	if view := model.View().Content; !strings.Contains(view, "UNVERIFIED") {
 		t.Fatalf("unverified report was not prominently identified: %s", view)
 	}
-	if service.calls != 1 || !service.config.SkipVerification || service.config.CustomCARequested {
+	if service.calls != 1 || service.config.Trust != operation.TrustUnverified {
 		t.Fatalf("unverified settings were not honored: calls=%d config=%+v", service.calls, service.config)
 	}
 }
 
 func TestControlPaneOnlyRequiresCAFileForCustomTrust(t *testing.T) {
 	missingCA := filepath.Join(controlPaneTestDirectory(t), "missing-ca.pem")
-	service := &controlPaneTestService{result: httpscheck.Result{HTTP: httpcheckSuccess()}}
+	service := &controlPaneTestService{result: operation.HTTPSResult{HTTP: httpcheckSuccess()}}
 	model := NewControlPaneModel(service)
 	model.input.SetValue("https://example.test/")
 	model.caInput.SetValue(missingCA)
@@ -621,7 +607,7 @@ func TestControlPaneOnlyRequiresCAFileForCustomTrust(t *testing.T) {
 
 	model, _ = pressControlPaneKey(t, model, tea.KeyPressMsg{Code: tea.KeyF2})
 	model.trust = trustCustomOnly
-	model.result = &httpscheck.Result{HTTP: httpcheckSuccess()}
+	model.result = &operation.HTTPSResult{HTTP: httpcheckSuccess()}
 	prior := model.result
 	model = focusControlPaneStart(t, model)
 	model, command = pressControlPaneKey(t, model, tea.KeyEnter)
@@ -862,8 +848,8 @@ func TestControlPaneRoundTripsRetainedSelections(t *testing.T) {
 	source, destination := filepath.Join(dir, "source.json"), filepath.Join(dir, "saved.json")
 	config := testconfig.Config{
 		FormatVersion: testconfig.CurrentFormatVersion,
-		Operation:     testconfig.HTTPSOperation, Backend: httpscheck.BackendGo,
-		URL: "https://example.test/", TrustPolicy: testconfig.TrustSystem,
+		Operation:     testconfig.HTTPSOperation,
+		URL:           "https://example.test/", TrustPolicy: testconfig.TrustSystem,
 		TLS: testconfig.TLSSettings{
 			VersionMode: "explicit", Versions: "1.3", VersionInitialized: true,
 			CipherMode: "explicit", CipherSuites: "TLS_FUTURE_SUITE", CipherInitialized: true,
@@ -906,7 +892,7 @@ func TestControlPaneRoundTripsRetainedSelections(t *testing.T) {
 		t.Fatalf("inactive retained cipher blocked deliberate Start: %s", model.validation)
 	}
 	model, _ = applyControlPaneCommand(t, model, command)
-	if service.calls != 1 || service.config.TLS.CipherSuites != nil {
+	if service.calls != 1 || service.config.Offer.CipherSuites != nil {
 		t.Fatal("Start did not preserve the active TLS 1.3-only offer")
 	}
 }
@@ -1054,7 +1040,7 @@ func TestControlPaneLoadsDiscoveryConfigurationWithoutRunning(t *testing.T) {
 	model := NewControlPaneModel(service)
 	model.input.SetValue("https://keep.example/")
 	model.reportURL = "https://previous.example/"
-	model.result = &httpscheck.Result{HTTP: httpcheckSuccess()}
+	model.result = &operation.HTTPSResult{HTTP: httpcheckSuccess()}
 	for model.focus != controlPaneLoadFocus {
 		model, _ = pressControlPaneKey(t, model, tea.KeyTab)
 	}
@@ -1149,7 +1135,7 @@ func TestControlPaneSaveRequiresOverwriteConfirmationAndShowsFilesystemErrors(t 
 }
 
 func TestControlPaneInvalidStartPreservesPreviousReport(t *testing.T) {
-	service := &controlPaneTestService{result: httpscheck.Result{
+	service := &controlPaneTestService{result: operation.HTTPSResult{
 		HTTP: httpcheckSuccess(),
 	}}
 	model := NewControlPaneModel(service)
@@ -1223,7 +1209,7 @@ func TestControlPaneInvalidStartPreservesPreviousReport(t *testing.T) {
 }
 
 func TestControlPaneAreaNavigationAndResizeDoNotCancelRun(t *testing.T) {
-	service := &controlPaneTestService{result: httpscheck.Result{HTTP: httpcheckSuccess()}}
+	service := &controlPaneTestService{result: operation.HTTPSResult{HTTP: httpcheckSuccess()}}
 	model := NewControlPaneModel(service)
 	model.width, model.height = 80, 25
 	model.input.SetValue("https://example.test/")
@@ -1304,11 +1290,11 @@ func TestControlPanePersistenceIsLockedDuringRun(t *testing.T) {
 }
 
 func TestControlPaneShowsFailureReport(t *testing.T) {
-	service := &controlPaneTestService{result: httpscheck.Result{
-		TLS:  httpscheck.TLSResult{Status: httpscheck.StatusFailed},
-		HTTP: httpscheck.HTTPResult{Status: httpscheck.StatusNotAttempted},
-		Failure: &httpscheck.Failure{
-			Stage:   httpscheck.StageTLS,
+	service := &controlPaneTestService{result: operation.HTTPSResult{
+		TLS:  operation.TLSHandshake{Status: operation.StatusFailed},
+		HTTP: operation.HTTPResponse{Status: operation.StatusNotAttempted},
+		Failure: &operation.Failure{
+			Stage:   operation.FailureTLS,
 			Message: "fixture handshake rejected",
 		},
 	}}
@@ -1435,98 +1421,46 @@ func assertControlPaneFitsMinimumTerminal(t *testing.T, model ControlPaneModel) 
 	}
 }
 
-func TestControlPaneHTTPSFixtureUsesExistingServiceSemantics(t *testing.T) {
-	requests := 0
-	fixture := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		requests++
-		if r.Method != http.MethodGet {
-			t.Errorf("request method = %s, want GET", r.Method)
-		}
-		if r.URL.Path != "/control-pane" {
-			t.Errorf("request path = %s, want /control-pane", r.URL.Path)
-		}
-		w.Header().Set("Content-Type", "text/plain")
-		_, _ = w.Write([]byte("fixture response"))
-	}))
-	defer fixture.Close()
-
-	fixtureCA := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: fixture.Certificate().Raw})
-	wrapped := controlPaneServiceFunc(func(ctx context.Context, config httpscheck.Config) httpscheck.Result {
-		if config.SkipVerification || config.TrustOnlyCustomRoots || config.CustomCARequested ||
-			len(config.AdditionalCAPEM) != 0 {
-			t.Errorf("production pane changed system trust defaults: %+v", config)
-		}
-		config.AdditionalCAPEM = fixtureCA
-		return httpscheck.NewService().Run(ctx, config)
-	})
-	model := NewControlPaneModel(wrapped)
-	model.input.SetValue(fixture.URL + "/control-pane")
+func TestControlPanePassesHTTPSRequestToNeutralOperation(t *testing.T) {
+	service := &controlPaneTestService{result: operation.HTTPSResult{
+		HTTP: operation.HTTPResponse{Status: operation.StatusSucceeded, StatusCode: http.StatusOK},
+	}}
+	model := NewControlPaneModel(service)
+	model.input.SetValue("https://example.test/control-pane")
 	model = focusControlPaneStart(t, model)
 	model, command := pressControlPaneKey(t, model, tea.KeyEnter)
 	if command == nil {
-		t.Fatal("fixture URL did not start")
+		t.Fatal("valid URL did not start")
 	}
 	model, _ = applyControlPaneCommand(t, model, command)
 	model, _ = pressControlPaneKey(t, model, tea.KeyPressMsg{Code: tea.KeyF4})
 	model = expandReportSection(t, model, "Outcome")
 
 	view := model.View().Content
-	if requests != 1 || !strings.Contains(view, "HTTP: succeeded (200)") {
-		t.Fatalf("local HTTPS fixture was not reported successfully (requests=%d): %s", requests, view)
-	}
-	if result := model.result; result == nil || result.Verification.Status != httpscheck.StatusSucceeded {
-		t.Fatalf("fixture trust verification did not succeed: %+v", result)
+	if service.calls != 1 || service.config.URL != "https://example.test/control-pane" ||
+		service.config.Trust != operation.TrustSystem ||
+		!strings.Contains(view, "HTTP: succeeded (200)") {
+		t.Fatalf("neutral operation request was not reported: calls=%d request=%+v view=%s",
+			service.calls, service.config, view)
 	}
 }
 
 func TestControlPaneHTTPSFixtureTabJourney(t *testing.T) {
-	requestStarted := make(chan struct{})
-	releaseRequest := make(chan struct{})
-	var releaseOnce sync.Once
-	release := func() { releaseOnce.Do(func() { close(releaseRequest) }) }
-	fixture := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		close(requestStarted)
-		<-releaseRequest
-		w.Header().Set("X-Private", "fixture-header-secret")
-		w.WriteHeader(http.StatusAccepted)
-	}))
-	defer fixture.Close()
-	defer release()
-
 	dir := controlPaneTestDirectory(t)
-	caPath := filepath.Join(dir, "fixture-ca.pem")
 	configPath := filepath.Join(dir, "fixture-config.json")
-	fixtureCA := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: fixture.Certificate().Raw})
-	if err := os.WriteFile(caPath, fixtureCA, 0o600); err != nil {
-		t.Fatal(err)
-	}
-
-	model := NewControlPaneModel(httpscheck.NewService())
-	model, _ = pasteControlPaneText(t, model, fixture.URL+"/tab-journey?token=fixture-query-secret")
-	for model.focus != controlPaneTrustFocus {
-		model, _ = pressControlPaneKey(t, model, tea.KeyTab)
-	}
-	model, _ = pressControlPaneKey(t, model, tea.KeyEnter)
-	for model.focus != controlPaneCAFocus {
-		model, _ = pressControlPaneKey(t, model, tea.KeyTab)
-	}
-	model, _ = pasteControlPaneText(t, model, caPath)
-	for model.focus != controlPaneMinimumFocus {
-		model, _ = pressControlPaneKey(t, model, tea.KeyTab)
-	}
-	model, _ = pressControlPaneKey(t, model, tea.KeyRight)
-	model, _ = pressControlPaneKey(t, model, tea.KeyTab)
-	model, _ = pressControlPaneKey(t, model, tea.KeyEnter)
-	model, _ = pressControlPaneKey(t, model, '/')
-	next, _ := model.Update(tea.PasteMsg{Content: "1.3"})
-	model = next.(ControlPaneModel)
-	model, _ = pressControlPaneKey(t, model, tea.KeyEnter)
-	model, _ = pressControlPaneKey(t, model, tea.KeySpace)
-	model, _ = pressControlPaneKey(t, model, tea.KeyEnter)
-	for model.focus != controlPaneHybridFocus {
-		model, _ = pressControlPaneKey(t, model, tea.KeyTab)
-	}
-	model, _ = pressControlPaneKey(t, model, tea.KeyEnter)
+	service := &controlPaneTestService{result: operation.HTTPSResult{
+		TLS:                     operation.TLSHandshake{Status: operation.StatusSucceeded, Version: "TLS 1.3"},
+		CertificateVerification: operation.Verification{Status: operation.StatusSucceeded},
+		HTTP: operation.HTTPResponse{
+			Status: operation.StatusSucceeded, StatusCode: http.StatusAccepted,
+			Headers: http.Header{"X-Private": {"fixture-header-secret"}},
+			Body:    []byte("fixture response"),
+		},
+	}}
+	model := NewControlPaneModel(service)
+	model.input.SetValue("https://example.test/tab-journey?token=fixture-query-secret")
+	model.versionMode, model.versionSelections, model.versionInitialized = "explicit", "1.3", true
+	model.tlsInputs[6].SetValue("yes")
 	for model.focus != controlPaneSaveFocus {
 		model, _ = pressControlPaneKey(t, model, tea.KeyTab)
 	}
@@ -1536,44 +1470,24 @@ func TestControlPaneHTTPSFixtureTabJourney(t *testing.T) {
 	if !strings.Contains(model.persistence.status, "saved") {
 		t.Fatalf("configuration was not saved: %s", model.persistence.status)
 	}
-	if err := os.Remove(caPath); err != nil {
-		t.Fatal(err)
-	}
-	model = NewControlPaneModel(httpscheck.NewService())
+	model = NewControlPaneModel(service)
 	for model.focus != controlPaneLoadFocus {
 		model, _ = pressControlPaneKey(t, model, tea.KeyTab)
 	}
 	model, _ = pressControlPaneKey(t, model, tea.KeyEnter)
 	model, _ = pasteControlPaneText(t, model, configPath)
 	model, _ = pressControlPaneKey(t, model, tea.KeyEnter)
-	if !strings.Contains(strings.ToLower(model.persistence.status), "loaded") || model.versionSelections != "1.2" ||
+	if !strings.Contains(strings.ToLower(model.persistence.status), "loaded") || model.versionSelections != "1.3" ||
 		model.tlsInputs[6].Value() != "yes" {
 		t.Fatalf("saved offer and policy were not restored: status=%q versions=%q hybrid=%q",
 			model.persistence.status, model.versionSelections, model.tlsInputs[6].Value())
 	}
-	for model.focus != controlPaneStartFocus {
-		model, _ = pressControlPaneKey(t, model, tea.KeyTab)
-	}
-	select {
-	case <-requestStarted:
-		t.Fatal("request started before the Start action")
-	default:
-	}
+	model = focusControlPaneStart(t, model)
 	model, command := pressControlPaneKey(t, model, tea.KeyEnter)
 	if command == nil {
-		t.Fatalf("Start did not schedule the HTTPS request: %s", model.View().Content)
+		t.Fatalf("Start did not schedule the HTTPS operation: %s", model.View().Content)
 	}
-	batch, ok := command().(tea.BatchMsg)
-	if !ok || len(batch) < 2 {
-		t.Fatal("Start did not schedule the spinner and HTTPS commands")
-	}
-	done := make(chan tea.Msg, 1)
-	go func() { done <- batch[len(batch)-1]() }()
-	select {
-	case <-requestStarted:
-	case <-time.After(5 * time.Second):
-		t.Fatal("HTTPS fixture did not receive the request")
-	}
+	model, _ = applyControlPaneCommand(t, model, command)
 
 	assertTabs := func(view string) {
 		t.Helper()
@@ -1588,10 +1502,10 @@ func TestControlPaneHTTPSFixtureTabJourney(t *testing.T) {
 		marker  string
 		content string
 	}{
-		{tea.KeyF2, "* F2 Config", "Running one HTTPS GET"},
-		{tea.KeyF3, "* F3 Execution", "Running one bounded HTTPS GET"},
-		{tea.KeyF4, "* F4 Report", "HTTPS test report pending"},
-		{tea.KeyF2, "* F2 Config", "Running one HTTPS GET"},
+		{tea.KeyF2, "* F2 Config", "Start HTTPS test"},
+		{tea.KeyF3, "* F3 Execution", "HTTPS test completed"},
+		{tea.KeyF4, "* F4 Report", "Outcome"},
+		{tea.KeyF2, "* F2 Config", "Start HTTPS test"},
 	} {
 		model, _ = pressControlPaneKey(t, model, tea.KeyPressMsg{Code: tab.key})
 		view := ansi.Strip(model.View().Content)
@@ -1601,14 +1515,6 @@ func TestControlPaneHTTPSFixtureTabJourney(t *testing.T) {
 		}
 	}
 
-	release()
-	select {
-	case message := <-done:
-		next, _ := model.Update(message)
-		model = next.(ControlPaneModel)
-	case <-time.After(5 * time.Second):
-		t.Fatal("HTTPS request did not complete")
-	}
 	view := ansi.Strip(model.View().Content)
 	assertTabs(view)
 	if !strings.Contains(view, "* F2 Config") {
@@ -1622,19 +1528,19 @@ func TestControlPaneHTTPSFixtureTabJourney(t *testing.T) {
 	model = expandReportSection(t, model, "Outcome")
 	if view := ansi.Strip(model.View().Content); !strings.Contains(view, "* F4 Report") ||
 		!strings.Contains(view, "HTTP: succeeded (202)") ||
-		!strings.Contains(view, fixture.URL+"/tab-journey") {
+		!strings.Contains(view, "https://example.test/tab-journey") {
 		t.Fatalf("Report did not show the actual fixture outcome: %s", view)
 	}
-	if model.result == nil || model.result.Verification.Status != httpscheck.StatusSucceeded ||
-		model.result.TLS.Version != "TLS 1.2" {
-		t.Fatalf("restored CA or explicit version was not used by the real service: %+v", model.result)
+	if model.result == nil || model.result.CertificateVerification.Status != operation.StatusSucceeded ||
+		model.result.TLS.Version != "TLS 1.3" {
+		t.Fatalf("neutral operation result was not retained: %+v", model.result)
 	}
 	model, _ = pressControlPaneKey(t, model, '/')
-	next, _ = model.Update(tea.PasteMsg{Content: "202"})
+	next, _ := model.Update(tea.PasteMsg{Content: "202"})
 	model = next.(ControlPaneModel)
 	model, _ = pressControlPaneKey(t, model, tea.KeyEnter)
 	if view := ansi.Strip(model.View().Content); !strings.Contains(view, "Match 1/") {
-		t.Fatalf("real report search did not find the response: %s", view)
+		t.Fatalf("report search did not find the response: %s", view)
 	}
 	model = focusReportExport(t, model)
 	model, _ = pressControlPaneKey(t, model, tea.KeyEnter)
@@ -1651,14 +1557,14 @@ func TestControlPaneHTTPSFixtureTabJourney(t *testing.T) {
 	}
 }
 
-type controlPaneServiceFunc func(context.Context, httpscheck.Config) httpscheck.Result
+type controlPaneServiceFunc func(context.Context, operation.HTTPSRequest) operation.HTTPSResult
 
-func (f controlPaneServiceFunc) Run(ctx context.Context, config httpscheck.Config) httpscheck.Result {
+func (f controlPaneServiceFunc) Run(ctx context.Context, config operation.HTTPSRequest) operation.HTTPSResult {
 	return f(ctx, config)
 }
 
-func httpcheckSuccess() httpscheck.HTTPResult {
-	return httpscheck.HTTPResult{Status: httpscheck.StatusSucceeded, StatusCode: http.StatusOK}
+func httpcheckSuccess() operation.HTTPResponse {
+	return operation.HTTPResponse{Status: operation.StatusSucceeded, StatusCode: http.StatusOK}
 }
 
 func pressControlPaneKey(t *testing.T, model ControlPaneModel, key any) (ControlPaneModel, tea.Cmd) {

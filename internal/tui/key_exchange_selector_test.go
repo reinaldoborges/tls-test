@@ -7,9 +7,34 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
 
-	"github.com/reinaldoborges/tls-test/internal/httpscheck"
 	"github.com/reinaldoborges/tls-test/internal/testconfig"
 )
+
+func TestSelectorMouseCanChooseUnspecifiedOffer(t *testing.T) {
+	model := NewControlPaneModel(&controlPaneTestService{})
+	model.width, model.height = controlPaneMinimumWidth, controlPaneMinimumHeight
+	model.setFocus(controlPaneGroupsEditFocus)
+	model, _ = pressControlPaneKey(t, model, tea.KeyEnter)
+	model, _ = pressControlPaneKey(t, model, 'e')
+	lines := strings.Split(ansi.Strip(model.visibleAreaContent(max(4, model.height-9), model.width-4)), "\n")
+	row := -1
+	for index, line := range lines {
+		if strings.Contains(line, "Mode:") && strings.Contains(line, "Unspecified") {
+			row = index
+			break
+		}
+	}
+	if row < 0 {
+		t.Fatalf("selector mode choice was not rendered: %s", model.selectorContent())
+	}
+	line := lines[row]
+	x := 2 + ansi.StringWidth(line[:strings.Index(line, "Unspecified")]) + 1
+	next, _ := model.Update(tea.MouseClickMsg{X: x, Y: 6 + row, Button: tea.MouseLeft})
+	model = next.(ControlPaneModel)
+	if model.selector == nil || model.selector.mode != "default" {
+		t.Fatalf("clicking Unspecified did not choose an empty offer: %+v", model.selector)
+	}
+}
 
 func TestKeyExchangeSelectorUsesSharedModesSearchAndRetainsSelection(t *testing.T) {
 	model := NewControlPaneModel(&controlPaneTestService{})
@@ -17,14 +42,13 @@ func TestKeyExchangeSelectorUsesSharedModesSearchAndRetainsSelection(t *testing.
 		model, _ = pressControlPaneKey(t, model, tea.KeyTab)
 	}
 	model, _ = pressControlPaneKey(t, model, tea.KeyEnter)
-	if model.selector == nil || !strings.Contains(model.View().Content, "Mode: default") {
+	if model.selector == nil || !strings.Contains(model.View().Content, "[Unspecified]") {
 		t.Fatalf("group selector did not open in default mode: %s", model.View().Content)
 	}
 
 	model, _ = pressControlPaneKey(t, model, 'e')
-	view := strings.Join(strings.Fields(strings.ReplaceAll(ansi.Strip(model.View().Content), "│", " ")), " ")
-	if !strings.Contains(view, "choose groups explicitly") {
-		t.Fatalf("unknown backend defaults were not explained: %s", model.View().Content)
+	if !strings.Contains(model.selectorContent(), "no backend defaults are assumed") {
+		t.Fatalf("selector did not explain unspecified offers: %s", model.selectorContent())
 	}
 	model, _ = pressControlPaneKey(t, model, '/')
 	model, _ = pasteControlPaneText(t, model, "X25519MLKEM768")
@@ -49,18 +73,10 @@ func TestKeyExchangeSelectorUsesSharedModesSearchAndRetainsSelection(t *testing.
 		t.Fatal("cancelling a group selector draft changed the active selection")
 	}
 
-	model.backend = httpscheck.BackendOpenSSL
-	for model.focus != controlPaneGroupsEditFocus {
+	for model.focus != controlPaneGroupsFocus {
 		model, _ = pressControlPaneKey(t, model, tea.KeyTab)
 	}
-	model, _ = pressControlPaneKey(t, model, tea.KeyEnter)
-	if !model.selector.selected["X25519MLKEM768"] ||
-		!strings.Contains(model.View().Content, "unavailable") {
-		t.Fatalf("backend change discarded or failed to flag the selected group: %s", model.View().Content)
-	}
-	model.backend = httpscheck.BackendGo
-	model, _ = pressControlPaneKey(t, model, 'd')
-	model, _ = pressControlPaneKey(t, model, tea.KeyEnter)
+	model, _ = pressControlPaneKey(t, model, tea.KeyLeft)
 	if model.tlsInputs[5].Value() != "default" {
 		t.Fatalf("default mode was not applied: %q", model.tlsInputs[5].Value())
 	}
@@ -117,7 +133,7 @@ func TestKeyExchangeSelectionPersistsInDefaultMode(t *testing.T) {
 	}
 	restored, _ = pressControlPaneKey(t, restored, tea.KeyEnter)
 	if !restored.selector.selected["X25519MLKEM768"] ||
-		!strings.Contains(restored.View().Content, "Mode: default") {
+		!strings.Contains(restored.View().Content, "[Unspecified]") {
 		t.Fatalf("load did not restore the inactive group selection: %s", restored.View().Content)
 	}
 	restored, _ = pressControlPaneKey(t, restored, 'e')
@@ -139,10 +155,9 @@ func TestKeyExchangeSelectorMarksTLS13GroupsInactive(t *testing.T) {
 	}
 }
 
-func TestPolicyUnavailableGroupRemainsSelectedAndCannotStart(t *testing.T) {
-	t.Setenv("GODEBUG", "tlskex=pq")
+func TestGroupDraftRemainsSelectedWhenNoExecutorIsAvailable(t *testing.T) {
 	service := &controlPaneTestService{}
-	model := NewControlPaneModel(service)
+	model := NewControlPaneModelWithAvailability(service, OperationAvailability{})
 	model.input.SetValue("https://example.test/")
 	model.groupMode, model.groupSelections = "explicit", "X25519"
 	model.tlsInputs[5].SetValue("X25519")
@@ -151,13 +166,13 @@ func TestPolicyUnavailableGroupRemainsSelectedAndCannotStart(t *testing.T) {
 		model, _ = pressControlPaneKey(t, model, tea.KeyTab)
 	}
 	model, _ = pressControlPaneKey(t, model, tea.KeyEnter)
-	if !model.selector.selected["X25519"] || !strings.Contains(model.View().Content, "unavailable") {
-		t.Fatalf("local policy discarded or failed to flag the selected group: %s", model.View().Content)
+	if !model.selector.selected["X25519"] || !strings.Contains(model.selectorContent(), "not an executability claim") {
+		t.Fatalf("selected group draft was discarded or misrepresented: %s", model.selectorContent())
 	}
 	model, _ = pressControlPaneKey(t, model, tea.KeyEscape)
 	model = focusControlPaneStart(t, model)
 	model, command := pressControlPaneKey(t, model, tea.KeyEnter)
-	if command != nil || service.calls != 0 || !strings.Contains(model.validation, "local tlskex=pq") {
-		t.Fatalf("policy-filtered groups were not rejected before service start: %q", model.validation)
+	if command != nil || service.calls != 0 || !strings.Contains(model.validation, "No backend is available") {
+		t.Fatalf("unavailable Start invoked the executor or lacked guidance: %q", model.validation)
 	}
 }

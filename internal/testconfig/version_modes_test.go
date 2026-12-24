@@ -4,14 +4,13 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/reinaldoborges/tls-test/internal/httpscheck"
 	"github.com/reinaldoborges/tls-test/internal/testconfig"
 )
 
-func TestInactiveOlderCipherSelectionSurvivesPersistence(t *testing.T) {
+func TestCipherSelectionSurvivesPersistenceWithoutCapabilityClaims(t *testing.T) {
 	config := testconfig.Config{
 		FormatVersion: testconfig.CurrentFormatVersion, Operation: testconfig.HTTPSOperation,
-		Backend: httpscheck.BackendGo, URL: "https://example.test/", TrustPolicy: testconfig.TrustSystem,
+		URL: "https://example.test/", TrustPolicy: testconfig.TrustSystem,
 		TLS: testconfig.TLSSettings{VersionMode: "explicit", Versions: "1.3", CipherMode: "explicit",
 			CipherSuites: "TLS_FUTURE_SUITE", CipherInitialized: true},
 	}
@@ -24,27 +23,25 @@ func TestInactiveOlderCipherSelectionSurvivesPersistence(t *testing.T) {
 		t.Fatalf("inactive selection not retained: %+v, %v", restored.TLS, err)
 	}
 	restored.TLS.Versions = "1.2"
-	if err := restored.Validate(); err == nil {
-		t.Fatal("activating an unknown cipher suite must fail")
+	if err := restored.Validate(); err != nil {
+		t.Fatalf("backend compatibility was incorrectly asserted: %v", err)
 	}
 }
 
-func TestExplicitVersionSelectionRoundTripsForBothBackendsAndOperations(t *testing.T) {
-	for _, backend := range []httpscheck.Backend{httpscheck.BackendGo, httpscheck.BackendOpenSSL} {
-		for _, operation := range []testconfig.Operation{testconfig.HTTPSOperation, testconfig.DiscoveryOperation} {
-			config := testconfig.Config{
-				FormatVersion: testconfig.CurrentFormatVersion, Operation: operation, Backend: backend,
-				URL: "https://example.test/", TrustPolicy: testconfig.TrustSystem,
-				TLS: testconfig.TLSSettings{VersionMode: "explicit", Versions: "1.0,1.3", VersionInitialized: true, AllowLegacy: "yes"},
-			}
-			data, err := testconfig.Marshal(config)
-			if err != nil {
-				t.Fatalf("%s/%s marshal: %v", backend, operation, err)
-			}
-			loaded, err := testconfig.Unmarshal(data)
-			if err != nil || loaded.Backend != backend || loaded.Operation != operation || loaded.TLS != config.TLS {
-				t.Fatalf("%s/%s round trip = %+v, %v", backend, operation, loaded, err)
-			}
+func TestExplicitVersionSelectionRoundTripsForBothOperations(t *testing.T) {
+	for _, operation := range []testconfig.Operation{testconfig.HTTPSOperation, testconfig.DiscoveryOperation} {
+		config := testconfig.Config{
+			FormatVersion: testconfig.CurrentFormatVersion, Operation: operation,
+			URL: "https://example.test/", TrustPolicy: testconfig.TrustSystem,
+			TLS: testconfig.TLSSettings{VersionMode: "explicit", Versions: "1.0,1.3", VersionInitialized: true, AllowLegacy: "yes"},
+		}
+		data, err := testconfig.Marshal(config)
+		if err != nil {
+			t.Fatalf("%s marshal: %v", operation, err)
+		}
+		loaded, err := testconfig.Unmarshal(data)
+		if err != nil || loaded.Operation != operation || loaded.TLS != config.TLS {
+			t.Fatalf("%s round trip = %+v, %v", operation, loaded, err)
 		}
 	}
 }

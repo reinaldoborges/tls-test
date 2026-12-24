@@ -8,12 +8,12 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 
-	"github.com/reinaldoborges/tls-test/internal/httpscheck"
+	"github.com/reinaldoborges/tls-test/internal/operation"
 )
 
 func TestExportWarnsAboutSensitiveReportDetails(t *testing.T) {
 	model := NewModel(&testService{})
-	model.result = &httpscheck.Result{}
+	model.result = &operation.HTTPSResult{}
 	next, _ := model.startExport()
 	view := next.(Model).View().Content
 	if !strings.Contains(view, "certificate and test details may still contain sensitive data") {

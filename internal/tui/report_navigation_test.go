@@ -1,7 +1,6 @@
 package tui
 
 import (
-	"crypto/tls"
 	"net/http"
 	"strings"
 	"testing"
@@ -9,14 +8,14 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
 
-	"github.com/reinaldoborges/tls-test/internal/httpscheck"
+	"github.com/reinaldoborges/tls-test/internal/operation"
 	"github.com/reinaldoborges/tls-test/internal/testconfig"
 )
 
 func TestReportSectionsStartCollapsedAndSupportKeyboardNavigation(t *testing.T) {
 	model := NewControlPaneModel(&controlPaneTestService{})
 	model.width, model.height = 120, 80
-	model.result = &httpscheck.Result{HTTP: httpscheck.HTTPResult{
+	model.result = &operation.HTTPSResult{HTTP: operation.HTTPResponse{
 		Headers: http.Header{"Example": {"value"}},
 		Body:    []byte("response fixture"),
 	}}
@@ -53,7 +52,7 @@ func TestReportSectionsStartCollapsedAndSupportKeyboardNavigation(t *testing.T) 
 func TestReportDownNavigatesFromConfigurationSelector(t *testing.T) {
 	model := NewControlPaneModel(&controlPaneTestService{})
 	model.width, model.height = 120, 80
-	model.result = &httpscheck.Result{}
+	model.result = &operation.HTTPSResult{}
 	model.setFocus(controlPaneMinimumFocus)
 	model, _ = pressControlPaneKey(t, model, tea.KeyPressMsg{Code: tea.KeyF4})
 	before := model.reportSection
@@ -69,7 +68,7 @@ func TestReportDownNavigatesFromConfigurationSelector(t *testing.T) {
 
 func TestReportTabFocusTraversesSectionsAndExport(t *testing.T) {
 	model := NewControlPaneModel(&controlPaneTestService{})
-	model.result = &httpscheck.Result{}
+	model.result = &operation.HTTPSResult{}
 	model, _ = pressControlPaneKey(t, model, tea.KeyPressMsg{Code: tea.KeyF4})
 	for range len(model.reportSections()) {
 		model, _ = pressControlPaneKey(t, model, tea.KeyPressMsg{Code: tea.KeyTab})
@@ -102,7 +101,7 @@ func TestReportTabFocusTraversesSectionsAndExport(t *testing.T) {
 func TestExpandedReportSectionsHaveBlankLinesBetweenThem(t *testing.T) {
 	model := NewControlPaneModel(&controlPaneTestService{})
 	model.width, model.height = 120, 80
-	model.result = &httpscheck.Result{HTTP: httpscheck.HTTPResult{Body: []byte("body fixture")}}
+	model.result = &operation.HTTPSResult{HTTP: operation.HTTPResponse{Body: []byte("body fixture")}}
 	model.reportCollapsed = map[string]bool{
 		"HTTP": false, "Response body": false, "Certificate terminology": false,
 	}
@@ -120,7 +119,7 @@ func TestExpandedReportSectionsHaveBlankLinesBetweenThem(t *testing.T) {
 
 func TestHTTPReportHeaderOrderRemainsStableWhileScrolling(t *testing.T) {
 	model := NewControlPaneModel(&controlPaneTestService{})
-	model.result = &httpscheck.Result{HTTP: httpscheck.HTTPResult{
+	model.result = &operation.HTTPSResult{HTTP: operation.HTTPResponse{
 		Headers: http.Header{
 			"Zebra": {"z"}, "Alpha": {"a1", "a2"}, "Middle": {"m"},
 			"Delta": {"d"}, "Echo": {"e"}, "Foxtrot": {"f"},
@@ -154,7 +153,7 @@ func TestReportSectionHeadingsAreColored(t *testing.T) {
 	t.Setenv("NO_COLOR", "")
 	t.Setenv("TERM", "xterm-256color")
 	model := NewControlPaneModel(&controlPaneTestService{})
-	model.result = &httpscheck.Result{}
+	model.result = &operation.HTTPSResult{}
 	var out strings.Builder
 	model.writeReportSections(&out)
 	lines := strings.Split(out.String(), "\n")
@@ -188,10 +187,10 @@ func TestReportSectionHeadingsAreColored(t *testing.T) {
 }
 
 func TestReportSummaryShowsObservedConnection(t *testing.T) {
-	model := NewControlPaneModel(&controlPaneTestService{result: httpscheck.Result{
-		TLS:          httpscheck.TLSResult{Status: httpscheck.StatusSucceeded, Version: "TLS 1.3", CipherSuite: "fixture-suite"},
-		Verification: httpscheck.VerificationResult{Status: httpscheck.StatusSucceeded},
-		HTTP:         httpscheck.HTTPResult{Status: httpscheck.StatusSucceeded},
+	model := NewControlPaneModel(&controlPaneTestService{result: operation.HTTPSResult{
+		TLS:                     operation.TLSHandshake{Status: operation.StatusSucceeded, Version: "TLS 1.3", CipherSuite: "fixture-suite"},
+		CertificateVerification: operation.Verification{Status: operation.StatusSucceeded},
+		HTTP:                    operation.HTTPResponse{Status: operation.StatusSucceeded},
 	}})
 	model.input.SetValue("https://summary.example/")
 	model = focusControlPaneStart(t, model)
@@ -200,7 +199,7 @@ func TestReportSummaryShowsObservedConnection(t *testing.T) {
 	model, _ = pressControlPaneKey(t, model, tea.KeyPressMsg{Code: tea.KeyF4})
 	model = expandReportSection(t, model, "Outcome")
 	view := model.View().Content
-	for _, want := range []string{"Outcome:", "summary.example", "Backend: go", "Test type: HTTPS test", "TLS 1.3", "fixture-suite", "Verification: succeeded"} {
+	for _, want := range []string{"Outcome:", "summary.example", "Test type: HTTPS test", "TLS 1.3", "fixture-suite", "Verification: succeeded"} {
 		if !strings.Contains(view, want) {
 			t.Errorf("summary missing %q:\n%s", want, view)
 		}
@@ -211,10 +210,10 @@ func TestReportSummaryShowsObservedConnection(t *testing.T) {
 func TestReportSectionsProjectCanonicalFailureDetails(t *testing.T) {
 	model := NewControlPaneModel(&controlPaneTestService{})
 	model.reportURL = "https://failure.example/"
-	model.requestedConfig = httpscheck.Config{Backend: httpscheck.BackendGo}
+	model.requestedConfig = operation.HTTPSRequest{}
 	model.reportConfig = model.requestedConfig
-	model.result = &httpscheck.Result{
-		Failure: &httpscheck.Failure{Stage: httpscheck.StageConnection, Message: "canonical failure detail"},
+	model.result = &operation.HTTPSResult{
+		Failure: &operation.Failure{Stage: operation.FailureConnection, Message: "canonical failure detail"},
 	}
 
 	var sectionText strings.Builder
@@ -229,11 +228,11 @@ func TestReportSectionsProjectCanonicalFailureDetails(t *testing.T) {
 }
 
 func TestReportSearchFindsCollapsedDiscoveryAttemptAndSurvivesResize(t *testing.T) {
-	service := &controlPaneDiscoveryService{discoveryResult: httpscheck.DiscoveryResult{
+	service := &controlPaneDiscoveryService{discoveryResult: operation.DiscoveryResult{
 		Stopped: "attempt limit reached",
-		Observations: []httpscheck.DiscoveryObservation{
-			{Version: tls.VersionTLS12, Outcome: httpscheck.DiscoveryRejected, Detail: "first attempt"},
-			{Version: tls.VersionTLS13, Outcome: httpscheck.DiscoveryInconclusive, Detail: "distinctive needle"},
+		Observations: []operation.DiscoveryObservation{
+			{Version: operation.TLS12, Outcome: operation.DiscoveryRejected, Detail: "first attempt"},
+			{Version: operation.TLS13, Outcome: operation.DiscoveryInconclusive, Detail: "distinctive needle"},
 		},
 	}}
 	model := NewControlPaneModel(service)
@@ -270,9 +269,9 @@ func TestReportSearchFindsCollapsedDiscoveryAttemptAndSurvivesResize(t *testing.
 }
 
 func TestReportSectionNavigationAndSearchFeedback(t *testing.T) {
-	model := NewControlPaneModel(&controlPaneTestService{result: httpscheck.Result{
-		HTTP: httpscheck.HTTPResult{Status: httpscheck.StatusSucceeded},
-		TLS:  httpscheck.TLSResult{PeerCertificates: []httpscheck.CertificateInfo{{Subject: "CN=hidden.example"}}},
+	model := NewControlPaneModel(&controlPaneTestService{result: operation.HTTPSResult{
+		HTTP: operation.HTTPResponse{Status: operation.StatusSucceeded},
+		TLS:  operation.TLSHandshake{PeerCertificates: []operation.Certificate{{Subject: "CN=hidden.example"}}},
 	}})
 	model.input.SetValue("https://example.test/")
 	model = focusControlPaneStart(t, model)
@@ -303,7 +302,7 @@ func TestReportSectionNavigationAndSearchFeedback(t *testing.T) {
 
 func TestReportSearchCountsEveryLiteralOccurrence(t *testing.T) {
 	model := NewControlPaneModel(&controlPaneTestService{})
-	model.result = &httpscheck.Result{Warnings: []string{"Needle appears; needle appears again"}}
+	model.result = &operation.HTTPSResult{Warnings: []string{"Needle appears; needle appears again"}}
 	canonical, err := model.canonicalReportMarkdown()
 	if err != nil {
 		t.Fatal(err)
@@ -347,7 +346,7 @@ func TestReportSearchCountsEveryLiteralOccurrence(t *testing.T) {
 
 func TestReportSearchInputUsesNativeTerminalCursor(t *testing.T) {
 	model := NewControlPaneModel(&controlPaneTestService{})
-	model.result = &httpscheck.Result{Warnings: []string{"cursor fixture"}}
+	model.result = &operation.HTTPSResult{Warnings: []string{"cursor fixture"}}
 	model, _ = pressControlPaneKey(t, model, tea.KeyPressMsg{Code: tea.KeyF4})
 	model, _ = pressControlPaneKey(t, model, tea.KeyPressMsg{Code: '/'})
 	view := model.View()
@@ -364,10 +363,10 @@ func TestReportViewStylesCanonicalMarkdownWithoutSettingBackground(t *testing.T)
 	const marker = "highlighted canonical failure"
 	model := NewControlPaneModel(&controlPaneTestService{})
 	model.reportURL = "https://failure.example/"
-	model.requestedConfig = httpscheck.Config{Backend: httpscheck.BackendGo}
+	model.requestedConfig = operation.HTTPSRequest{}
 	model.reportConfig = model.requestedConfig
-	model.result = &httpscheck.Result{Failure: &httpscheck.Failure{
-		Stage: httpscheck.StageConnection, Message: marker,
+	model.result = &operation.HTTPSResult{Failure: &operation.Failure{
+		Stage: operation.FailureConnection, Message: marker,
 	}}
 	model, _ = pressControlPaneKey(t, model, tea.KeyPressMsg{Code: tea.KeyF4})
 	model, _ = pressControlPaneKey(t, model, tea.KeyPressMsg{Code: '/'})
@@ -394,10 +393,10 @@ func TestReportSearchRevealsCanonicalSummaryOccurrence(t *testing.T) {
 	const marker = "canonical failure summary marker"
 	model := NewControlPaneModel(&controlPaneTestService{})
 	model.reportURL = "https://failure.example/"
-	model.requestedConfig = httpscheck.Config{Backend: httpscheck.BackendGo}
+	model.requestedConfig = operation.HTTPSRequest{}
 	model.reportConfig = model.requestedConfig
-	model.result = &httpscheck.Result{Failure: &httpscheck.Failure{
-		Stage: httpscheck.StageConnection, Message: marker,
+	model.result = &operation.HTTPSResult{Failure: &operation.Failure{
+		Stage: operation.FailureConnection, Message: marker,
 	}}
 	model, _ = pressControlPaneKey(t, model, tea.KeyPressMsg{Code: tea.KeyF4})
 	model, _ = pressControlPaneKey(t, model, tea.KeyPressMsg{Code: '/'})
@@ -412,13 +411,12 @@ func TestReportSearchRevealsCanonicalSummaryOccurrence(t *testing.T) {
 
 func TestReportSearchNextRevealsTheNextMatchingDiscoveryAttempt(t *testing.T) {
 	model := NewControlPaneModel(&controlPaneTestService{})
-	model.discovery = &httpscheck.DiscoveryResult{
-		Observations: []httpscheck.DiscoveryObservation{
-			{Outcome: httpscheck.DiscoveryAccepted, Detail: "shared report marker"},
-			{Outcome: httpscheck.DiscoveryRejected, Detail: "shared report marker"},
+	model.discovery = &operation.DiscoveryResult{
+		Observations: []operation.DiscoveryObservation{
+			{Outcome: operation.DiscoveryAccepted, Detail: "shared report marker"},
+			{Outcome: operation.DiscoveryRejected, Detail: "shared report marker"},
 		},
 	}
-	model.discoveryConfig.Config.Backend = httpscheck.BackendGo
 	model, _ = pressControlPaneKey(t, model, tea.KeyPressMsg{Code: tea.KeyF4})
 	model, _ = pressControlPaneKey(t, model, tea.KeyPressMsg{Code: '/'})
 	next, _ := model.Update(tea.PasteMsg{Content: "shared report marker"})
@@ -432,7 +430,7 @@ func TestReportSearchNextRevealsTheNextMatchingDiscoveryAttempt(t *testing.T) {
 
 func TestReportSearchAndClearActionsAreMouseAccessible(t *testing.T) {
 	model := NewControlPaneModel(&controlPaneTestService{})
-	model.result = &httpscheck.Result{Warnings: []string{"mouse search fixture"}}
+	model.result = &operation.HTTPSResult{Warnings: []string{"mouse search fixture"}}
 	model, _ = pressControlPaneKey(t, model, tea.KeyPressMsg{Code: tea.KeyF4})
 	sectionLine := -1
 	sectionContent := ""
@@ -480,7 +478,7 @@ func TestReportSearchAndClearActionsAreMouseAccessible(t *testing.T) {
 
 func TestEscapeLeavesReportSearchWithoutDiscardingTheReport(t *testing.T) {
 	model := NewControlPaneModel(&controlPaneTestService{})
-	model.result = &httpscheck.Result{Warnings: []string{"escape report fixture"}}
+	model.result = &operation.HTTPSResult{Warnings: []string{"escape report fixture"}}
 	model, _ = pressControlPaneKey(t, model, tea.KeyPressMsg{Code: tea.KeyF4})
 	model, _ = pressControlPaneKey(t, model, tea.KeyPressMsg{Code: '/'})
 	next, _ := model.Update(tea.PasteMsg{Content: "escape"})
@@ -495,7 +493,7 @@ func TestEscapeLeavesReportSearchWithoutDiscardingTheReport(t *testing.T) {
 func TestReportViewFallsBackToPlainTextWhenNoColorIsSet(t *testing.T) {
 	t.Setenv("NO_COLOR", "1")
 	model := NewControlPaneModel(&controlPaneTestService{})
-	model.result = &httpscheck.Result{Warnings: []string{"plain report fixture"}}
+	model.result = &operation.HTTPSResult{Warnings: []string{"plain report fixture"}}
 	model, _ = pressControlPaneKey(t, model, tea.KeyPressMsg{Code: tea.KeyF4})
 	model, _ = pressControlPaneKey(t, model, tea.KeyPressMsg{Code: '/'})
 	next, _ := model.Update(tea.PasteMsg{Content: `"Warnings"`})
@@ -513,14 +511,14 @@ func TestReportViewFallsBackToPlainTextWhenNoColorIsSet(t *testing.T) {
 }
 
 func TestReportSummaryIncludesOtherObservedParameters(t *testing.T) {
-	model := NewControlPaneModel(&controlPaneTestService{result: httpscheck.Result{
-		TLS: httpscheck.TLSResult{
-			Status: httpscheck.StatusSucceeded, Version: "TLS 1.3", CipherSuite: "suite",
-			NegotiatedGroup:    httpscheck.ObservedValue{Available: true, Value: "X25519"},
-			HandshakeSignature: httpscheck.ObservedValue{Available: true, Value: "sig"},
+	model := NewControlPaneModel(&controlPaneTestService{result: operation.HTTPSResult{
+		TLS: operation.TLSHandshake{
+			Status: operation.StatusSucceeded, Version: "TLS 1.3", CipherSuite: "suite",
+			NegotiatedGroup:    operation.ObservedValue{Available: true, Value: "X25519"},
+			HandshakeSignature: operation.ObservedValue{Available: true, Value: "sig"},
 			ALPN:               "h2",
 		},
-		Verification: httpscheck.VerificationResult{Status: httpscheck.StatusSucceeded},
+		CertificateVerification: operation.Verification{Status: operation.StatusSucceeded},
 	}})
 	model.input.SetValue("https://example.test/")
 	model = focusControlPaneStart(t, model)
@@ -560,8 +558,8 @@ func TestReportTabExplainsPendingDiscoveryWithoutInventingObservations(t *testin
 
 func TestReportCollapseStateSurvivesTabsAndResize(t *testing.T) {
 	model := NewControlPaneModel(&controlPaneTestService{})
-	model.result = &httpscheck.Result{TLS: httpscheck.TLSResult{
-		PeerCertificates: []httpscheck.CertificateInfo{{Subject: "CN=persistent.example"}},
+	model.result = &operation.HTTPSResult{TLS: operation.TLSHandshake{
+		PeerCertificates: []operation.Certificate{{Subject: "CN=persistent.example"}},
 	}}
 	model, _ = pressControlPaneKey(t, model, tea.KeyPressMsg{Code: tea.KeyF4})
 	model, _ = pressControlPaneKey(t, model, tea.KeyRight)
@@ -580,7 +578,7 @@ func TestReportCollapseStateSurvivesTabsAndResize(t *testing.T) {
 
 func TestLongReportStaysWithinMinimumTerminalHeight(t *testing.T) {
 	model := NewControlPaneModel(&controlPaneTestService{})
-	model.result = &httpscheck.Result{Warnings: []string{strings.Repeat("long report content ", 80)}}
+	model.result = &operation.HTTPSResult{Warnings: []string{strings.Repeat("long report content ", 80)}}
 	model, _ = pressControlPaneKey(t, model, tea.KeyPressMsg{Code: tea.KeyF4})
 	lines := strings.Split(ansi.Strip(model.View().Content), "\n")
 	if len(lines) > 25 {
@@ -589,8 +587,8 @@ func TestLongReportStaysWithinMinimumTerminalHeight(t *testing.T) {
 }
 
 func TestReportExportFocusIsVisibleAfterScrolling(t *testing.T) {
-	model := NewControlPaneModel(&controlPaneTestService{result: httpscheck.Result{
-		TLS: httpscheck.TLSResult{PeerCertificates: []httpscheck.CertificateInfo{{Subject: strings.Repeat("long ", 40)}}},
+	model := NewControlPaneModel(&controlPaneTestService{result: operation.HTTPSResult{
+		TLS: operation.TLSHandshake{PeerCertificates: []operation.Certificate{{Subject: strings.Repeat("long ", 40)}}},
 	}})
 	model.input.SetValue("https://example.test/")
 	model = focusControlPaneStart(t, model)

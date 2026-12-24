@@ -7,7 +7,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
 
-	"github.com/reinaldoborges/tls-test/internal/httpscheck"
+	"github.com/reinaldoborges/tls-test/internal/operation"
 	"github.com/reinaldoborges/tls-test/internal/testconfig"
 )
 
@@ -48,21 +48,21 @@ func TestConfigurationPresentsSeparateBooleanPolicyControls(t *testing.T) {
 		}
 	}
 
-	saved := model.inputSnapshot(httpscheck.TLSOptions{}).testConfig(nil)
+	saved := model.inputSnapshot(operation.Offer{}).testConfig(nil)
 	if saved.TLS.AllowLegacy != "yes" || saved.TLS.AllowInsecure != "yes" ||
 		saved.TLS.DisableHybrid != "yes" {
 		t.Fatalf("separate policy choices were not retained in the real configuration: %+v", saved.TLS)
 	}
 }
 
-func TestConfigurationExplainsOperationBackendTrustAndCAState(t *testing.T) {
+func TestConfigurationExplainsOperationAvailabilityTrustAndCAState(t *testing.T) {
 	model := NewControlPaneModel(&controlPaneTestService{})
 	model.width, model.height = 200, 60
 	model.setFocus(controlPaneOperationFocus)
 	content := normalizeFormText(model.configurationContent())
 	for _, expected := range []string{
-		"One HTTPS GET", "negotiated connection only", "not capability discovery",
-		"Go crypto/tls", "OpenSSL", "No custom CA source",
+		"One HTTPS GET", "one connection only", "no backend is available",
+		"Backend compatibility cannot currently be assessed", "No custom CA source",
 	} {
 		if !strings.Contains(content, expected) {
 			t.Errorf("configuration omitted setting explanation %q: %s", expected, content)
@@ -70,7 +70,7 @@ func TestConfigurationExplainsOperationBackendTrustAndCAState(t *testing.T) {
 	}
 	model.configOperation = testconfig.DiscoveryOperation
 	content = normalizeFormText(model.configurationContent())
-	if !strings.Contains(content, "bounded TLS handshakes; no HTTP request") {
+	if !strings.Contains(content, "plans bounded TLS offers") || !strings.Contains(content, "no backend is available") {
 		t.Fatalf("discovery mode omitted its request behavior: %s", content)
 	}
 

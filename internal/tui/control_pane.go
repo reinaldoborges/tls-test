@@ -2,7 +2,6 @@ package tui
 
 import (
 	"context"
-	"crypto/tls"
 	"errors"
 	"fmt"
 	"os"
@@ -16,7 +15,7 @@ import (
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
 
-	"github.com/reinaldoborges/tls-test/internal/httpscheck"
+	"github.com/reinaldoborges/tls-test/internal/operation"
 	"github.com/reinaldoborges/tls-test/internal/testconfig"
 	"github.com/reinaldoborges/tls-test/internal/urlpolicy"
 )
@@ -37,12 +36,12 @@ const controlPaneTabFocus = -1
 
 type controlPaneResultMsg struct {
 	runID  uint64
-	result httpscheck.Result
+	result operation.HTTPSResult
 }
 
 type controlPaneDiscoveryResultMsg struct {
 	runID  uint64
-	result httpscheck.DiscoveryResult
+	result operation.DiscoveryResult
 }
 
 const (
@@ -59,7 +58,6 @@ const (
 	controlPaneOperationFocus
 	controlPaneDiscoveryVersionsFocus
 	controlPaneTrustFocus
-	controlPaneBackendFocus
 	controlPaneStartFocus
 	controlPaneSaveFocus
 	controlPaneLoadFocus
@@ -160,13 +158,9 @@ func (m *ControlPaneModel) togglePolicyControl(focus int) {
 
 func controlPaneOperationDescription(operation testconfig.Operation) string {
 	if operation == testconfig.DiscoveryOperation {
-		return "Discovery performs bounded TLS handshakes; no HTTP request or exhaustive server inventory."
+		return "Discovery plans bounded TLS offers; no backend is available to run them."
 	}
-	return "One HTTPS GET reports this negotiated connection only; it is not capability discovery."
-}
-
-func controlPaneBackendDescription() string {
-	return "Go crypto/tls cannot constrain explicit TLS 1.3 cipher offers; OpenSSL has backend-specific offer limits."
+	return "One HTTPS GET would report one connection only; no backend is available to run it."
 }
 
 func controlPaneTrustDescription(mode trustMode) string {
@@ -182,7 +176,7 @@ func controlPaneTrustDescription(mode trustMode) string {
 	}
 }
 
-func controlPaneDiscoveryStatus(result httpscheck.DiscoveryResult) string {
+func controlPaneDiscoveryStatus(result operation.DiscoveryResult) string {
 	if result.Stopped != "" {
 		if strings.Contains(strings.ToLower(result.Stopped), "cancel") {
 			return "Discovery cancelled."
@@ -215,14 +209,6 @@ func (m *ControlPaneModel) toggleOperation() {
 	m.validation = ""
 }
 
-func (m *Model) toggleBackend() {
-	if httpscheck.SelectedBackend(m.backend) == httpscheck.BackendGo {
-		m.backend = httpscheck.BackendOpenSSL
-	} else {
-		m.backend = httpscheck.BackendGo
-	}
-}
-
 var controlPaneStyles = struct {
 	panel    lipgloss.Style
 	title    lipgloss.Style
@@ -249,6 +235,7 @@ var controlPaneStyles = struct {
 // ControlPaneModel is the HTTPS and discovery control pane.
 type ControlPaneModel struct {
 	Model
+	availability         *OperationAvailability
 	spinner              spinner.Model
 	focus                int
 	tabFocus             bool
@@ -261,7 +248,7 @@ type ControlPaneModel struct {
 	validation           string
 	runUnverified        bool
 	reportURL            string
-	requestedConfig      httpscheck.Config
+	requestedConfig      operation.HTTPSRequest
 	selectedGroups       []bool
 	defaultGroupSelected bool
 	reportScroll         int
@@ -274,7 +261,7 @@ type ControlPaneModel struct {
 	reportMatchIndex     int
 	reportSearchInput    textinput.Model
 	selector             *capabilitySelector
-	discoveryProgress    *atomic.Pointer[httpscheck.DiscoveryProgress]
+	discoveryProgress    *atomic.Pointer[operation.DiscoveryProgress]
 	events               executionHistory
 	progressEvents       *progressQueue
 	runStarted           time.Time
@@ -286,6 +273,13 @@ type ControlPaneModel struct {
 	runCancelling        bool
 	quitConfirm          bool
 	quitPending          bool
+}
+
+// OperationAvailability separates configured executors from their current
+// availability. A false value rejects Start before validation or invocation.
+type OperationAvailability struct {
+	HTTPS     bool
+	Discovery bool
 }
 
 // NewControlPaneModel creates the control-pane interface used by the application.
@@ -318,6 +312,46 @@ func NewControlPaneModel(service Service) ControlPaneModel {
 	styleControlInput(&controlPane.reportSearchInput)
 	controlPane.reportSearchInput.SetWidth(max(10, model.width-64))
 	return controlPane
+}
+
+// NewControlPaneModelWithOperations accepts the two independent neutral
+// operation contracts.
+func NewControlPaneModelWithOperations(https operation.HTTPSOperation, discovery operation.DiscoveryOperation) ControlPaneModel {
+	model := NewControlPaneModel(https)
+	model.discoveryService = discovery
+	return model
+}
+
+// NewControlPaneModelWithAvailability creates a model with explicit
+// operation-availability state. It is also the test seam for executor spies.
+func NewControlPaneModelWithAvailability(service Service, availability OperationAvailability) ControlPaneModel {
+	model := NewControlPaneModel(service)
+	model.availability = &availability
+	return model
+}
+
+// NewControlPaneModelWithOperationsAndAvailability combines neutral
+// executors with explicit availability state.
+func NewControlPaneModelWithOperationsAndAvailability(
+	https operation.HTTPSOperation, discovery operation.DiscoveryOperation, availability OperationAvailability,
+) ControlPaneModel {
+	model := NewControlPaneModelWithOperations(https, discovery)
+	model.availability = &availability
+	return model
+}
+
+func (m ControlPaneModel) hasHTTPSExecutor() bool {
+	if m.availability != nil {
+		return m.availability.HTTPS && m.service != nil
+	}
+	return m.service != nil
+}
+
+func (m ControlPaneModel) hasDiscoveryExecutor() bool {
+	if m.availability != nil {
+		return m.availability.Discovery && m.discoveryService != nil
+	}
+	return m.discoveryService != nil
 }
 
 func styleControlInput(input *textinput.Model) {
@@ -357,6 +391,7 @@ func (m ControlPaneModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		result := message.result
 		m.result = &result
+		m.reportMetadata.CompletedAt = time.Now()
 		m.status = controlPaneStatus(result)
 		if m.runCancelling && result.Failure != nil &&
 			(result.Failure.Message == context.Canceled.Error() ||
@@ -371,6 +406,7 @@ func (m ControlPaneModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		result := message.result
 		m.discovery = &result
+		m.reportMetadata.CompletedAt = time.Now()
 		m.status = controlPaneDiscoveryStatus(result)
 		m.drainProgress()
 		m.recordDiscoveryResult(result)
@@ -629,7 +665,7 @@ func (m ControlPaneModel) updateKey(message tea.KeyPressMsg) (tea.Model, tea.Cmd
 		case 'l':
 			m.catalog = !m.catalog
 			if m.catalog {
-				m.scrollControlPaneToText("Implemented TLS")
+				m.scrollControlPaneToText("Known TLS")
 			} else {
 				m.ensureControlFocusVisible()
 			}
@@ -637,6 +673,7 @@ func (m ControlPaneModel) updateKey(message tea.KeyPressMsg) (tea.Model, tea.Cmd
 		case 'n':
 			if m.catalog {
 				m.catalogPage++
+				m.scrollControlPaneToText("Known TLS")
 			}
 			return m, nil
 		}
@@ -743,10 +780,6 @@ func (m ControlPaneModel) updateKey(message tea.KeyPressMsg) (tea.Model, tea.Cmd
 		case controlPaneOperationFocus:
 			m.toggleOperation()
 			return m, nil
-		case controlPaneBackendFocus:
-			m.toggleBackend()
-			m.validation = ""
-			return m, nil
 		case controlPaneStartFocus:
 			return m.start()
 		case controlPaneSaveFocus:
@@ -765,10 +798,6 @@ func (m ControlPaneModel) updateKey(message tea.KeyPressMsg) (tea.Model, tea.Cmd
 	case m.focus == controlPaneOperationFocus &&
 		(message.Code == tea.KeyLeft || message.Code == tea.KeyRight):
 		m.toggleOperation()
-		return m, nil
-	case m.focus == controlPaneBackendFocus && (message.Code == tea.KeyLeft || message.Code == tea.KeyRight):
-		m.toggleBackend()
-		m.validation = ""
 		return m, nil
 	case m.focus == controlPaneTrustFocus && (message.Code == tea.KeyLeft || message.Code == tea.KeyRight):
 		direction := 1
@@ -1040,9 +1069,9 @@ func (m ControlPaneModel) updateSelectorMouseClick(mouse tea.Mouse) (tea.Model, 
 		m.setSelectorFocus(selectorCancelFocus)
 		return m, m.updateSelector(tea.KeyPressMsg{Code: tea.KeyEnter})
 	}
-	if clickInText(line, mouse.X, "default") && strings.HasPrefix(strings.TrimSpace(line), "Mode:") {
+	if clickInText(line, mouse.X, "Unspecified") && strings.HasPrefix(strings.TrimSpace(line), "Mode:") {
 		m.setSelectorFocus(selectorListFocus)
-		return m, m.updateSelector(tea.KeyPressMsg{Code: 'd'})
+		return m, m.updateSelector(tea.KeyPressMsg{Code: 'u'})
 	}
 	if clickInText(line, mouse.X, "explicit") && strings.HasPrefix(strings.TrimSpace(line), "Mode:") {
 		m.setSelectorFocus(selectorListFocus)
@@ -1142,7 +1171,7 @@ func (m ControlPaneModel) clickConfigurationLine(line string, x int) (tea.Model,
 	if kind, focus, ok := offerKindForLine(line); ok {
 		m.setFocus(focus)
 		switch {
-		case clickInText(line, x, "Default"):
+		case clickInText(line, x, "Unspecified"):
 			m.changeOfferMode(kind, "default")
 			return m, nil
 		case clickInText(line, x, "Explicit"):
@@ -1187,8 +1216,6 @@ func (m ControlPaneModel) clickConfigurationLine(line string, x int) (tea.Model,
 	switch {
 	case strings.Contains(line, "Operation:") && clickInControlLine(line, x):
 		action = controlPaneOperationFocus
-	case strings.Contains(line, "Backend:") && clickInControlLine(line, x):
-		action = controlPaneBackendFocus
 	case strings.Contains(line, "Trust:") && clickInControlLine(line, x):
 		action = controlPaneTrustFocus
 	case strings.Contains(line, "TLS versions:") && clickInControlLine(line, x):
@@ -1396,7 +1423,7 @@ func (m ControlPaneModel) moveFocus(backward bool) (tea.Model, tea.Cmd) {
 
 func (m ControlPaneModel) focusOrder() []int {
 	fields := []int{
-		controlPaneOperationFocus, controlPaneBackendFocus,
+		controlPaneOperationFocus,
 		controlPaneURLFocus, controlPaneTrustFocus, controlPaneCAFocus, controlPaneCAReplaceFocus,
 		controlPaneMinimumFocus, controlPaneVersionsEditFocus,
 		controlPaneCipherFocus, controlPaneCipherEditFocus,
@@ -1508,8 +1535,6 @@ func (m ControlPaneModel) focusedControlLine(lines []string) int {
 		label = "Configuration file:"
 	case controlPaneOperationFocus:
 		label = "Operation:"
-	case controlPaneBackendFocus:
-		label = "Backend:"
 	case controlPaneTrustFocus:
 		label = "Trust:"
 	case controlPaneStartFocus:
@@ -1636,65 +1661,20 @@ func (m *ControlPaneModel) syncGroupInput() {
 }
 
 func (m ControlPaneModel) groupChoiceUnavailable(name string) string {
-	if err := httpscheck.ValidateBackend(m.backend); err != nil {
-		return err.Error()
-	}
-	if httpscheck.SelectedBackend(m.backend) == httpscheck.BackendOpenSSL {
-		return "OpenSSL explicit group selection is unavailable"
-	}
-	settings := testconfig.TLSSettings{
-		Minimum: "1.2", Maximum: "1.3", Groups: name,
-		GroupMode: "explicit", GroupSelections: name,
-		DisableHybrid: m.tlsInputs[6].Value(),
-		AllowLegacy:   m.tlsInputs[3].Value(),
-		AllowInsecure: m.tlsInputs[4].Value(),
-		CipherSuites:  m.tlsInputs[2].Value(),
-	}
-	if m.configOperation == testconfig.DiscoveryOperation {
-		settings.Minimum, settings.Maximum, settings.VersionMode = "", "", "default"
-	}
-	config := testconfig.Config{
-		FormatVersion: testconfig.CurrentFormatVersion,
-		Operation:     m.configOperation,
-		URL:           "https://example.test/",
-		TrustPolicy:   testconfig.TrustSystem,
-		TLS:           settings,
-	}
-	if err := config.Validate(); err != nil {
-		return err.Error()
-	}
-	groups, _, err := testconfig.ParseGroups(name)
-	if err != nil {
-		return err.Error()
-	}
-	disableHybrid, err := testconfig.ParseOptIn(m.tlsInputs[6].Value())
-	if err != nil {
-		return err.Error()
-	}
-	suites, _, err := testconfig.ParseCipherSuites(m.tlsInputs[2].Value())
-	if err != nil {
-		return err.Error()
-	}
-	if m.configOperation == testconfig.DiscoveryOperation {
-		suites = nil
-	}
-	if err := (httpscheck.TLSOptions{
-		MaxVersion: tls.VersionTLS13, Groups: groups,
-		DisableHybrid: disableHybrid, CipherSuites: suites,
-	}).ValidateKeyExchange(); err != nil {
+	if _, _, err := testconfig.ParseGroups(name); err != nil {
 		return err.Error()
 	}
 	return ""
 }
 
 func (m ControlPaneModel) groupChoiceInactive(string) bool {
-	settings := m.Model.inputSnapshot(httpscheck.TLSOptions{}).settings
+	settings := m.Model.inputSnapshot(operation.Offer{}).settings
 	versions, err := settings.ActiveVersions()
 	if err != nil {
 		return false
 	}
 	for _, version := range versions {
-		if version == tls.VersionTLS13 {
+		if version == operation.TLS13 {
 			return false
 		}
 	}
@@ -1709,32 +1689,10 @@ func (m ControlPaneModel) groupCategoryStatus() string {
 	if m.groupMode != "explicit" && !disableHybrid {
 		return ""
 	}
-	if err := httpscheck.ValidateBackend(m.backend); err != nil {
+	if _, _, err := testconfig.ParseGroups(m.groupSelections); err != nil {
 		return err.Error()
 	}
-	if httpscheck.SelectedBackend(m.backend) == httpscheck.BackendOpenSSL {
-		return "OpenSSL explicit group selection is unavailable"
-	}
-	options, err := m.tlsOptions()
-	if err != nil {
-		return err.Error()
-	}
-	snapshot := m.Model.inputSnapshot(options)
-	config := testconfig.Config{
-		FormatVersion:     testconfig.CurrentFormatVersion,
-		Operation:         snapshot.operation,
-		URL:               "https://example.test/",
-		TrustPolicy:       testconfig.TrustSystem,
-		TLS:               snapshot.settings,
-		DiscoveryVersions: snapshot.discoveryVersions,
-	}
-	if err := config.Validate(); err != nil {
-		return err.Error()
-	}
-	if err := validateDiscoveryKeyExchange(snapshot.tls, snapshot.operation == testconfig.DiscoveryOperation); err != nil {
-		return err.Error()
-	}
-	return ""
+	return "Backend compatibility cannot currently be assessed."
 }
 
 func (m ControlPaneModel) start() (tea.Model, tea.Cmd) {
@@ -1743,6 +1701,11 @@ func (m ControlPaneModel) start() (tea.Model, tea.Cmd) {
 	}
 	if m.configOperation == testconfig.DiscoveryOperation {
 		return m.startDiscovery()
+	}
+	if !m.hasHTTPSExecutor() {
+		m.status = "No backend is available; no network request was made."
+		m.validation = m.status
+		return m, nil
 	}
 	snapshot, target, err := m.prepareStartSnapshot()
 	if err != nil {
@@ -1753,7 +1716,12 @@ func (m ControlPaneModel) start() (tea.Model, tea.Cmd) {
 		m.showValidation(err)
 		return m, nil
 	}
-	m.requestedConfig = snapshot.httpsConfig()
+	request, err := snapshot.httpsRequest()
+	if err != nil {
+		m.showValidation(err)
+		return m, nil
+	}
+	m.requestedConfig = request
 	m.reportConfig = m.requestedConfig
 	m.reportURL = target
 	m.runUnverified = snapshot.trust == trustUnverified
@@ -1804,11 +1772,12 @@ func (m ControlPaneModel) startDiscovery() (tea.Model, tea.Cmd) {
 	if m.running {
 		return m, nil
 	}
-	service, ok := m.service.(discoveryService)
-	if !ok {
-		m.validation = "server capability discovery is unavailable"
+	if !m.hasDiscoveryExecutor() {
+		m.status = "No backend is available; no network request was made."
+		m.validation = m.status
 		return m, nil
 	}
+	service := m.discoveryService
 	snapshot, target, err := m.prepareStartSnapshot()
 	if err != nil {
 		m.showValidation(err)
@@ -1819,22 +1788,24 @@ func (m ControlPaneModel) startDiscovery() (tea.Model, tea.Cmd) {
 		m.showValidation(err)
 		return m, nil
 	}
+	discovery.MaxAttempts = operation.DiscoveryMaxAttempts
+	discovery.MaxDuration = operation.DiscoveryMaxDuration
 	if err := validateControlPaneRunConfig(snapshot); err != nil {
 		m.showValidation(err)
 		return m, nil
 	}
 	if snapshot.trust.usesCA() {
 		if snapshot.hasEmbeddedCA {
-			discovery.Config.AdditionalCAPEM = append([]byte(nil), snapshot.embeddedCAPEM...)
+			discovery.HTTPS.AdditionalCAPEM = append([]byte(nil), snapshot.embeddedCAPEM...)
 		} else {
-			discovery.Config.AdditionalCAPEM, err = readCAFile(snapshot.caPath)
+			discovery.HTTPS.AdditionalCAPEM, err = readCAFile(snapshot.caPath)
 			if err != nil {
 				m.showValidation(err)
 				return m, nil
 			}
 		}
 	}
-	m.requestedConfig = discovery.Config
+	m.requestedConfig = discovery.HTTPS
 	m.discoveryConfig = discovery
 	m.reportURL = target
 	m.runUnverified = snapshot.trust == trustUnverified
@@ -1854,11 +1825,11 @@ func (m ControlPaneModel) startDiscovery() (tea.Model, tea.Cmd) {
 	runID := m.beginRun(cancel)
 	m.startExecution(snapshot.operation)
 	m.cancelDiscovery = cancel
-	m.discoveryProgress = &atomic.Pointer[httpscheck.DiscoveryProgress]{}
+	m.discoveryProgress = &atomic.Pointer[operation.DiscoveryProgress]{}
 	progress := m.discoveryProgress
 	m.progressEvents = &progressQueue{}
 	events := m.progressEvents
-	discovery.Progress = func(update httpscheck.DiscoveryProgress) {
+	discovery.Progress = func(update operation.DiscoveryProgress) {
 		progress.Store(&update)
 		events.add(update)
 	}
@@ -1885,8 +1856,6 @@ func controlPaneValidationFocus(message string) int {
 		return controlPaneURLFocus
 	case strings.Contains(lower, "ca "), strings.Contains(lower, "certificate"):
 		return controlPaneCAFocus
-	case strings.Contains(lower, "backend"), strings.Contains(lower, "openssl"):
-		return controlPaneBackendFocus
 	case strings.Contains(lower, "signature scheme"):
 		return controlPaneSignatureFocus
 	case strings.Contains(lower, "hybrid"):
@@ -1909,22 +1878,6 @@ func controlPaneValidationFocus(message string) int {
 }
 
 func validateControlPaneRunConfig(snapshot inputSnapshot) error {
-	if err := httpscheck.ValidateBackend(snapshot.backend); err != nil {
-		return err
-	}
-	if httpscheck.SelectedBackend(snapshot.backend) == httpscheck.BackendOpenSSL {
-		config := httpscheck.DiscoveryConfig{Config: snapshot.httpsConfig(), DefaultVersions: true}
-		if snapshot.operation == testconfig.DiscoveryOperation {
-			var err error
-			config, err = snapshot.discoveryConfig()
-			if err != nil {
-				return err
-			}
-		}
-		if err := httpscheck.ValidateOpenSSLDiscoveryConfig(config); err != nil {
-			return err
-		}
-	}
 	var ca []byte
 	if snapshot.trust.usesCA() {
 		var err error
@@ -1937,20 +1890,16 @@ func validateControlPaneRunConfig(snapshot inputSnapshot) error {
 			}
 		}
 	}
-	if err := snapshot.testConfig(ca).Validate(); err != nil {
+	config := snapshot.testConfig(ca)
+	if err := config.Validate(); err != nil {
 		return err
 	}
-	discovery := snapshot.operation == testconfig.DiscoveryOperation
-	if err := snapshot.tls.ValidateVersions(discovery); err != nil {
+	request, err := snapshot.httpsRequest()
+	if err != nil {
 		return err
 	}
-	if err := validateDiscoveryKeyExchange(snapshot.tls, discovery); err != nil {
-		return err
-	}
-	if err := snapshot.tls.ValidateSignatureSchemes(discovery); err != nil {
-		return err
-	}
-	return nil
+	request.AdditionalCAPEM = ca
+	return operation.ValidateHTTPSRequest(request)
 }
 
 func (m *ControlPaneModel) beginRun(cancel context.CancelFunc) uint64 {
@@ -1962,15 +1911,6 @@ func (m *ControlPaneModel) beginRun(cancel context.CancelFunc) uint64 {
 	m.quitPending = false
 	m.quitConfirm = false
 	return m.activeRunID
-}
-
-func validateDiscoveryKeyExchange(options httpscheck.TLSOptions, discovery bool) error {
-	if discovery {
-		options.Versions = nil
-		options.MinVersion, options.MaxVersion = tls.VersionTLS12, tls.VersionTLS13
-		options.CipherSuites = nil
-	}
-	return options.ValidateKeyExchange()
 }
 
 // View renders the boxed navigation rail and the selected control-pane area.
@@ -2063,7 +2003,7 @@ func (m ControlPaneModel) View() tea.View {
 		areaHelp = "Tab: focus • Arrows: move • Space: toggle • Esc: cancel"
 	} else if m.area == controlPaneConfig && !m.running {
 		if _, ok := offerKindForFocus(m.focus); ok {
-			areaHelp = "Left/Right or Enter/Space: mode • Tab: edit action • F1: help"
+			areaHelp = "Left/Right or Enter/Space: Unspecified/Explicit • Tab: edit action • F1: help"
 		} else if isPolicyControlFocus(m.focus) {
 			areaHelp = "Space/Enter: toggle • Tab: next • F1: help"
 		}
@@ -2263,6 +2203,7 @@ func (m ControlPaneModel) helpContent() string {
 	switch m.area {
 	case controlPaneConfig:
 		out.WriteString("Configuration: Up/Down or Tab moves controls; Enter activates; Left/Right edits or changes choices\n")
+		out.WriteString("Offer mode: Unspecified is an empty offer; no backend defaults are assumed. Explicit values are draft selections.\n")
 		out.WriteString("Selectors: / filters; arrows move; Space toggles; Tab reaches Apply/Cancel; Esc cancels\n")
 		out.WriteString("Ctrl+O saves • Ctrl+R loads • Ctrl+T cycles trust • Ctrl+L opens cipher catalog\n")
 	case controlPaneExecution:
@@ -2310,18 +2251,10 @@ func (m ControlPaneModel) configurationContent() string {
 	writeControlField(&out, m.focus == controlPaneOperationFocus,
 		fmt.Sprintf("%-*s%s (←/→ or Enter to change)", controlPaneLabelWidth, "Operation:", controlPaneOperationName(m.configOperation)))
 	fmt.Fprintf(&out, "  %s\n", controlPaneOperationDescription(m.configOperation))
-	writeControlField(&out, m.focus == controlPaneBackendFocus,
-		fmt.Sprintf("%-*s%s (←/→ or Enter to change)", controlPaneLabelWidth, "Backend:", httpscheck.SelectedBackend(m.backend)))
-	fmt.Fprintf(&out, "  %s\n", controlPaneBackendDescription())
+	out.WriteString("No backend is available in this build. TLS offer inputs are editable drafts. Backend compatibility cannot currently be assessed.\n")
+	out.WriteString("Unspecified offers are empty; no backend defaults are assumed. Explicit selections are draft values.\n")
 	if m.running {
 		out.WriteString("Run in progress: configuration edits and Save/Load are locked until completion.\n")
-	}
-	if m.backend == httpscheck.BackendOpenSSL {
-		if httpscheck.ValidateBackend(m.backend) != nil {
-			out.WriteString("OpenSSL is unavailable; select Go to run a test.\n")
-		} else {
-			out.WriteString("OpenSSL supports default offers and configured trust; HTTPS supports HTTP/1.1 and HTTP/2.\n")
-		}
 	}
 	writeControlField(&out, m.focus == controlPaneURLFocus, m.input.View())
 	m.writeConfigurationHeading(&out, "Trust")
@@ -2416,7 +2349,7 @@ func (m ControlPaneModel) configurationContent() string {
 	writeControlField(&out, m.focus == controlPaneHybridFocus,
 		policyControlText("Disable hybrid key exchange:", m.tlsInputs[6].Value(),
 			"retained when inactive; conflicts with selected hybrid groups"))
-	out.WriteString("\nGo HTTPS requires contiguous versions; discovery probes exact versions. SSL is unsupported.")
+	out.WriteString("\nTLS version selections are protocol-neutral drafts. SSL is not a TLS version.")
 	if m.catalog {
 		writeTLSControls(&out, m.tlsInputs, true, m.catalogPage)
 	}
@@ -2429,14 +2362,14 @@ func (m ControlPaneModel) configurationContent() string {
 	if m.configOperation == testconfig.DiscoveryOperation {
 		if count, ok := m.discoveryCombinationCount(); ok {
 			fmt.Fprintf(&out, "Requested combinations: %d", count)
-			if count > httpscheck.DiscoveryMaxAttempts {
-				fmt.Fprintf(&out, "; limit %d means some may be unattempted", httpscheck.DiscoveryMaxAttempts)
+			if count > operation.DiscoveryMaxAttempts {
+				fmt.Fprintf(&out, "; limit %d means some may be unattempted", operation.DiscoveryMaxAttempts)
 			}
 			out.WriteString(".\n")
 		}
 		out.WriteString("WARNING: Discovery makes multiple TLS connections (up to ")
-		fmt.Fprintf(&out, "%d in %d seconds)", httpscheck.DiscoveryMaxAttempts,
-			int(httpscheck.DiscoveryMaxDuration.Seconds()))
+		fmt.Fprintf(&out, "%d in %d seconds)", operation.DiscoveryMaxAttempts,
+			int(operation.DiscoveryMaxDuration.Seconds()))
 		out.WriteString(" to test selected combinations; no HTTP request. Run only on systems you own or are authorized to assess, keep scope limited, and consider rate and impact.\n")
 	}
 	if m.running {
@@ -2548,13 +2481,19 @@ func (m ControlPaneModel) reportContent() string {
 		}
 		if m.configOperation == testconfig.DiscoveryOperation {
 			out.WriteString("No server capability discovery report yet. Configure discovery and activate Start.")
+			if !m.hasDiscoveryExecutor() {
+				out.WriteString(" No backend is available; no operation result can be produced.")
+			}
 			return out.String()
 		}
 		out.WriteString("No HTTPS test report yet. Configure a URL and activate Start.")
+		if !m.hasHTTPSExecutor() {
+			out.WriteString(" No backend is available; no operation result can be produced.")
+		}
 		return out.String()
 	}
-	if m.runUnverified || m.discovery != nil && m.discoveryConfig.Config.SkipVerification ||
-		m.result != nil && m.result.Verification.Status == httpscheck.StatusUnverified {
+	if m.runUnverified || m.discovery != nil && m.discoveryConfig.HTTPS.Trust == operation.TrustUnverified ||
+		m.result != nil && m.result.CertificateVerification.Status == operation.StatusUnverified {
 		out.WriteString(controlPaneStyles.warning.Render("!!! UNVERIFIED: certificate and hostname verification were disabled !!!\n"))
 	}
 	m.writeReportSections(&out)
@@ -2569,27 +2508,17 @@ func (m ControlPaneModel) reportContent() string {
 func (m ControlPaneModel) reportOutcomeSummary() string {
 	var out strings.Builder
 	if m.discovery != nil {
-		fmt.Fprintf(&out, "Outcome: %s\nTarget: %s\nBackend: %s\nTest type: Server capability discovery\n",
-			controlPaneDiscoveryStatus(*m.discovery), m.reportURL, httpscheck.SelectedBackend(m.discoveryConfig.Config.Backend))
-		fmt.Fprintf(&out, "Requested TLS: %s; TLS 1.0–1.2 ciphers: %s; TLS 1.3 ciphers: %s\n",
-			requestedTLSVersions(m.discoveryConfig.Config.TLS),
-			requestedCipherSuites(m.discoveryConfig.Config.TLS.CipherSuites),
-			requestedTLS13CipherSuites(m.discoveryConfig.Config.TLS.TLS13CipherSuites))
-		fmt.Fprintf(&out, "Requested groups: %s; hybrid disabled: %t\n",
-			requestedGroups(m.discoveryConfig.Config.TLS.Groups), m.discoveryConfig.Config.TLS.DisableHybrid)
-		fmt.Fprintf(&out, "Requested signature schemes: %s\n",
-			requestedSignatureSchemes(m.discoveryConfig.Config.TLS.SignatureSchemes))
-		fmt.Fprintf(&out, "Legacy TLS opted in: %t; insecure cipher suites opted in: %t\n",
-			m.discoveryConfig.Config.TLS.AllowLegacy, m.discoveryConfig.Config.TLS.AllowInsecureCiphers)
-		versions := make([]string, 0, len(m.discoveryConfig.Versions))
-		for _, version := range m.discoveryConfig.Versions {
-			versions = append(versions, tls.VersionName(version))
+		fmt.Fprintf(&out, "Outcome: %s\nTarget: %s\n", controlPaneDiscoveryStatus(*m.discovery), m.reportURL)
+		out.WriteString("Test type: Server capability discovery\n")
+		fmt.Fprintf(&out, "Trust policy: %s\n", trustForRequest(m.discoveryConfig.HTTPS))
+		out.WriteString("A rejection is not server-wide non-support.\n")
+		for index, offer := range m.discoveryConfig.Offers {
+			fmt.Fprintf(&out, "Requested discovery TLS versions: %s\n", formatOfferNames(offer.Versions))
+			fmt.Fprintf(&out, "Offer %d: %s\n", index+1, offerSummary(offer))
 		}
-		if m.discoveryConfig.DefaultVersions {
-			versions = append(versions, "default offer (not an exhaustive inventory)")
-		}
-		fmt.Fprintf(&out, "Requested discovery TLS versions: %s\n", strings.Join(versions, ", "))
-		fmt.Fprintf(&out, "Trust policy: %s\n", trustForConfig(m.discoveryConfig.Config))
+		fmt.Fprintf(&out, "Legacy TLS opted in: %t; insecure cipher suites opted in: %t; hybrid disabled: %t\n",
+			m.discoveryConfig.HTTPS.AllowLegacy, m.discoveryConfig.HTTPS.AllowInsecureCiphers,
+			m.discoveryConfig.HTTPS.DisableHybrid)
 		fmt.Fprintf(&out, "Completed observations: %d\n", len(m.discovery.Observations))
 		if m.discovery.Stopped != "" {
 			out.WriteString("Incomplete discovery: untested combinations remain unknown.\n")
@@ -2612,16 +2541,15 @@ func (m ControlPaneModel) reportOutcomeSummary() string {
 		}
 		out.WriteByte('\n')
 	}
-	fmt.Fprintf(&out, "Target: %s\nBackend: %s\nTest type: HTTPS test\nTLS version: %s\nCipher suite: %s\nVerification: %s\n",
-		m.reportURL, httpscheck.SelectedBackend(m.requestedConfig.Backend),
-		observedReportValueOrLegacy(m.result.TLS.VersionObservation, m.result.TLS.Version),
-		observedReportValueOrLegacy(m.result.TLS.CipherSuiteObservation, m.result.TLS.CipherSuite),
-		reportValue(string(m.result.Verification.Status)))
+	fmt.Fprintf(&out, "Target: %s\n", m.reportURL)
+	fmt.Fprintf(&out, "Test type: HTTPS test\nTLS version: %s\nCipher suite: %s\nVerification: %s\n",
+		reportValue(m.result.TLS.Version), reportValue(m.result.TLS.CipherSuite),
+		reportValue(string(m.result.CertificateVerification.Status)))
 	fmt.Fprintf(&out, "Requested signature schemes: %s\n",
-		requestedSignatureSchemes(m.requestedConfig.TLS.SignatureSchemes))
+		formatOfferNames(m.requestedConfig.Offer.SignatureSchemes))
 	fmt.Fprintf(&out, "Group: %s; ALPN: %s\n",
-		observedReportValue(m.result.TLS.NegotiatedGroup),
-		observedReportValueOrLegacy(m.result.TLS.ALPNObservation, m.result.TLS.ALPN))
+		reportValue(string(m.result.TLS.NegotiatedGroup.Value)),
+		reportValue(m.result.TLS.ALPN))
 	return out.String()
 }
 
@@ -2641,83 +2569,31 @@ func (m ControlPaneModel) startControlPaneExport() (tea.Model, tea.Cmd) {
 	return m, command
 }
 
-func defaultValue(value uint16) string {
-	if value == 0 {
-		return "backend default"
+func formatOfferNames[T ~string](values []T) string {
+	if len(values) == 0 {
+		return "unspecified; no local default is assumed"
 	}
-	return tls.VersionName(value)
-}
-
-func requestedCipherSuites(suites []uint16) string {
-	if suites == nil {
-		return "backend default"
-	}
-	if len(suites) == 0 {
-		return "none (invalid for TLS 1.0–1.2)"
-	}
-	names := make([]string, 0, len(suites))
-	for _, id := range suites {
-		names = append(names, tls.CipherSuiteName(id))
+	names := make([]string, len(values))
+	for index, value := range values {
+		names[index] = string(value)
 	}
 	return strings.Join(names, ", ")
 }
 
-func requestedTLS13CipherSuites(suites []uint16) string {
-	if suites == nil {
-		return "backend default"
-	}
-	if len(suites) == 0 {
-		return "none (invalid when TLS 1.3 is active)"
-	}
-	names := make([]string, 0, len(suites))
-	for _, id := range suites {
-		names = append(names, httpscheck.TLS13CipherSuiteName(id))
-	}
-	return strings.Join(names, ", ")
+func offerSummary(offer operation.Offer) string {
+	return fmt.Sprintf("TLS versions: %s; TLS 1.0–1.2 suites: %s; TLS 1.3 suites: %s; groups: %s; signature schemes: %s",
+		formatOfferNames(offer.Versions), formatOfferNames(offer.CipherSuites),
+		formatOfferNames(offer.TLS13CipherSuites), formatOfferNames(offer.Groups),
+		formatOfferNames(offer.SignatureSchemes))
 }
 
-func requestedGroups(groups []tls.CurveID) string {
-	if groups == nil {
-		return "backend default"
-	}
-	if len(groups) == 0 {
-		return "none (invalid)"
-	}
-	names := make([]string, 0, len(groups))
-	for _, id := range groups {
-		names = append(names, id.String())
-	}
-	return strings.Join(names, ", ")
-}
-
-func requestedSignatureSchemes(schemes []uint16) string {
-	if schemes == nil {
-		return "backend default"
-	}
-	if len(schemes) == 0 {
-		return "none"
-	}
-	names := make([]string, 0, len(schemes))
-	for _, id := range schemes {
-		name := "unsupported"
-		for _, scheme := range httpscheck.SignatureSchemeCatalog() {
-			if scheme.ID == id {
-				name = scheme.Name
-				break
-			}
-		}
-		names = append(names, name)
-	}
-	return strings.Join(names, ", ")
-}
-
-func trustForConfig(config httpscheck.Config) string {
-	switch {
-	case config.SkipVerification:
+func trustForRequest(request operation.HTTPSRequest) string {
+	switch request.Trust {
+	case operation.TrustUnverified:
 		return "unverified"
-	case config.TrustOnlyCustomRoots:
+	case operation.TrustCustomOnly:
 		return "custom CA only"
-	case config.CustomCARequested:
+	case operation.TrustSystemAndCustom:
 		return "system + custom CA"
 	default:
 		return "system roots (verified)"
@@ -2736,14 +2612,14 @@ func (m ControlPaneModel) ViewContent() string {
 	return m.View().Content
 }
 
-func controlPaneStatus(result httpscheck.Result) string {
+func controlPaneStatus(result operation.HTTPSResult) string {
 	if result.Failure != nil {
 		return fmt.Sprintf("HTTPS test failed at %s stage.", executionFailureStage(result.Failure.Stage))
 	}
-	if result.HTTP.Status == httpscheck.StatusHTTPError {
+	if result.HTTP.Status == operation.StatusHTTPError {
 		return fmt.Sprintf("HTTPS test completed with HTTP error (%d).", result.HTTP.StatusCode)
 	}
-	if result.HTTP.Status == httpscheck.StatusRedirect {
+	if result.HTTP.Status == operation.StatusRedirect {
 		return fmt.Sprintf("HTTPS test completed with redirect (%d; not followed).", result.HTTP.StatusCode)
 	}
 	return fmt.Sprintf("HTTPS test completed with HTTP %d.", result.HTTP.StatusCode)

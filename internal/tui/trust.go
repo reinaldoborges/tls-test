@@ -9,7 +9,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 
-	"github.com/reinaldoborges/tls-test/internal/httpscheck"
+	"github.com/reinaldoborges/tls-test/internal/operation"
 )
 
 type trustMode int
@@ -41,8 +41,8 @@ func (m trustMode) usesCA() bool {
 	return m == trustSystemAndCustom || m == trustCustomOnly
 }
 
-func runTest(service Service, rawURL string, mode trustMode, caPath string, options httpscheck.TLSOptions) tea.Cmd {
-	snapshot := inputSnapshot{url: rawURL, tls: options, trust: mode, caPath: caPath}
+func runTest(service Service, rawURL string, mode trustMode, caPath string, options operation.Offer) tea.Cmd {
+	snapshot := inputSnapshot{url: rawURL, offer: options, trust: mode, caPath: caPath}
 	return runTestWithCAPEM(service, snapshot, nil)
 }
 
@@ -52,26 +52,31 @@ func runTestWithCAPEM(service Service, snapshot inputSnapshot, caPEM []byte) tea
 	}
 }
 
-func runHTTPSWithCAPEM(ctx context.Context, service Service, snapshot inputSnapshot, caPEM []byte) httpscheck.Result {
-	config := snapshot.httpsConfig()
-	if config.CustomCARequested {
+func runHTTPSWithCAPEM(ctx context.Context, service Service, snapshot inputSnapshot, caPEM []byte) operation.HTTPSResult {
+	request, err := snapshot.httpsRequest()
+	if err != nil {
+		return operation.HTTPSResult{Failure: &operation.Failure{Stage: operation.FailureInput, Message: err.Error()}}
+	}
+	if request.Trust == operation.TrustSystemAndCustom || request.Trust == operation.TrustCustomOnly {
 		if snapshot.hasEmbeddedCA {
-			config.AdditionalCAPEM = append([]byte(nil), caPEM...)
+			request.AdditionalCAPEM = append([]byte(nil), caPEM...)
 		} else {
 			certificates, err := readCAFile(snapshot.caPath)
 			if err != nil {
-				return httpscheck.Result{
-					Backend:      config.Backend,
-					TLS:          httpscheck.TLSResult{Status: httpscheck.StatusNotAttempted},
-					Verification: httpscheck.VerificationResult{Status: httpscheck.StatusFailed},
-					HTTP:         httpscheck.HTTPResult{Status: httpscheck.StatusNotAttempted},
-					Failure:      &httpscheck.Failure{Stage: httpscheck.StageVerification, Message: err.Error()},
+				return operation.HTTPSResult{
+					TLS:                     operation.TLSHandshake{Status: operation.StatusNotAttempted},
+					CertificateVerification: operation.Verification{Status: operation.StatusFailed},
+					HTTP:                    operation.HTTPResponse{Status: operation.StatusNotAttempted},
+					Failure:                 &operation.Failure{Stage: operation.FailureVerification, Message: err.Error()},
 				}
 			}
-			config.AdditionalCAPEM = certificates
+			request.AdditionalCAPEM = certificates
 		}
 	}
-	return service.Run(ctx, config)
+	if err := operation.ValidateHTTPSRequest(request); err != nil {
+		return operation.HTTPSResult{Failure: &operation.Failure{Stage: operation.FailureInput, Message: err.Error()}}
+	}
+	return service.Run(ctx, request)
 }
 
 func readCAFile(path string) ([]byte, error) {

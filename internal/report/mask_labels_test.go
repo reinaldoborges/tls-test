@@ -5,15 +5,15 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/reinaldoborges/tls-test/internal/httpscheck"
+	"github.com/reinaldoborges/tls-test/internal/operation"
 	"github.com/reinaldoborges/tls-test/internal/report"
 )
 
 func TestMaskLabelsSurviveOverlappingSensitiveValues(t *testing.T) {
-	config := httpscheck.Config{URL: "https://example.test/?header"}
-	result := httpscheck.Result{
-		HTTP:    httpscheck.HTTPResult{Headers: http.Header{"X-Test": {"secret"}}},
-		Failure: &httpscheck.Failure{Message: "secret"},
+	config := operation.HTTPSRequest{URL: "https://example.test/?header"}
+	result := operation.HTTPSResult{
+		HTTP:    operation.HTTPResponse{Headers: http.Header{"X-Test": {"secret"}}},
+		Failure: &operation.Failure{Message: "secret"},
 	}
 	output, err := report.HTTPS(config, result, report.Options{})
 	if err != nil {

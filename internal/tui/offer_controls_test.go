@@ -6,6 +6,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
+	"github.com/reinaldoborges/tls-test/internal/operation"
 )
 
 func TestConfigurationShowsEveryOfferModeAndFullSelectionSummary(t *testing.T) {
@@ -33,7 +34,7 @@ func TestConfigurationShowsEveryOfferModeAndFullSelectionSummary(t *testing.T) {
 		model.setFocus(test.focus)
 		view := ansi.Strip(model.View().Content)
 		normalized := strings.Join(strings.Fields(view), " ")
-		expected := []string{test.label, "Default", "[Explicit]"}
+		expected := []string{test.label, "Unspecified", "[Explicit]"}
 		for _, selection := range strings.Split(test.value, ",") {
 			expected = append(expected, strings.TrimSpace(selection))
 		}
@@ -54,7 +55,7 @@ func TestOfferModeKeyboardChangesPreserveChoicesAndSnapshot(t *testing.T) {
 
 	model, _ = pressControlPaneKey(t, model, tea.KeyLeft)
 	if model.versionMode != "default" || model.versionSelections != "1.2" {
-		t.Fatalf("switching to Default discarded explicit choices: mode=%q selections=%q",
+		t.Fatalf("switching to Unspecified discarded explicit choices: mode=%q selections=%q",
 			model.versionMode, model.versionSelections)
 	}
 	model, _ = pressControlPaneKey(t, model, tea.KeyRight)
@@ -69,13 +70,14 @@ func TestOfferModeKeyboardChangesPreserveChoicesAndSnapshot(t *testing.T) {
 		t.Fatalf("explicit offer did not reach Start: %s", model.validation)
 	}
 	model, _ = applyControlPaneCommand(t, model, command)
-	if len(service.config.TLS.Versions) != 1 || service.config.TLS.Versions[0] != 0x0303 {
-		t.Fatalf("execution snapshot did not use restored explicit choices: %v", service.config.TLS.Versions)
+	if len(service.config.Offer.Versions) != 1 || service.config.Offer.Versions[0] != operation.TLS12 {
+		t.Fatalf("execution snapshot did not use restored explicit choices: %v", service.config.Offer.Versions)
 	}
 }
 
 func TestOfferModeEnterTogglesWithoutOpeningEditor(t *testing.T) {
 	model := NewControlPaneModel(&controlPaneTestService{})
+	model.versionSelections = "1.2"
 	model.setFocus(controlPaneMinimumFocus)
 	model, _ = pressControlPaneKey(t, model, tea.KeyEnter)
 	if model.versionMode != "explicit" || model.selector != nil {
@@ -83,7 +85,7 @@ func TestOfferModeEnterTogglesWithoutOpeningEditor(t *testing.T) {
 	}
 	model, _ = pressControlPaneKey(t, model, tea.KeySpace)
 	if model.versionMode != "default" || model.selector != nil || model.versionSelections == "" {
-		t.Fatal("Space did not return to Default while retaining the explicit selection")
+		t.Fatal("Space did not return to Unspecified while retaining the explicit selection")
 	}
 }
 
@@ -93,8 +95,8 @@ func TestOfferModeMouseControlsAreReachable(t *testing.T) {
 	model.versionMode, model.versionSelections, model.versionInitialized = "explicit", "1.2", true
 	model.setFocus(controlPaneMinimumFocus)
 	view := ansi.Strip(model.View().Content)
-	if !strings.Contains(view, "Default") {
-		t.Fatalf("visible Default mode control missing: %s", view)
+	if !strings.Contains(view, "Unspecified") {
+		t.Fatalf("visible Unspecified mode control missing: %s", view)
 	}
 	// Click routing is exercised by the public Update path using the visible row.
 	lines := strings.Split(ansi.Strip(model.visibleAreaContent(max(4, model.height-9), model.width-4)), "\n")
@@ -109,7 +111,7 @@ func TestOfferModeMouseControlsAreReachable(t *testing.T) {
 		t.Fatalf("version offer row missing: %s", view)
 	}
 	line := lines[row]
-	x := 2 + ansi.StringWidth(line[:strings.Index(line, "Default")]) + 1
+	x := 2 + ansi.StringWidth(line[:strings.Index(line, "Unspecified")]) + 1
 	y := 6 + row
 	next, _ := model.Update(tea.MouseClickMsg{X: x, Y: y, Button: tea.MouseLeft})
 	model = next.(ControlPaneModel)

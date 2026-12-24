@@ -6,14 +6,14 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 
-	"github.com/reinaldoborges/tls-test/internal/httpscheck"
+	"github.com/reinaldoborges/tls-test/internal/operation"
 )
 
 func TestCertificateDetailsCanBeReachedInSmallTerminal(t *testing.T) {
 	model := NewModel(&testService{})
 	updated, _ := model.Update(tea.WindowSizeMsg{Width: 80, Height: 10})
 	model = updated.(Model)
-	result := httpscheck.Result{TLS: httpscheck.TLSResult{PeerCertificates: []httpscheck.CertificateInfo{{Subject: "CN=scroll-test"}}}}
+	result := operation.HTTPSResult{TLS: operation.TLSHandshake{PeerCertificates: []operation.Certificate{{Subject: "CN=scroll-test"}}}}
 	updated, _ = model.Update(resultMsg(result))
 	model = updated.(Model)
 	if lines := strings.Count(model.View().Content, "\n") + 1; lines > 10 {

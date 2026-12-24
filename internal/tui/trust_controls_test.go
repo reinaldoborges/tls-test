@@ -1,10 +1,11 @@
 package tui
 
 import (
-	"crypto/tls"
 	"testing"
 
 	tea "charm.land/bubbletea/v2"
+
+	"github.com/reinaldoborges/tls-test/internal/operation"
 )
 
 func TestTrustAndTLSChoicesAreBothApplied(t *testing.T) {
@@ -18,12 +19,15 @@ func TestTrustAndTLSChoicesAreBothApplied(t *testing.T) {
 		model = updated.(Model)
 	}
 	model.caInput.SetValue("../../README.md")
+	model.hasEmbeddedCA = true
+	model.embeddedCAPEM = persistenceTestCA(t)
 	_, cmd := model.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 	if cmd == nil {
 		t.Fatal("test was not scheduled")
 	}
 	_ = cmd()
-	if !service.config.TrustOnlyCustomRoots || len(service.config.AdditionalCAPEM) == 0 || service.config.TLS.MinVersion != tls.VersionTLS13 || service.config.TLS.MaxVersion != tls.VersionTLS13 {
+	if service.config.Trust != operation.TrustCustomOnly || len(service.config.AdditionalCAPEM) == 0 ||
+		len(service.config.Offer.Versions) != 1 || service.config.Offer.Versions[0] != operation.TLS13 {
 		t.Fatalf("trust and TLS choices were not preserved together: %+v", service.config)
 	}
 }

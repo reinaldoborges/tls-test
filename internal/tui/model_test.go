@@ -9,46 +9,46 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 
-	"github.com/reinaldoborges/tls-test/internal/httpscheck"
+	"github.com/reinaldoborges/tls-test/internal/operation"
 )
 
 type testService struct {
 	calls  int
 	url    string
-	config httpscheck.Config
+	config operation.HTTPSRequest
 }
 
 type programTestService struct {
 	calls chan string
 }
 
-func (s *programTestService) Run(_ context.Context, config httpscheck.Config) httpscheck.Result {
+func (s *programTestService) Run(_ context.Context, config operation.HTTPSRequest) operation.HTTPSResult {
 	s.calls <- config.URL
-	return httpscheck.Result{
-		TLS:          httpscheck.TLSResult{Status: httpscheck.StatusFailed},
-		Verification: httpscheck.VerificationResult{Status: httpscheck.StatusNotAttempted},
-		HTTP:         httpscheck.HTTPResult{Status: httpscheck.StatusNotAttempted},
+	return operation.HTTPSResult{
+		TLS:                     operation.TLSHandshake{Status: operation.StatusFailed},
+		CertificateVerification: operation.Verification{Status: operation.StatusNotAttempted},
+		HTTP:                    operation.HTTPResponse{Status: operation.StatusNotAttempted},
 	}
 }
 
-func (s *testService) Run(_ context.Context, config httpscheck.Config) httpscheck.Result {
+func (s *testService) Run(_ context.Context, config operation.HTTPSRequest) operation.HTTPSResult {
 	s.calls++
 	s.url = config.URL
 	s.config = config
-	cert := httpscheck.CertificateInfo{
+	cert := operation.Certificate{
 		Subject: "CN=endpoint.test",
 		Issuer:  "CN=controlled test CA",
 	}
 
-	return httpscheck.Result{
-		TLS: httpscheck.TLSResult{
-			Status:           httpscheck.StatusSucceeded,
+	return operation.HTTPSResult{
+		TLS: operation.TLSHandshake{
+			Status:           operation.StatusSucceeded,
 			Version:          "TLS 1.3",
-			PeerCertificates: []httpscheck.CertificateInfo{cert},
-			VerifiedChains:   [][]httpscheck.CertificateInfo{{cert}},
+			PeerCertificates: []operation.Certificate{cert},
+			VerifiedChains:   [][]operation.Certificate{{cert}},
 		},
-		Verification: httpscheck.VerificationResult{Status: httpscheck.StatusSucceeded},
-		HTTP:         httpscheck.HTTPResult{Status: httpscheck.StatusSucceeded, StatusCode: 200},
+		CertificateVerification: operation.Verification{Status: operation.StatusSucceeded},
+		HTTP:                    operation.HTTPResponse{Status: operation.StatusSucceeded, StatusCode: 200},
 	}
 }
 
@@ -63,11 +63,13 @@ func TestTrustChoicesReachServiceAndWarnForOptOut(t *testing.T) {
 	}
 	updated, _ = model.Update(tea.KeyPressMsg{Code: tea.KeyTab})
 	model = updated.(Model)
-	model.caInput.SetValue("../../README.md")
+	model.hasEmbeddedCA = true
+	model.embeddedCAPEM = persistenceTestCA(t)
+	model.focused = 0
 	updated, cmd := model.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 	model = updated.(Model)
 	msg := cmd()
-	if service.config.TrustOnlyCustomRoots || len(service.config.AdditionalCAPEM) == 0 || service.config.SkipVerification {
+	if service.config.Trust != operation.TrustSystemAndCustom || len(service.config.AdditionalCAPEM) == 0 {
 		t.Fatalf("supplemental CA configuration = %+v", service.config)
 	}
 	updated, _ = model.Update(msg)
@@ -82,7 +84,7 @@ func TestTrustChoicesReachServiceAndWarnForOptOut(t *testing.T) {
 	updated, cmd = model.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 	model = updated.(Model)
 	_ = cmd()
-	if !service.config.SkipVerification {
+	if service.config.Trust != operation.TrustUnverified {
 		t.Fatal("opt-out was not sent to service")
 	}
 	if strings.Contains(model.View().Content, "WARNING") {

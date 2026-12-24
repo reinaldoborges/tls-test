@@ -5,15 +5,15 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/reinaldoborges/tls-test/internal/httpscheck"
+	"github.com/reinaldoborges/tls-test/internal/operation"
 	"github.com/reinaldoborges/tls-test/internal/report"
 )
 
 func TestIndependentPrivacyOptions(t *testing.T) {
-	cfg := httpscheck.Config{URL: "https://example.test/?input=secret"}
-	result := httpscheck.Result{
-		HTTP:    httpscheck.HTTPResult{Headers: http.Header{"Location": {"https://next.test/?header=secret#fragment trailing?more"}}},
-		Failure: &httpscheck.Failure{Message: "failed https://error.test/?error=secret"},
+	cfg := operation.HTTPSRequest{URL: "https://example.test/?input=secret"}
+	result := operation.HTTPSResult{
+		HTTP:    operation.HTTPResponse{Headers: http.Header{"Location": {"https://next.test/?header=secret#fragment trailing?more"}}},
+		Failure: &operation.Failure{Stage: operation.FailureHTTP, Message: "failed https://error.test/?error=secret"},
 	}
 	for _, tc := range []struct {
 		name    string
@@ -44,10 +44,10 @@ func TestIndependentPrivacyOptions(t *testing.T) {
 }
 
 func TestFullHeaderDoesNotUnmaskQueriesElsewhere(t *testing.T) {
-	cfg := httpscheck.Config{URL: "https://example.test/?token=shared"}
-	result := httpscheck.Result{
-		HTTP:    httpscheck.HTTPResult{Headers: http.Header{"Location": {"https://next.test/?token=shared#destination"}}},
-		Failure: &httpscheck.Failure{Message: "redirect token=shared"},
+	cfg := operation.HTTPSRequest{URL: "https://example.test/?token=shared"}
+	result := operation.HTTPSResult{
+		HTTP:    operation.HTTPResponse{Headers: http.Header{"Location": {"https://next.test/?token=shared#destination"}}},
+		Failure: &operation.Failure{Stage: operation.FailureHTTP, Message: "redirect token=shared"},
 	}
 
 	got, err := report.HTTPS(cfg, result, report.Options{FullHeaders: true})
@@ -55,7 +55,7 @@ func TestFullHeaderDoesNotUnmaskQueriesElsewhere(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, want := range []string{
-		`"URL": "https://example.test/?[query masked]"`,
+		`"url": "https://example.test/?[query masked]"`,
 		`"Message": "redirect [query masked]"`,
 		`Location: https://next.test/?token=shared#destination`,
 	} {
