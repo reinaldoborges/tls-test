@@ -2,12 +2,14 @@ package tui
 
 import (
 	"context"
+	"crypto/tls"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -139,6 +141,59 @@ func TestControlPaneCancellationReachesLocalHTTPSService(t *testing.T) {
 	data, err := os.ReadFile(path)
 	if err != nil || !strings.Contains(string(data), "context canceled") || !strings.Contains(string(data), "UNVERIFIED") {
 		t.Fatalf("actual cancelled outcome not exported: %q, %v", data, err)
+	}
+}
+
+func TestControlPaneCancellationReachesLocalDiscoveryService(t *testing.T) {
+	secondHandshake := make(chan struct{})
+	releaseHandshake := make(chan struct{})
+	var handshakes atomic.Int32
+	fixture := httptest.NewUnstartedServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	fixture.TLS = &tls.Config{GetConfigForClient: func(*tls.ClientHelloInfo) (*tls.Config, error) {
+		if handshakes.Add(1) == 2 {
+			close(secondHandshake)
+			<-releaseHandshake
+		}
+		return nil, nil
+	}}
+	fixture.StartTLS()
+	defer fixture.Close()
+	defer close(releaseHandshake)
+
+	model := NewControlPaneModel(httpscheck.NewService())
+	model.input.SetValue(fixture.URL)
+	model.trust = trustUnverified
+	model.tlsInputs[7].SetValue("1.2,1.3")
+	model = switchControlPaneOperation(t, model)
+	model = focusControlPaneStart(t, model)
+	model, command := pressControlPaneKey(t, model, tea.KeyEnter)
+	if command == nil {
+		t.Fatalf("Start did not schedule discovery: %s", model.View().Content)
+	}
+	batch, ok := command().(tea.BatchMsg)
+	if !ok || len(batch) < 2 {
+		t.Fatal("discovery start did not schedule spinner and service commands")
+	}
+	done := make(chan tea.Msg, 1)
+	go func() { done <- batch[len(batch)-1]() }()
+	select {
+	case <-secondHandshake:
+	case <-time.After(5 * time.Second):
+		t.Fatal("discovery did not reach its second handshake")
+	}
+
+	model, _ = pressControlPaneKey(t, model, tea.KeyPressMsg{Code: 'x', Mod: tea.ModCtrl})
+	select {
+	case message := <-done:
+		next, _ := model.Update(message)
+		model = next.(ControlPaneModel)
+	case <-time.After(5 * time.Second):
+		t.Fatal("Ctrl+X did not cancel the real discovery service")
+	}
+	if model.running || model.discovery == nil || !strings.Contains(model.discovery.Stopped, "cancel") ||
+		len(model.discovery.Observations) == 0 || model.discovery.Observations[0].Outcome != httpscheck.DiscoveryAccepted {
+		t.Fatalf("cancellation did not retain the completed discovery observation: running=%t result=%+v",
+			model.running, model.discovery)
 	}
 }
 
