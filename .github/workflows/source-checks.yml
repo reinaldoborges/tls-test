@@ -17,9 +17,7 @@ jobs:
         with:
           go-version: '1.27.5'
           cache: true
-      - name: Test source and evidence checker
+      - name: Test source
         run: go test -mod=readonly ./...
-      - name: Check native ARM64 guards on AMD64
-        run: ./scripts/test-arm64-image-guard.sh
       - name: State release limitation
-        run: echo "Source checks do not validate a packaged candidate or approve any release."
+        run: echo "Source checks do not approve a release or satisfy or waive the existing target-specific gates, which remain blocked pending explicit reassessment."

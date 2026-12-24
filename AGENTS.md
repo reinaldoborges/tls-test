@@ -4,7 +4,7 @@ When writing or reviewing Go code, follow [Effective Go](https://go.dev/doc/effe
 
 ## TUI configuration
 
-When backends or specifications change, review the TUI configuration: expose new options, remove deprecated controls, and align backend-specific availability, validation, help, and save/load behavior. Finish only when every affected option is accounted for, preserving required compatibility with existing configuration files.
+The current TUI has no execution backend. When backends or specifications change, review every affected configuration option, including availability, validation, help, and save/load behavior; preserve configuration compatibility where required by the applicable specification. Do not imply that draft offers can be executed or that source checks approve a release. Existing target-specific release gates remain blocked pending explicit reassessment.
 
 ## Temporary artifacts
 

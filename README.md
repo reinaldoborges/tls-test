@@ -1,8 +1,9 @@
 # TLS Test
 
-A keyboard-driven Linux tool for inspecting an explicitly requested HTTPS GET
-or a bounded set of TLS discovery handshakes. Use it only on endpoints you are
-authorized to probe.
+TLS Test is a keyboard-driven Linux terminal interface for configuring HTTPS
+tests and server capability discovery. The current pivot has **no execution
+backend**: neither operation can run or make a network request. No replacement
+backend has been selected.
 
 ```sh
 ./scripts/test.sh
@@ -10,22 +11,15 @@ authorized to probe.
 ./bin/tls-test-linux-amd64
 ```
 
-Docker is required by the standard Go build and test scripts, but not to run
-the binary or build the Ubuntu private-OpenSSL archive. The default screen has
-Configuration, Execution, and Report areas. Configure an HTTPS test or
-server capability discovery, then focus and activate Start; startup, editing,
-navigation, and configuration loading do not make a network request. The
-terminal must be at least 80 columns by 25 rows. See the
-[usage and safety guide](docs/usage.md) for keyboard controls, local smoke
-checks, ARM64, trust, TLS/PQC limitations, privacy, and build details.
+The build and test scripts use a pinned Go Docker image; Docker is not needed
+to run the resulting binary. See the [usage guide](docs/usage.md) for controls,
+configuration, build details, and limitations.
 
-**Release is not verified:** native Linux ARM64 execution, the Ubuntu 24.04
-private OpenSSL archive, Omarchy, and release workflow gates remain unmet. See
-[release evidence](docs/evidence/issue-18-release-validation.md),
-[Ubuntu private OpenSSL evidence](docs/evidence/issue-51-private-openssl.md),
-[Omarchy OpenSSL evidence](docs/evidence/issue-53-omarchy.md),
-and [PQC interoperability evidence](docs/evidence/issue-14-pqc-interoperability.md).
-An unreleased [ARM64 image candidate](docs/arm64-image.md) has additional native
-validation and backend implementation blockers.
-The [release-candidate matrix](docs/evidence/issue-67-release-matrix.md)
-records the required native checks and the currently blocked targets.
+**No release is authorized.** Green source checks do not approve a release or
+satisfy or waive the existing target-specific gates, which remain blocked
+pending explicit reassessment. See the
+[release-candidate matrix](docs/evidence/issue-67-release-matrix.md) and
+[historical release context](docs/history.md#release-gates).
+The prior backend-specific packages, images, and evidence checker are available
+at the [pre-pivot revision](https://github.com/reinaldoborges/tls-test/tree/116c63fe6ed13c8df6d67e0524c9beca5992cb95),
+not in the current checkout.

@@ -1,9 +1,0 @@
-[package]
-name = "rustls-mldsa-peer"
-version = "0.1.0"
-edition = "2021"
-
-[dependencies]
-rustls = { version = "=0.23.49", default-features = false, features = ["aws_lc_rs", "std"] }
-aws-lc-rs = "=1.20.0"
-rustls-pemfile = "=2.2.0"
