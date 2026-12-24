@@ -1,0 +1,26 @@
+FROM ubuntu:24.04 AS build
+
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends \
+       binutils build-essential ca-certificates curl git openssl perl \
+    && rm -rf /var/lib/apt/lists/*
+
+COPY source.bundle /source.bundle
+ARG VCS_REF
+RUN git clone /source.bundle /src \
+    && git -C /src checkout --detach "$VCS_REF" \
+    && cd /src \
+    && ./scripts/package-ubuntu2404-amd64.sh
+
+FROM ubuntu:24.04
+ARG VCS_REF
+LABEL org.opencontainers.image.source="https://github.com/reinaldoborges/tls-test" \
+      org.opencontainers.image.revision="${VCS_REF}" \
+      org.opencontainers.image.description="Local Ubuntu OpenSSL smoke-test image; not a release artifact"
+
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
+COPY --from=build /src/dist/tls-test-ubuntu-24.04-amd64/ /opt/tls-test/
+
+ENTRYPOINT ["/opt/tls-test/tls-test"]

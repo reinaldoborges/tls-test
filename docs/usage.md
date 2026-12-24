@@ -119,6 +119,15 @@ binary, so loaded-library identity is checked against the private directory.
 The packager runs only on a clean native Ubuntu 24.04 AMD64 tree, uses the
 checksum-pinned Go 1.27.5 Linux AMD64 archive and the host C toolchain/libc, and
 does not use Docker.
+
+For a disposable local Ubuntu smoke test, run
+`./scripts/build-ubuntu-test-image.sh`, then
+`docker run --rm -it tls-test:ubuntu24.04`. The image contains the Ubuntu
+archive's OpenSSL-enabled launcher. It builds the committed `HEAD` only and
+warns if uncommitted changes are excluded; set `IMAGE` to change the tag.
+The build requires Docker and network access. Container results, including
+emulated AMD64 execution, do not satisfy the native Ubuntu release gate.
+
 `tls-test --openssl-diagnostics` prints runtime paths/build IDs, runtime
 version, default-provider availability, a legacy-provider load self-test,
 configured TLS bounds, loaded trust certificates, and the 3.5
