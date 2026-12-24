@@ -108,6 +108,25 @@ func TestInvalidStartFocusesAndShowsTheFirstRelevantField(t *testing.T) {
 	}
 }
 
+func TestInvalidStartSeparatesErrorFromCAHelp(t *testing.T) {
+	model := NewControlPaneModel(&controlPaneTestService{})
+	model.width, model.height = 200, 60
+	model.input.SetValue("http://not-https.example/")
+	model = focusControlPaneStart(t, model)
+	model, _ = pressControlPaneKey(t, model, tea.KeyEnter)
+
+	view := ansi.Strip(model.View().Content)
+	if !strings.Contains(view, "Input error: URL must be an absolute HTTPS URL with a host") ||
+		!strings.Contains(view, "No custom CA source or embedded material is selected") {
+		t.Fatalf("input error or CA help missing: %s", view)
+	}
+	for _, line := range strings.Split(view, "\n") {
+		if strings.Contains(line, "Input error:") && strings.Contains(line, "No custom CA source") {
+			t.Fatalf("input error and CA help were not on separate lines: %s", view)
+		}
+	}
+}
+
 func TestConfigurationPathControlShowsItsPromptOnce(t *testing.T) {
 	model := NewControlPaneModel(&controlPaneTestService{})
 	model.width, model.height = 200, 60

@@ -279,7 +279,7 @@ func (m Model) content() string {
 		if httpscheck.ValidateBackend(m.backend) != nil {
 			content.WriteString("OpenSSL is unavailable; select Go to run a test.\n")
 		} else {
-			content.WriteString("OpenSSL supports default offers and configured trust; HTTPS is HTTP/1.1 only.\n")
+			content.WriteString("OpenSSL supports default offers and configured trust; HTTPS supports HTTP/1.1 and HTTP/2.\n")
 		}
 	}
 	fmt.Fprintf(&content, "Saved configuration operation: %s (Ctrl+P to switch)\n", m.configOperation)

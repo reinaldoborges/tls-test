@@ -2320,7 +2320,7 @@ func (m ControlPaneModel) configurationContent() string {
 		if httpscheck.ValidateBackend(m.backend) != nil {
 			out.WriteString("OpenSSL is unavailable; select Go to run a test.\n")
 		} else {
-			out.WriteString("OpenSSL supports default offers and configured trust; HTTPS is HTTP/1.1 only.\n")
+			out.WriteString("OpenSSL supports default offers and configured trust; HTTPS supports HTTP/1.1 and HTTP/2.\n")
 		}
 	}
 	writeControlField(&out, m.focus == controlPaneURLFocus, m.input.View())
@@ -2338,6 +2338,7 @@ func (m ControlPaneModel) configurationContent() string {
 	if m.validation != "" && m.focus != controlPaneStartFocus {
 		out.WriteString("\n")
 		out.WriteString(controlPaneStyles.warning.Render("Input error: " + m.validation))
+		out.WriteByte('\n')
 	}
 	if m.hasEmbeddedCA {
 		if m.caSource == "" {

@@ -3,12 +3,39 @@
 package tui
 
 import (
+	"strings"
 	"testing"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/reinaldoborges/tls-test/internal/httpscheck"
 	"github.com/reinaldoborges/tls-test/internal/testconfig"
 )
+
+func TestOpenSSLConfigurationDescribesHTTPProtocols(t *testing.T) {
+	controlPane := NewControlPaneModel(&controlPaneTestService{})
+	controlPane.width, controlPane.height = 200, 60
+	controlPane.backend = httpscheck.BackendOpenSSL
+
+	legacy := NewModel(&testService{})
+	legacy.width, legacy.height = 200, 60
+	legacy.backend = httpscheck.BackendOpenSSL
+
+	for name, view := range map[string]string{
+		"control pane": controlPane.View().Content,
+		"legacy":       legacy.View().Content,
+	} {
+		t.Run(name, func(t *testing.T) {
+			for _, text := range []string{"default offers", "HTTP/1.1", "HTTP/2"} {
+				if !strings.Contains(view, text) {
+					t.Errorf("configuration omitted %q: %s", text, view)
+				}
+			}
+			if strings.Contains(view, "HTTP/1.1 only") {
+				t.Errorf("configuration incorrectly excludes HTTP/2: %s", view)
+			}
+		})
+	}
+}
 
 func TestOpenSSLStartsDefaultOperations(t *testing.T) {
 	service := &controlPaneDiscoveryService{}
