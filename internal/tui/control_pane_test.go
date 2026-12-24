@@ -1487,19 +1487,22 @@ func TestControlPaneHTTPSFixtureTabJourney(t *testing.T) {
 	fixture := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		close(requestStarted)
 		<-releaseRequest
+		w.Header().Set("X-Private", "fixture-header-secret")
 		w.WriteHeader(http.StatusAccepted)
 	}))
 	defer fixture.Close()
 	defer release()
 
-	caPath := filepath.Join(controlPaneTestDirectory(t), "fixture-ca.pem")
+	dir := controlPaneTestDirectory(t)
+	caPath := filepath.Join(dir, "fixture-ca.pem")
+	configPath := filepath.Join(dir, "fixture-config.json")
 	fixtureCA := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: fixture.Certificate().Raw})
 	if err := os.WriteFile(caPath, fixtureCA, 0o600); err != nil {
 		t.Fatal(err)
 	}
 
 	model := NewControlPaneModel(httpscheck.NewService())
-	model, _ = pasteControlPaneText(t, model, fixture.URL+"/tab-journey")
+	model, _ = pasteControlPaneText(t, model, fixture.URL+"/tab-journey?token=fixture-query-secret")
 	for model.focus != controlPaneTrustFocus {
 		model, _ = pressControlPaneKey(t, model, tea.KeyTab)
 	}
@@ -1508,6 +1511,46 @@ func TestControlPaneHTTPSFixtureTabJourney(t *testing.T) {
 		model, _ = pressControlPaneKey(t, model, tea.KeyTab)
 	}
 	model, _ = pasteControlPaneText(t, model, caPath)
+	for model.focus != controlPaneMinimumFocus {
+		model, _ = pressControlPaneKey(t, model, tea.KeyTab)
+	}
+	model, _ = pressControlPaneKey(t, model, tea.KeyRight)
+	model, _ = pressControlPaneKey(t, model, tea.KeyTab)
+	model, _ = pressControlPaneKey(t, model, tea.KeyEnter)
+	model, _ = pressControlPaneKey(t, model, '/')
+	next, _ := model.Update(tea.PasteMsg{Content: "1.3"})
+	model = next.(ControlPaneModel)
+	model, _ = pressControlPaneKey(t, model, tea.KeyEnter)
+	model, _ = pressControlPaneKey(t, model, tea.KeySpace)
+	model, _ = pressControlPaneKey(t, model, tea.KeyEnter)
+	for model.focus != controlPaneHybridFocus {
+		model, _ = pressControlPaneKey(t, model, tea.KeyTab)
+	}
+	model, _ = pressControlPaneKey(t, model, tea.KeyEnter)
+	for model.focus != controlPaneSaveFocus {
+		model, _ = pressControlPaneKey(t, model, tea.KeyTab)
+	}
+	model, _ = pressControlPaneKey(t, model, tea.KeyEnter)
+	model, _ = pasteControlPaneText(t, model, configPath)
+	model, _ = pressControlPaneKey(t, model, tea.KeyEnter)
+	if !strings.Contains(model.persistence.status, "saved") {
+		t.Fatalf("configuration was not saved: %s", model.persistence.status)
+	}
+	if err := os.Remove(caPath); err != nil {
+		t.Fatal(err)
+	}
+	model = NewControlPaneModel(httpscheck.NewService())
+	for model.focus != controlPaneLoadFocus {
+		model, _ = pressControlPaneKey(t, model, tea.KeyTab)
+	}
+	model, _ = pressControlPaneKey(t, model, tea.KeyEnter)
+	model, _ = pasteControlPaneText(t, model, configPath)
+	model, _ = pressControlPaneKey(t, model, tea.KeyEnter)
+	if !strings.Contains(strings.ToLower(model.persistence.status), "loaded") || model.versionSelections != "1.2" ||
+		model.tlsInputs[6].Value() != "yes" {
+		t.Fatalf("saved offer and policy were not restored: status=%q versions=%q hybrid=%q",
+			model.persistence.status, model.versionSelections, model.tlsInputs[6].Value())
+	}
 	for model.focus != controlPaneStartFocus {
 		model, _ = pressControlPaneKey(t, model, tea.KeyTab)
 	}
@@ -1581,6 +1624,30 @@ func TestControlPaneHTTPSFixtureTabJourney(t *testing.T) {
 		!strings.Contains(view, "HTTP: succeeded (202)") ||
 		!strings.Contains(view, fixture.URL+"/tab-journey") {
 		t.Fatalf("Report did not show the actual fixture outcome: %s", view)
+	}
+	if model.result == nil || model.result.Verification.Status != httpscheck.StatusSucceeded ||
+		model.result.TLS.Version != "TLS 1.2" {
+		t.Fatalf("restored CA or explicit version was not used by the real service: %+v", model.result)
+	}
+	model, _ = pressControlPaneKey(t, model, '/')
+	next, _ = model.Update(tea.PasteMsg{Content: "202"})
+	model = next.(ControlPaneModel)
+	model, _ = pressControlPaneKey(t, model, tea.KeyEnter)
+	if view := ansi.Strip(model.View().Content); !strings.Contains(view, "Match 1/") {
+		t.Fatalf("real report search did not find the response: %s", view)
+	}
+	model = focusReportExport(t, model)
+	model, _ = pressControlPaneKey(t, model, tea.KeyEnter)
+	exportPath := filepath.Join(dir, "fixture-report.md")
+	next, _ = model.Update(tea.PasteMsg{Content: exportPath})
+	model = next.(ControlPaneModel)
+	model, _ = pressControlPaneKey(t, model, tea.KeyEnter)
+	exported, err := os.ReadFile(exportPath)
+	if err != nil || !strings.Contains(string(exported), "[query masked]") ||
+		!strings.Contains(string(exported), "[header value masked]") ||
+		strings.Contains(string(exported), "fixture-query-secret") ||
+		strings.Contains(string(exported), "fixture-header-secret") {
+		t.Fatalf("real report was not exported with default privacy: %q, %v", exported, err)
 	}
 }
 

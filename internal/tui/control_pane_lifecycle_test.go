@@ -88,6 +88,33 @@ func TestControlPaneCancelsHTTPSAfterNavigatingAway(t *testing.T) {
 	}
 }
 
+func TestControlPaneCompletionWinsCancellationRace(t *testing.T) {
+	service := controlPaneServiceFunc(func(context.Context, httpscheck.Config) httpscheck.Result {
+		return httpscheck.Result{HTTP: httpcheckSuccess()}
+	})
+	model := NewControlPaneModel(service)
+	model.input.SetValue("https://example.test/")
+	model = focusControlPaneStart(t, model)
+	model, command := pressControlPaneKey(t, model, tea.KeyEnter)
+	batch, ok := command().(tea.BatchMsg)
+	if !ok || len(batch) < 2 {
+		t.Fatal("HTTPS start did not schedule spinner and service commands")
+	}
+	completed := batch[len(batch)-1]()
+	model, _ = pressControlPaneKey(t, model, tea.KeyF4)
+	model, _ = pressControlPaneKey(t, model, tea.KeyPressMsg{Code: 'x', Mod: tea.ModCtrl})
+	if !model.running || !strings.Contains(model.status, "Cancelling") {
+		t.Fatal("cancellation did not retain the run lock while the result was pending")
+	}
+	next, _ := model.Update(completed)
+	model = next.(ControlPaneModel)
+	if model.running || model.area != controlPaneReport || model.result == nil ||
+		model.result.Failure != nil || model.result.HTTP.StatusCode != http.StatusOK ||
+		strings.Contains(strings.ToLower(model.status), "cancel") {
+		t.Fatalf("completed result was replaced by cancellation: status=%q result=%+v", model.status, model.result)
+	}
+}
+
 func TestControlPaneCancellationReachesLocalHTTPSService(t *testing.T) {
 	requestStarted := make(chan struct{})
 	requestCancelled := make(chan struct{})
