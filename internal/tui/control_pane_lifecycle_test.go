@@ -161,7 +161,7 @@ func TestControlPaneCancellationReachesLocalDiscoveryService(t *testing.T) {
 	defer close(releaseHandshake)
 
 	model := NewControlPaneModel(httpscheck.NewService())
-	model.input.SetValue(fixture.URL)
+	model.input.SetValue(fixture.URL + "/?token=fixture-secret")
 	model.trust = trustUnverified
 	model.tlsInputs[7].SetValue("1.2,1.3")
 	model = switchControlPaneOperation(t, model)
@@ -194,6 +194,27 @@ func TestControlPaneCancellationReachesLocalDiscoveryService(t *testing.T) {
 		len(model.discovery.Observations) == 0 || model.discovery.Observations[0].Outcome != httpscheck.DiscoveryAccepted {
 		t.Fatalf("cancellation did not retain the completed discovery observation: running=%t result=%+v",
 			model.running, model.discovery)
+	}
+	model, _ = pressControlPaneKey(t, model, tea.KeyF4)
+	model, _ = pressControlPaneKey(t, model, tea.KeyPressMsg{Code: '/'})
+	next, _ := model.Update(tea.PasteMsg{Content: "accepted"})
+	model = next.(ControlPaneModel)
+	model, _ = pressControlPaneKey(t, model, tea.KeyEnter)
+	if view := ansi.Strip(model.View().Content); !strings.Contains(view, "Match 1/") {
+		t.Fatalf("search did not find the actual partial result: %s", view)
+	}
+	model = focusReportExport(t, model)
+	model, _ = pressControlPaneKey(t, model, tea.KeyEnter)
+	path := filepath.Join(controlPaneTestDirectory(t), "partial-discovery.md")
+	next, _ = model.Update(tea.PasteMsg{Content: path})
+	model = next.(ControlPaneModel)
+	model, _ = pressControlPaneKey(t, model, tea.KeyEnter)
+	data, err := os.ReadFile(path)
+	if err != nil || !strings.Contains(string(data), "context canceled") ||
+		!strings.Contains(string(data), "accepted") ||
+		!strings.Contains(string(data), "[query masked]") ||
+		strings.Contains(string(data), "fixture-secret") {
+		t.Fatalf("actual partial discovery report was not exported privately: %q, %v", data, err)
 	}
 }
 

@@ -110,7 +110,8 @@ also outside this source-level run and remain governed by
 The real production discovery service was exercised through the control pane
 against a loopback TLS fixture. The first handshake completed, the second was
 held open, and Ctrl+X returned a cancelled result retaining the first accepted
-observation. `go test -mod=readonly ./internal/tui -run
+observation. The actual partial report was searched and exported with its URL
+query masked. `go test -mod=readonly ./internal/tui -run
 '^TestControlPaneCancellationReachesLocalDiscoveryService$' -count=20
 -timeout=60s` passed. A temporary mutation disconnecting the service context
 from cancellation made the same test fail; it was reverted before validation.
@@ -121,7 +122,10 @@ On Linux x86-64 with Go 1.27.5 and OpenSSL 3.5.10, the following also passed:
 `TMPDIR="$PWD/.tmp" go test -mod=readonly -race ./internal/tui -run
 '^TestControlPaneCancellationReachesLocal(Discovery|HTTPS)Service$' -count=3`,
 `TMPDIR="$PWD/.tmp" go vet -mod=readonly ./...`, `git diff --check`, and a
-`gofmt -l` check on the changed Go file.
+`gofmt -l` check on the changed Go file. After adding the actual partial-report
+export, `TMPDIR="$PWD/.tmp" go test -mod=readonly ./internal/tui -run
+'^TestControlPaneCancellationReachesLocalDiscoveryService$' -count=20
+-timeout=90s` and the same test with `-race -count=3` also passed.
 
 The user later reported PASS for 80x25 and larger layouts, active-run
 shrink/recovery, keyboard tab fallback and F2/F3/F4, no-color and inherited
