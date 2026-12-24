@@ -122,3 +122,10 @@ On Linux x86-64 with Go 1.27.5 and OpenSSL 3.5.10, the following also passed:
 '^TestControlPaneCancellationReachesLocal(Discovery|HTTPS)Service$' -count=3`,
 `TMPDIR="$PWD/.tmp" go vet -mod=readonly ./...`, `git diff --check`, and a
 `gofmt -l` check on the changed Go file.
+
+The user later reported PASS for 80x25 and larger layouts, active-run
+shrink/recovery, keyboard tab fallback and F2/F3/F4, no-color and inherited
+background, cursor/editing and scrolling, selector Apply/Cancel focus, and
+navigation while a run completes. On clarification, the user said this
+walkthrough was inside tmux; the terminal emulator and version were not
+provided. This does not satisfy the separate direct-terminal requirement.
