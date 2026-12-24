@@ -122,7 +122,7 @@ func (o TLSOptions) ValidateTLS13CipherSuites(backend Backend, versions []uint16
 	case BackendGo:
 		return fmt.Errorf("Go crypto/tls cannot enforce an explicit TLS 1.3 cipher suite selection")
 	case BackendOpenSSL:
-		return nil
+		return fmt.Errorf("OpenSSL currently supports only default TLS 1.3 cipher suites; explicit selection is unavailable")
 	default:
 		return fmt.Errorf("unknown TLS backend %q", backend)
 	}

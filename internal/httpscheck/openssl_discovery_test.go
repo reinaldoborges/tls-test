@@ -190,6 +190,16 @@ func TestOpenSSLUnsupportedOptionsFailBeforeNetworking(t *testing.T) {
 	for name, modify := range map[string]func(*httpscheck.DiscoveryConfig){
 		"explicit version": func(c *httpscheck.DiscoveryConfig) {
 			c.DefaultVersions, c.Versions = false, []uint16{tls.VersionTLS13}
+			c.Config.TLS.Versions = []uint16{tls.VersionTLS13}
+		},
+		"pre-TLS 1.3 cipher suite": func(c *httpscheck.DiscoveryConfig) {
+			c.Config.TLS.CipherSuites = []uint16{tls.TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256}
+		},
+		"TLS 1.3 cipher suite": func(c *httpscheck.DiscoveryConfig) {
+			c.Config.TLS.TLS13CipherSuites = []uint16{tls.TLS_AES_128_GCM_SHA256}
+		},
+		"disable hybrid groups": func(c *httpscheck.DiscoveryConfig) {
+			c.Config.TLS.DisableHybrid = true
 		},
 		"hybrid ML-KEM key exchange": func(c *httpscheck.DiscoveryConfig) {
 			c.Config.TLS.Groups = []tls.CurveID{tls.X25519MLKEM768}
@@ -216,6 +226,12 @@ func TestOpenSSLUnsupportedOptionsFailBeforeNetworking(t *testing.T) {
 			if result.Attempted != 0 || len(result.Observations) != 0 ||
 				!strings.Contains(result.Stopped, "OpenSSL") || !strings.Contains(result.Stopped, "no fallback to Go") {
 				t.Fatalf("unsupported selection was not rejected: %+v", result)
+			}
+			httpsResult := httpscheck.NewService().Run(context.Background(), config.Config)
+			if httpsResult.Backend != httpscheck.BackendOpenSSL || httpsResult.Failure == nil ||
+				httpsResult.Failure.Stage != httpscheck.StageInput ||
+				!strings.Contains(httpsResult.Failure.Message, "no fallback to Go") {
+				t.Fatalf("HTTPS unsupported selection was not rejected: %+v", httpsResult)
 			}
 			_ = listener.(*net.TCPListener).SetDeadline(time.Now().Add(100 * time.Millisecond))
 			conn, err := listener.Accept()

@@ -17,7 +17,7 @@ func TestOpenSSLCapabilityFailureExplainsBlockers(t *testing.T) {
 	if diagnostic == nil {
 		t.Fatal("unvalidated OpenSSL backend was reported available")
 	}
-	for _, want := range []string{"native OpenSSL integration was not built", "runtime identity", "peer-signature-name", "no fallback"} {
+	for _, want := range []string{"not included", "docs/usage.md", "no fallback"} {
 		if !strings.Contains(diagnostic.Error(), want) {
 			t.Errorf("diagnostic %q does not contain %q", diagnostic, want)
 		}

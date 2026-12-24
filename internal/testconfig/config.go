@@ -435,6 +435,11 @@ func (settings TLSSettings) validate(backend httpscheck.Backend, operation Opera
 	}
 	var suites []uint16
 	var explicitSuites bool
+	if backend == httpscheck.BackendOpenSSL {
+		if _, _, err := ParseCipherSuites(settings.CipherSuites); err != nil {
+			return err
+		}
+	}
 	switch settings.CipherMode {
 	case "":
 		suites, explicitSuites, err = ParseCipherSuites(settings.CipherSuites)
@@ -511,11 +516,21 @@ func (settings TLSSettings) validate(backend httpscheck.Backend, operation Opera
 			tls13Suites = []uint16{}
 		}
 		options := httpscheck.TLSOptions{TLS13CipherSuites: tls13Suites}
-		validationBackend := backend
-		if operation == DiscoveryOperation && backend == httpscheck.BackendGo {
-			validationBackend = httpscheck.BackendOpenSSL
+		active := false
+		for _, version := range versions {
+			active = active || version == tls.VersionTLS13
 		}
-		if err := options.ValidateTLS13CipherSuites(validationBackend, versions); err != nil {
+		if active && len(tls13Suites) == 0 {
+			return fmt.Errorf("select at least one TLS 1.3 cipher suite")
+		}
+		if active && fips140.Enabled() {
+			return fmt.Errorf("explicit TLS 1.3 cipher suite selection is unavailable under local FIPS policy")
+		}
+		validationVersions := versions
+		if backend == httpscheck.BackendOpenSSL || operation == DiscoveryOperation {
+			validationVersions = nil
+		}
+		if err := options.ValidateTLS13CipherSuites(backend, validationVersions); err != nil {
 			return err
 		}
 	}

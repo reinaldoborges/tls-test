@@ -8,7 +8,7 @@ import (
 )
 
 func validateOpenSSLBackend() error {
-	return fmt.Errorf("OpenSSL backend is not implemented: native OpenSSL integration was not built; runtime identity and OpenSSL 3.5 peer-signature-name API behavior have not been validated; no fallback to Go; select Go explicitly")
+	return fmt.Errorf("OpenSSL backend was not included in this build; see docs/usage.md for OpenSSL-enabled build prerequisites and instructions; no fallback to Go; select Go explicitly")
 }
 
 // OpenSSLRuntimeDiagnostics reports why the OpenSSL backend is unavailable.

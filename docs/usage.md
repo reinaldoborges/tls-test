@@ -73,10 +73,12 @@ Explicit TLS selections fail locally. There is no automatic fallback to Go. The
 selected backend is saved and restored; files missing a backend or containing
 an unknown backend are rejected.
 
-To experiment, install matching OpenSSL 3.5 development headers and shared
-libraries, then run `CGO_ENABLED=1 go build -tags openssl ./cmd/tls-test`.
-The current release build script uses `CGO_ENABLED=0` and does not include
-OpenSSL. A binary linked to OpenSSL may fail at process startup if its shared
+For a native source build, install a C compiler and matching OpenSSL 3.5
+development headers and shared libraries, then run
+`CGO_ENABLED=1 go build -tags openssl ./cmd/tls-test`. Run native tests with
+`CGO_ENABLED=1 go test -tags openssl ./...`. `scripts/build.sh` produces
+Go-only developer binaries with `CGO_ENABLED=0`; it is not the Ubuntu archive
+packager. A binary linked to OpenSSL may fail at process startup if its shared
 libraries are missing; install the matching libraries or use the Go-only build.
 The experimental build requires the runtime libcrypto version to match its
 headers exactly, requires the resolved libssl and libcrypto paths to be in the
@@ -94,9 +96,13 @@ or release readiness. A local policy that prevents the TLS 1.3 self-test also
 prevents both operations, even if TLS 1.2 alone might otherwise work.
 
 The experimental OpenSSL path currently uses only its default TLS offer:
-explicit key-exchange groups (including hybrid or pure ML-KEM) and explicit
-handshake signature schemes (including ML-DSA) are rejected as local
-limitations before target networking. It does not silently substitute a
+explicit versions, both cipher-suite categories, key-exchange groups and
+handshake signature schemes are rejected as local limitations before target
+networking. Unsupported active choices loaded from a configuration or retained
+when switching backends remain editable drafts; switch their mode to Default
+before starting. Selections can also be removed while editing. Default mode
+retains its explicit list without applying it. Legacy opt-in alone does not change the default
+offer or override local policy. It does not silently substitute a
 different offer or fall back to Go. The default offer's actual negotiated
 group and peer handshake signature are reported when OpenSSL exposes them;
 this is not evidence that a particular PQ algorithm is available or

@@ -48,4 +48,16 @@ func TestOpenSSLDefaultOfferRemainsAvailable(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("default offer should remain available: %v", err)
 	}
+
+}
+
+func TestOpenSSLTLS13SuiteValidationReportsUnsupportedActiveSelection(t *testing.T) {
+	options := TLSOptions{TLS13CipherSuites: []uint16{tls.TLS_AES_128_GCM_SHA256}}
+	if err := options.ValidateTLS13CipherSuites(BackendOpenSSL, []uint16{tls.VersionTLS13}); err == nil ||
+		!strings.Contains(err.Error(), "OpenSSL") {
+		t.Fatalf("active selection was not rejected: %v", err)
+	}
+	if err := options.ValidateTLS13CipherSuites(BackendOpenSSL, []uint16{tls.VersionTLS12}); err != nil {
+		t.Fatalf("inactive selection was rejected: %v", err)
+	}
 }

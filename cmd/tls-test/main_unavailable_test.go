@@ -16,7 +16,7 @@ func TestOpenSSLDiagnosticsDoesNotStartTheTUIWhenUnavailable(t *testing.T) {
 	if stdout.Len() != 0 {
 		t.Fatalf("diagnostics wrote unexpected stdout: %s", stdout.String())
 	}
-	if got := stderr.String(); !strings.Contains(got, "runtime identity") || !strings.Contains(got, "no fallback") {
+	if got := stderr.String(); !strings.Contains(got, "not included") || !strings.Contains(got, "docs/usage.md") || !strings.Contains(got, "no fallback") {
 		t.Fatalf("diagnostics did not explain unavailable OpenSSL runtime: %s", got)
 	}
 	if strings.Contains(stderr.String(), "terminal application failed") {

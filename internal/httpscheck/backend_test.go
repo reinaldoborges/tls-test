@@ -24,6 +24,11 @@ func TestUnavailableBackendDoesNotConnect(t *testing.T) {
 		result.Failure == nil || result.Failure.Stage != StageInput || !strings.Contains(result.Failure.Message, "OpenSSL") {
 		t.Fatalf("unexpected HTTPS result: %+v", result)
 	}
+	if strings.Contains(result.Failure.Message, "not implemented") ||
+		!strings.Contains(result.Failure.Message, "not included") ||
+		!strings.Contains(result.Failure.Message, "docs/usage.md") {
+		t.Fatalf("unhelpful build diagnostic: %s", result.Failure.Message)
+	}
 	for name, observation := range map[string]ObservedValue{
 		"version": result.TLS.VersionObservation, "suite": result.TLS.CipherSuiteObservation,
 		"cipher algorithm": result.TLS.CipherAlgorithm, "key length": result.TLS.CipherKeyLength,

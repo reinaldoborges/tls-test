@@ -39,7 +39,7 @@ func ValidateOpenSSLDiscoveryConfig(config DiscoveryConfig) error {
 	if !config.DefaultVersions || len(config.Versions) != 0 ||
 		opts.MinVersion != 0 || opts.MaxVersion != 0 || opts.Versions != nil ||
 		opts.CipherSuites != nil || opts.TLS13CipherSuites != nil || opts.Groups != nil ||
-		opts.SignatureSchemes != nil || opts.DisableHybrid || opts.AllowLegacy || opts.AllowInsecureCiphers {
+		opts.SignatureSchemes != nil || opts.DisableHybrid {
 		return fmt.Errorf("OpenSSL currently supports only its default TLS offer; explicit protocol, cipher-suite, key-exchange group, and signature-scheme selections are unsupported; no fallback to Go")
 	}
 	return nil

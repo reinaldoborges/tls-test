@@ -181,6 +181,10 @@ func (m *ControlPaneModel) changeOfferMode(kind, mode string) {
 	if m.offerMode(kind) == mode {
 		return
 	}
+	if mode == "explicit" && httpscheck.SelectedBackend(m.backend) == httpscheck.BackendOpenSSL {
+		m.validation = "OpenSSL supports default offers only; explicit selections are unavailable."
+		return
+	}
 	switch kind {
 	case "versions":
 		m.openVersionSelector()
@@ -492,7 +496,7 @@ func (m *ControlPaneModel) openGroupSelector() {
 
 func (m ControlPaneModel) versionCategoryStatus() string {
 	if httpscheck.SelectedBackend(m.backend) == httpscheck.BackendOpenSSL {
-		if m.versionMode != "explicit" && httpscheck.ValidateBackend(m.backend) == nil {
+		if m.offerMode("versions") != "explicit" {
 			return ""
 		}
 		return "OpenSSL explicit version selection is unavailable; selections are retained."
@@ -546,9 +550,6 @@ func (m ControlPaneModel) tls13CipherSuiteCategoryStatus() string {
 	options := httpscheck.TLSOptions{TLS13CipherSuites: suites}
 	if err := options.ValidateTLS13CipherSuites(m.backend, versions); err != nil {
 		return err.Error()
-	}
-	if httpscheck.SelectedBackend(m.backend) == httpscheck.BackendOpenSSL {
-		return "OpenSSL is unavailable; this selection cannot be applied."
 	}
 	return ""
 }
@@ -626,6 +627,10 @@ func (m *ControlPaneModel) updateSelector(message tea.KeyPressMsg) tea.Cmd {
 		s.mode = "default"
 		s.message = ""
 	case 'e':
+		if s.mode != "explicit" && httpscheck.SelectedBackend(m.backend) == httpscheck.BackendOpenSSL {
+			s.message = "OpenSSL supports default offers only; explicit selections are unavailable."
+			return nil
+		}
 		s.mode = "explicit"
 		if !s.initialized {
 			s.initialized = true
@@ -669,7 +674,9 @@ func (m *ControlPaneModel) updateSelector(message tea.KeyPressMsg) tea.Cmd {
 		} else if len(visible) > 0 {
 			choice := visible[min(s.cursor, len(visible)-1)]
 			allowLegacy, _ := testconfig.ParseOptIn(m.tlsInputs[3].Value())
-			if s.kind == "versions" && choice.legacy && !s.selected[choice.id] && !allowLegacy {
+			if httpscheck.SelectedBackend(m.backend) == httpscheck.BackendOpenSSL && !s.selected[choice.id] {
+				s.message = "OpenSSL supports default offers only; explicit selections are unavailable."
+			} else if s.kind == "versions" && choice.legacy && !s.selected[choice.id] && !allowLegacy {
 				s.message = "Legacy choices require explicit legacy opt-in."
 			} else if s.kind == "versions" && choice.legacy && !s.selected[choice.id] && fips140.Enabled() {
 				s.message = "TLS 1.0 and 1.1 are unavailable under local FIPS policy."

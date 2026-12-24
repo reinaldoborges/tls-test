@@ -274,30 +274,35 @@ func TestTLS13CipherSuiteSelectionIsInactiveOutsideTLS13(t *testing.T) {
 	}
 }
 
-func TestTLS13CipherSuiteSelectorFlagsUnavailableOpenSSLAndRequiresChoices(t *testing.T) {
+func TestTLS13CipherSuiteSelectorPreservesAndAllowsRemovingOpenSSLSelections(t *testing.T) {
 	service := &controlPaneTestService{}
 	model := NewControlPaneModel(service)
+	model.tls13CipherSuiteMode = "explicit"
+	model.tls13CipherSuites = "TLS_AES_128_GCM_SHA256,TLS_AES_256_GCM_SHA384"
 	model.backend = httpscheck.BackendOpenSSL
+	if !strings.Contains(model.tls13CipherSuiteCategoryStatus(), "OpenSSL") {
+		t.Fatal("retained selection was not flagged")
+	}
 	for model.focus != controlPaneTLS13EditFocus {
 		model, _ = pressControlPaneKey(t, model, tea.KeyTab)
 	}
 	model, _ = pressControlPaneKey(t, model, tea.KeyEnter)
-	model, _ = pressControlPaneKey(t, model, 'e')
-	if !strings.Contains(model.View().Content, "Backend defaults are unknown") ||
-		!strings.Contains(model.View().Content, "OpenSSL unavailable") ||
-		strings.Contains(model.View().Content, "snapshot") {
-		t.Fatalf("unknown OpenSSL defaults were presented as a snapshot: %s", model.View().Content)
-	}
 	model, _ = pressControlPaneKey(t, model, '/')
 	model, _ = pasteControlPaneText(t, model, "TLS_AES_128_GCM_SHA256")
 	model, _ = pressControlPaneKey(t, model, tea.KeyEnter)
 	model, _ = pressControlPaneKey(t, model, ' ')
 	model, _ = pressControlPaneKey(t, model, tea.KeyEnter)
 	if model.tls13CipherSuiteMode != "explicit" ||
-		model.tls13CipherSuites != "TLS_AES_128_GCM_SHA256" ||
-		!strings.Contains(model.tls13CipherSuiteCategoryStatus(), "OpenSSL is unavailable") {
+		model.tls13CipherSuites != "TLS_AES_256_GCM_SHA384" ||
+		!strings.Contains(model.tls13CipherSuiteCategoryStatus(), "OpenSSL") {
 		t.Fatalf("OpenSSL choice was not retained and flagged: mode=%q suites=%q status=%q",
 			model.tls13CipherSuiteMode, model.tls13CipherSuites, model.tls13CipherSuiteCategoryStatus())
+	}
+	model, _ = pressControlPaneKey(t, model, tea.KeyEnter)
+	model, _ = pressControlPaneKey(t, model, 'd')
+	model, _ = pressControlPaneKey(t, model, tea.KeyEnter)
+	if model.tls13CipherSuiteMode != "default" || model.tls13CipherSuites != "TLS_AES_256_GCM_SHA384" {
+		t.Fatalf("default mode did not retain the remaining selection: %+v", model)
 	}
 }
 

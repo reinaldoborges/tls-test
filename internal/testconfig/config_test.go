@@ -60,6 +60,17 @@ func TestBackendPersistence(t *testing.T) {
 	}
 }
 
+func TestRetainedCipherSelectionsMustBeRecognizable(t *testing.T) {
+	config := validConfig(HTTPSOperation)
+	config.Backend = httpscheck.BackendOpenSSL
+	config.TLS.VersionMode = "default"
+	config.TLS.CipherMode = "default"
+	config.TLS.CipherSuites = "NOT_A_CIPHER"
+	if _, err := Marshal(config); err == nil {
+		t.Fatal("unrecognizable retained cipher was accepted")
+	}
+}
+
 func TestHTTPSConfigurationRoundTrip(t *testing.T) {
 	config := validConfig(HTTPSOperation)
 	config.AdditionalCAPEM = testCA(t)

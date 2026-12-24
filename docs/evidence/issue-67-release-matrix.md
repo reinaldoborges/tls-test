@@ -23,6 +23,24 @@ source-level PQC peer check; it is not the #46/#43 artifact release gate.
 In particular, #65's OpenSSL limitations describe that run, not necessarily
 the current candidate.
 
+## Issue #101 source validation
+
+On 2026-12-24 the issue #101 working tree passed the following source checks
+on Debian 13 AMD64 with Go 1.27.5 and matching OpenSSL 3.5.10 headers and
+runtime libraries:
+
+```sh
+go test -mod=readonly ./...
+CGO_ENABLED=1 go test -mod=readonly -tags openssl ./...
+go vet ./...
+go vet -tags openssl ./...
+```
+
+These are source-level tests, not tests of a packaged Ubuntu candidate. No
+native Ubuntu 24.04 host or exact release-candidate archive was validated in
+this run. The Ubuntu gate above remains blocked until its complete native
+matrix is recorded; the Omarchy and ARM64 gates are unchanged.
+
 ## Evidence procedure
 
 1. Select the exact committed candidate revision and build the actual artifact
