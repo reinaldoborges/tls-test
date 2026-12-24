@@ -4,16 +4,13 @@ package testconfig
 
 import (
 	"bytes"
-	"crypto/x509"
 	"encoding/json"
-	"encoding/pem"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
 	"strings"
-	"time"
 
 	"github.com/reinaldoborges/tls-test/internal/operation"
 	"github.com/reinaldoborges/tls-test/internal/urlpolicy"
@@ -23,7 +20,6 @@ const (
 	// CurrentFormatVersion is the version used when encoding configurations.
 	CurrentFormatVersion = 1
 	maxConfigBytes       = 2 * 1024 * 1024
-	maxCAPEMBytes        = 1024 * 1024
 )
 
 // Operation identifies the kind of test configured.
@@ -458,52 +454,7 @@ func validateURL(raw string) error {
 }
 
 func validateCAPEM(data []byte) error {
-	if len(data) == 0 {
-		return fmt.Errorf("custom trust policy requires CA certificates")
-	}
-	if len(data) > maxCAPEMBytes {
-		return fmt.Errorf("CA input must contain between 1 and %d bytes", maxCAPEMBytes)
-	}
-	remaining := bytes.TrimSpace(data)
-	count := 0
-	for len(remaining) > 0 {
-		if !bytes.HasPrefix(remaining, []byte("-----BEGIN CERTIFICATE-----")) {
-			if bytes.Contains(remaining, []byte("PRIVATE KEY")) {
-				return fmt.Errorf("private key material is not allowed in a test configuration")
-			}
-			return fmt.Errorf("CA input must contain only PEM certificates")
-		}
-		block, rest := pem.Decode(remaining)
-		if block == nil {
-			if bytes.Contains(remaining, []byte("PRIVATE KEY")) {
-				return fmt.Errorf("private key material is not allowed in a test configuration")
-			}
-			return fmt.Errorf("CA input must contain only PEM certificates")
-		}
-		if strings.Contains(block.Type, "PRIVATE KEY") {
-			return fmt.Errorf("private key material is not allowed in a test configuration")
-		}
-		if block.Type != "CERTIFICATE" || len(block.Headers) != 0 {
-			return fmt.Errorf("CA input must contain only PEM certificates")
-		}
-		cert, err := x509.ParseCertificate(block.Bytes)
-		if err != nil {
-			return fmt.Errorf("invalid CA certificate: %w", err)
-		}
-		if !cert.IsCA || !cert.BasicConstraintsValid || (cert.KeyUsage != 0 && cert.KeyUsage&x509.KeyUsageCertSign == 0) {
-			return fmt.Errorf("certificate is not a usable CA: %s", cert.Subject)
-		}
-		now := time.Now()
-		if now.Before(cert.NotBefore) || now.After(cert.NotAfter) {
-			return fmt.Errorf("CA certificate is not currently valid: %s", cert.Subject)
-		}
-		count++
-		remaining = bytes.TrimSpace(rest)
-	}
-	if count == 0 {
-		return fmt.Errorf("CA input must contain at least one PEM certificate")
-	}
-	return nil
+	return operation.ValidateCAPEM(data)
 }
 
 // ValidateCAPEM checks that data contains only currently usable CA certificates.

@@ -47,7 +47,7 @@ RELEASE GATE PASSED: independent PQC exchange and ML-DSA TLS authentication succ
 The OpenSSL/OQS peer used OpenSSL 3.4.0, OQS Provider 0.8.0, and liboqs 0.12.0.
 The Go test image was Go 1.27.5. The ML-DSA TLS peer used Rustls 0.23.49 with
 AWS-LC 1.20.0. Exact image digests and repeatable commands are in
-[`scripts/interop-test.sh`](../../scripts/interop-test.sh).
+[`scripts/interop-test.sh` at the pre-pivot revision](https://github.com/reinaldoborges/tls-test/blob/116c63fe6ed13c8df6d67e0524c9beca5992cb95/scripts/interop-test.sh).
 
 ## OpenSSL backend limits
 
