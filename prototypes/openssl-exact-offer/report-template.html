@@ -1,0 +1,104 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>OpenSSL exact-offer experiment — prototype</title>
+<style>
+  body { max-width: 1050px; margin: 2rem auto; padding: 0 1rem; font: 16px/1.5 system-ui, sans-serif; color: #172436; }
+  h1, h2 { line-height: 1.2; } h1 { font-size: 1.8rem; }
+  .notice { border-left: 4px solid #19705e; background: #e9f4f1; padding: 1rem; }
+  .panel { border: 1px solid #b8c9c4; border-radius: .5rem; padding: 1rem; margin: 1rem 0; }
+  button { font: inherit; margin: .2rem; padding: .5rem .7rem; border: 1px solid #778f89; background: white; border-radius: .3rem; cursor: pointer; }
+  button[aria-pressed=true] { background: #195e50; color: white; }
+  pre { overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; background: #f3f6f5; padding: .7rem; font-size: .85rem; }
+  dt { font-weight: bold; } dd { margin: 0 0 .6rem; } .small { font-size: .9rem; }
+</style>
+<h1>Can OpenSSL produce and expose the requested offer?</h1>
+<p class="notice"><strong>Throwaway prototype.</strong> This report shows actual local observations,
+not a completed HTTPS test or server capability discovery. The local recording peer closes
+after receiving the ClientHello. It does not negotiate TLS or verify a certificate.</p>
+<p>Choose an experiment and inspect the request, setters, pre-network ClientHello and loopback
+capture. Values such as <code>0x0017</code> are TLS protocol identifiers. Equality compares
+only the fields shown, not every byte or every extension.</p>
+<div class="panel">
+  <h2>Experiments</h2>
+  <div id="cases" role="group" aria-label="Choose an experiment"></div>
+  <p id="case-description"></p>
+  <div id="actions" role="group" aria-label="Inspect evidence">
+    <button data-view="request">1. Requested settings</button>
+    <button data-view="memory">2. Setters and pre-network offer</button>
+    <button data-view="wire">3. Loopback offer</button>
+    <button data-view="compare">4. Compare captured fields</button>
+  </div>
+</div>
+<div class="panel" aria-live="polite">
+  <h2>Current observation</h2>
+  <dl id="state"></dl>
+  <pre id="details"></pre>
+</div>
+<div class="panel">
+  <h2>What this does not establish</h2>
+  <ul id="limits"></ul>
+  <details><summary>Runtime and provider details</summary><pre id="runtime"></pre></details>
+</div>
+<script>
+"use strict";
+const evidence = /*RESULTS*/;
+
+// The state model is independent of the page and only selects recorded observations.
+function reduce(state, action) {
+  if (action.type === "case") return {caseIndex: action.index, view: "request"};
+  if (action.type === "view") return {...state, view: action.view};
+  return state;
+}
+let state = {caseIndex: 0, view: "request"};
+const cases = document.getElementById("cases");
+const actions = document.getElementById("actions");
+const details = document.getElementById("details");
+const statePanel = document.getElementById("state");
+for (let i = 0; i < evidence.results.length; i++) {
+  const button = document.createElement("button");
+  button.textContent = evidence.results[i].case.Title;
+  button.addEventListener("click", () => { state = reduce(state, {type:"case", index:i}); render(); });
+  cases.append(button);
+}
+for (const button of actions.querySelectorAll("button")) {
+  button.addEventListener("click", () => { state = reduce(state, {type:"view", view:button.dataset.view}); render(); });
+}
+function field(name, value) {
+  const dt = document.createElement("dt"), dd = document.createElement("dd");
+  dt.textContent = name; dd.textContent = value; statePanel.append(dt, dd);
+}
+function render() {
+  const row = evidence.results[state.caseIndex];
+  [...cases.children].forEach((button, i) => button.setAttribute("aria-pressed", i === state.caseIndex));
+  [...actions.children].forEach(button => button.setAttribute("aria-pressed", button.dataset.view === state.view));
+  statePanel.replaceChildren();
+  field("Experiment", row.case.Title);
+  field("View", state.view);
+  field("Setter/memory process exit", String(row.memory_exit));
+  field("Loopback ClientHello received", row.loopback_client_hello ? "Yes" : "No");
+  field("Parsed fields match", row.parsed_fields_match === null ? "Not comparable" : String(row.parsed_fields_match));
+  document.getElementById("case-description").textContent =
+    "Follow the numbered buttons in order or inspect any observation directly.";
+  let content;
+  if (state.view === "request") content = row.case;
+  if (state.view === "memory") content = {setters: row.setters_and_memory, clientHello: row.memory_client_hello,
+    parseError: row.memory_parse_error};
+  if (state.view === "wire") content = {command: row.loopback_command, exit: row.loopback_exit,
+    clientHello: row.loopback_client_hello, parseError: row.loopback_parse_error, diagnostics: row.loopback_stderr};
+  if (state.view === "compare") content = {preNetwork: row.memory_client_hello,
+    loopback: row.loopback_client_hello, parsedFieldsMatch: row.parsed_fields_match,
+    requestedVersusObserved: row.request_checks};
+  details.textContent = JSON.stringify(content, null, 2);
+}
+for (const limit of evidence.limitations) {
+  const item = document.createElement("li"); item.textContent = limit;
+  document.getElementById("limits").append(item);
+}
+document.getElementById("runtime").textContent = JSON.stringify(
+  {revision:evidence.revision, platform:evidence.platform, runtime:evidence.runtime,
+   providers:evidence.providers, environment:evidence.config_env}, null, 2);
+render();
+</script>
+</html>

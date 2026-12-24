@@ -1,0 +1,495 @@
+{
+  "config_env": {
+    "OPENSSL_CONF": "unset",
+    "OPENSSL_MODULES": "unset"
+  },
+  "headers": "3.5.10",
+  "libraries": "linux-vdso.so.1 (0x00007f3d8e62d000)\n\tlibssl.so.3 =\u003e /lib/x86_64-linux-gnu/libssl.so.3 (0x00007f3d8e508000)\n\tlibcrypto.so.3 =\u003e /lib/x86_64-linux-gnu/libcrypto.so.3 (0x00007f3d8dec3000)\n\tlibc.so.6 =\u003e /lib/x86_64-linux-gnu/libc.so.6 (0x00007f3d8dccf000)\n\tlibz.so.1 =\u003e /lib/x86_64-linux-gnu/libz.so.1 (0x00007f3d8dcb0000)\n\tlibzstd.so.1 =\u003e /lib/x86_64-linux-gnu/libzstd.so.1 (0x00007f3d8dbe2000)\n\t/lib64/ld-linux-x86-64.so.2 (0x00007f3d8e62f000)",
+  "limitations": [
+    "Local ClientHello generation only; no completed TLS handshake, certificate verification, HTTP, or application backend.",
+    "The memory-BIO client uses libssl directly; the loopback client is the OpenSSL command-line tool, not the application.",
+    "Parsed fields are compared independently; random bytes, extensions outside this probe, server behavior, and end-to-end offer verification are not compared.",
+    "Separate generated ClientHellos do not prove that the application will send the same bytes it previously inspected.",
+    "This diagnostic probe intentionally makes loopback connections for mismatches; it does not implement a fail-closed production gate.",
+    "Legacy ClientHello version is not a complete supported-version list when the supported_versions extension is absent.",
+    "TLS_EMPTY_RENEGOTIATION_INFO_SCSV (0x00ff) is a signaling value, not a negotiable cipher suite.",
+    "Security level 4 is an experiment-local setting, not a claim about configured host policy."
+  ],
+  "platform": "Linux x86_64",
+  "providers": "Providers:\n  default\n    name: OpenSSL Default Provider\n    version: 3.5.10\n    status: active",
+  "results": [
+    {
+      "case": {
+        "ID": "tls12",
+        "Title": "Single TLS 1.2 suite",
+        "Min": "TLSv1.2",
+        "Max": "TLSv1.2",
+        "Cipher": "ECDHE-RSA-AES128-GCM-SHA256",
+        "Ciphersuites": "",
+        "Groups": "",
+        "Sigalgs": "",
+        "Disable12": false
+      },
+      "setters_and_memory": "min_version=1\nmax_version=1\ncipher_list=1\nconnect_result=-1 ssl_error=2",
+      "memory_exit": 0,
+      "memory_client_hello": {
+        "legacy_version": "0x0303",
+        "cipher_suites": [
+          "0xc02f"
+        ],
+        "supported_versions": null,
+        "supported_groups": [
+          "0x001d",
+          "0x0017",
+          "0x001e",
+          "0x0018",
+          "0x0019"
+        ],
+        "signature_schemes": [
+          "0x0403",
+          "0x0503",
+          "0x0603",
+          "0x0807",
+          "0x0808",
+          "0x0809",
+          "0x080a",
+          "0x080b",
+          "0x0804",
+          "0x0805",
+          "0x0806",
+          "0x0401",
+          "0x0501",
+          "0x0601",
+          "0x0303",
+          "0x0301",
+          "0x0302",
+          "0x0402",
+          "0x0502",
+          "0x0602"
+        ],
+        "initial_key_shares": null
+      },
+      "memory_record_hex": "1603010086010000820303c0a32d2290d837ff09ec6443b9e0a63b713ec48eefd3f94d228a667d27d3b3fc000002c02f01000057ff01000100000b000403000102000a000c000a001d0017001e00180019002300000016000000170000000d002a0028040305030603080708080809080a080b080408050806040105010601030303010302040205020602",
+      "loopback_command": [
+        "openssl",
+        "s_client",
+        "-connect",
+        "127.0.0.1:33547",
+        "-min_protocol",
+        "TLSv1.2",
+        "-max_protocol",
+        "TLSv1.2",
+        "-cipher",
+        "ECDHE-RSA-AES128-GCM-SHA256"
+      ],
+      "loopback_exit": 1,
+      "loopback_stderr": "Connecting to 127.0.0.1\n80273762BD7F0000:error:0A000126:SSL routines::unexpected eof while reading:../ssl/record/rec_layer_s3.c:698:",
+      "loopback_client_hello": {
+        "legacy_version": "0x0303",
+        "cipher_suites": [
+          "0xc02f"
+        ],
+        "supported_versions": null,
+        "supported_groups": [
+          "0x001d",
+          "0x0017",
+          "0x001e",
+          "0x0018",
+          "0x0019"
+        ],
+        "signature_schemes": [
+          "0x0403",
+          "0x0503",
+          "0x0603",
+          "0x0807",
+          "0x0808",
+          "0x0809",
+          "0x080a",
+          "0x080b",
+          "0x0804",
+          "0x0805",
+          "0x0806",
+          "0x0401",
+          "0x0501",
+          "0x0601",
+          "0x0303",
+          "0x0301",
+          "0x0302",
+          "0x0402",
+          "0x0502",
+          "0x0602"
+        ],
+        "initial_key_shares": null
+      },
+      "loopback_record_hex": "160301008601000082030345904c510e0dcb9c780bbdd180dab9596f73318b4f80de028379fe1df5225141000002c02f01000057ff01000100000b000403000102000a000c000a001d0017001e00180019002300000016000000170000000d002a0028040305030603080708080809080a080b080408050806040105010601030303010302040205020602",
+      "parsed_fields_match": true,
+      "request_checks": [
+        "cipher suites: requested [0xc02f], observed [0xc02f], exact set match=true",
+        "TLS 1.2 legacy ClientHello version alone does not establish an exact minimum version."
+      ]
+    },
+    {
+      "case": {
+        "ID": "tls13",
+        "Title": "TLS 1.3 suites, groups and signatures",
+        "Min": "TLSv1.3",
+        "Max": "TLSv1.3",
+        "Cipher": "",
+        "Ciphersuites": "TLS_AES_128_GCM_SHA256:TLS_AES_256_GCM_SHA384",
+        "Groups": "P-256:P-384",
+        "Sigalgs": "rsa_pss_rsae_sha256:ecdsa_secp256r1_sha256",
+        "Disable12": false
+      },
+      "setters_and_memory": "min_version=1\nmax_version=1\nciphersuites=1\ngroups=1\nsigalgs=1\nconnect_result=-1 ssl_error=2",
+      "memory_exit": 0,
+      "memory_client_hello": {
+        "legacy_version": "0x0303",
+        "cipher_suites": [
+          "0x1301",
+          "0x1302"
+        ],
+        "supported_versions": [
+          "0x0304"
+        ],
+        "supported_groups": [
+          "0x0017",
+          "0x0018"
+        ],
+        "signature_schemes": [
+          "0x0804",
+          "0x0403"
+        ],
+        "initial_key_shares": [
+          "0x0017"
+        ]
+      },
+      "memory_record_hex": "16030100da010000d60303966856d4141c4927f294b483e81a269e66e124174c12082612e67ed4e888c9b6200df05864ae7fd057202bfa30e588770338245a154882f25480bbdd856502af5800041301130201000089000b000403000102000a0006000400170018002300000016000000170000000d0006000408040403002b0003020304002d00020101003300470045001700410428a30b163e1d083a933e06a15b6c77abf622df94f4287608ddc19e0e3acb793a4ff51b06d954ce9bf820414d651eb373153faa0e143eff3153e6e7291c31c6a7001b00050400010003",
+      "loopback_command": [
+        "openssl",
+        "s_client",
+        "-connect",
+        "127.0.0.1:42423",
+        "-min_protocol",
+        "TLSv1.3",
+        "-max_protocol",
+        "TLSv1.3",
+        "-ciphersuites",
+        "TLS_AES_128_GCM_SHA256:TLS_AES_256_GCM_SHA384",
+        "-groups",
+        "P-256:P-384",
+        "-sigalgs",
+        "rsa_pss_rsae_sha256:ecdsa_secp256r1_sha256"
+      ],
+      "loopback_exit": 1,
+      "loopback_stderr": "Connecting to 127.0.0.1\n8027FF15767F0000:error:0A000126:SSL routines::unexpected eof while reading:../ssl/record/rec_layer_s3.c:698:",
+      "loopback_client_hello": {
+        "legacy_version": "0x0303",
+        "cipher_suites": [
+          "0x1301",
+          "0x1302"
+        ],
+        "supported_versions": [
+          "0x0304"
+        ],
+        "supported_groups": [
+          "0x0017",
+          "0x0018"
+        ],
+        "signature_schemes": [
+          "0x0804",
+          "0x0403"
+        ],
+        "initial_key_shares": [
+          "0x0017"
+        ]
+      },
+      "loopback_record_hex": "16030100da010000d6030369055d6597de16e5a3901a6c3a06a86e4691784b5db157f8839bb40f2ccd67c72001baf97c4f94cd92641f16308937953f1ab31f0f80e55d9f9d3165a9ad4166c100041301130201000089000b000403000102000a0006000400170018002300000016000000170000000d0006000408040403002b0003020304002d0002010100330047004500170041043597f4eae1e874c83c758f1c61cacf7e0be191f59f3ecffa75ab726000c22bf6347ed5d85599060ed7d9e0133f358c7836b9d90092a187af40a2d477e63448bb001b00050400010003",
+      "parsed_fields_match": true,
+      "request_checks": [
+        "versions: requested [0x0304], observed [0x0304], exact set match=true",
+        "cipher suites: requested [0x1301 0x1302], observed [0x1301 0x1302], exact set match=true",
+        "groups: requested [0x0017 0x0018], observed [0x0017 0x0018], exact set match=true",
+        "signature schemes: requested [0x0804 0x0403], observed [0x0804 0x0403], exact set match=true",
+        "Initial key shares are listed separately from the supported group set."
+      ]
+    },
+    {
+      "case": {
+        "ID": "unknown",
+        "Title": "Unknown cipher alongside a valid cipher",
+        "Min": "TLSv1.2",
+        "Max": "TLSv1.2",
+        "Cipher": "ECDHE-RSA-AES128-GCM-SHA256:NOT_A_REAL_CIPHER",
+        "Ciphersuites": "",
+        "Groups": "",
+        "Sigalgs": "",
+        "Disable12": false
+      },
+      "setters_and_memory": "min_version=1\nmax_version=1\ncipher_list=1\nconnect_result=-1 ssl_error=2",
+      "memory_exit": 0,
+      "memory_client_hello": {
+        "legacy_version": "0x0303",
+        "cipher_suites": [
+          "0xc02f"
+        ],
+        "supported_versions": null,
+        "supported_groups": [
+          "0x001d",
+          "0x0017",
+          "0x001e",
+          "0x0018",
+          "0x0019"
+        ],
+        "signature_schemes": [
+          "0x0403",
+          "0x0503",
+          "0x0603",
+          "0x0807",
+          "0x0808",
+          "0x0809",
+          "0x080a",
+          "0x080b",
+          "0x0804",
+          "0x0805",
+          "0x0806",
+          "0x0401",
+          "0x0501",
+          "0x0601",
+          "0x0303",
+          "0x0301",
+          "0x0302",
+          "0x0402",
+          "0x0502",
+          "0x0602"
+        ],
+        "initial_key_shares": null
+      },
+      "memory_record_hex": "1603010086010000820303da4fc826c175a8142d9dd1580534ff782406988825f239d9986aa3d6c21643c5000002c02f01000057ff01000100000b000403000102000a000c000a001d0017001e00180019002300000016000000170000000d002a0028040305030603080708080809080a080b080408050806040105010601030303010302040205020602",
+      "loopback_command": [
+        "openssl",
+        "s_client",
+        "-connect",
+        "127.0.0.1:44891",
+        "-min_protocol",
+        "TLSv1.2",
+        "-max_protocol",
+        "TLSv1.2",
+        "-cipher",
+        "ECDHE-RSA-AES128-GCM-SHA256:NOT_A_REAL_CIPHER"
+      ],
+      "loopback_exit": 1,
+      "loopback_stderr": "Connecting to 127.0.0.1\n80170A2B567F0000:error:0A000126:SSL routines::unexpected eof while reading:../ssl/record/rec_layer_s3.c:698:",
+      "loopback_client_hello": {
+        "legacy_version": "0x0303",
+        "cipher_suites": [
+          "0xc02f"
+        ],
+        "supported_versions": null,
+        "supported_groups": [
+          "0x001d",
+          "0x0017",
+          "0x001e",
+          "0x0018",
+          "0x0019"
+        ],
+        "signature_schemes": [
+          "0x0403",
+          "0x0503",
+          "0x0603",
+          "0x0807",
+          "0x0808",
+          "0x0809",
+          "0x080a",
+          "0x080b",
+          "0x0804",
+          "0x0805",
+          "0x0806",
+          "0x0401",
+          "0x0501",
+          "0x0601",
+          "0x0303",
+          "0x0301",
+          "0x0302",
+          "0x0402",
+          "0x0502",
+          "0x0602"
+        ],
+        "initial_key_shares": null
+      },
+      "loopback_record_hex": "1603010086010000820303af987e87f9356b93974a21633314a0487460324c39a817b9034f96b53f35104c000002c02f01000057ff01000100000b000403000102000a000c000a001d0017001e00180019002300000016000000170000000d002a0028040305030603080708080809080a080b080408050806040105010601030303010302040205020602",
+      "parsed_fields_match": true,
+      "request_checks": [
+        "Unknown cipher was included in the requested list; setter accepted the list=true; only [0xc02f] appeared as cipher-suite codes."
+      ]
+    },
+    {
+      "case": {
+        "ID": "noncontiguous",
+        "Title": "TLS 1.1 and 1.3, excluding TLS 1.2",
+        "Min": "TLSv1.1",
+        "Max": "TLSv1.3",
+        "Cipher": "",
+        "Ciphersuites": "",
+        "Groups": "",
+        "Sigalgs": "",
+        "Disable12": true
+      },
+      "setters_and_memory": "min_version=1\nmax_version=1\nconnect_result=-1 ssl_error=2",
+      "memory_exit": 0,
+      "memory_client_hello": {
+        "legacy_version": "0x0303",
+        "cipher_suites": [
+          "0x1302",
+          "0x1303",
+          "0x1301"
+        ],
+        "supported_versions": [
+          "0x0304"
+        ],
+        "supported_groups": [
+          "0x11ec",
+          "0x001d",
+          "0x0017",
+          "0x001e",
+          "0x0018",
+          "0x0019",
+          "0x0100",
+          "0x0101"
+        ],
+        "signature_schemes": [
+          "0x0905",
+          "0x0906",
+          "0x0904",
+          "0x0403",
+          "0x0503",
+          "0x0603",
+          "0x0807",
+          "0x0808",
+          "0x081a",
+          "0x081b",
+          "0x081c",
+          "0x0809",
+          "0x080a",
+          "0x080b",
+          "0x0804",
+          "0x0805",
+          "0x0806",
+          "0x0401",
+          "0x0501",
+          "0x0601"
+        ],
+        "initial_key_shares": [
+          "0x11ec",
+          "0x001d"
+        ]
+      },
+      "memory_record_hex": "16030105b4010005b00303e684ca7933f69b484e03e33009c26318116e739099ace14e96f5ff951c655bef20e034f6149a248b09568179ecd17447b5229eb4f3052a8b9ca366e0e481e30be3000613021303130101000561ff01000100000b000403000102000a0012001011ec001d0017001e0018001901000101002300000016000000170000000d002a002809050906090404030503060308070808081a081b081c0809080a080b080408050806040105010601002b0003020304002d00020101003304ea04e811ec04c06061a958c6439f83153b923a753a02b2ac861d60395866814ce38ee95185cf1797e01ab8d6515d1512c257d11e33e523f0abcd9d8280a750232637b785c096a6d4abcc49843d13a5b3ecceb064cc91438ee3f00fe6d5c77e71c279d89e84074a2b9acd2507b55503b8f9715f065c9f295c0c1aa296226753440b609c39710d9c69a3521620a8289364ab1888826b6c58ab536ba20371c88b677ad236c649cba4ba4868fc213f766a54d89a9f5c4a27996562a66dccd2403b5c74da88ab38c8a6daeb723e082070083cb07129dda783c0e82fef671a8733726593236d7c595261b36d927331460c5db93e8ce7be05b00ce3350d1b25177c637f57328bd3a9377bc2a887110ceeb53745e8bf0b8b4898379f81c781c1f9c8550669b31cadce91bedf8206bc35aed49653c4c96b7b00c3171bb04baa58bfe29cb167b172cabed30871980c7d9b270b1c1c0ea6a14e331703a5185bd0611172c2078f179476c62bb2829e9fe04451a343593b3ac8174a81b096a392180669b06d5c3619e16e64b71838f97d0f449d3ed16108fb4c71e76d11201970b85861f77d1d472af66a48ab392e665c8eca022dc4da3e1f8002a040bb27801775a7bfd4170acab5076b354c32b988f7c27fd894524695400fcb660af454b74977a9c77ccaccac73c45dcc54c8fe29533932be6f5bceca0ca511c35f1586165638539a2c270de6a2535c90f6e9c2421880addcb86524a8cef908e31690c2c342233446a487654ac2bb6da7287057a59f7b1c2ea08f913044d3f4786992c7a9bbb4384cb7e6417aa12c40f41b3ba6091438581bac103a165272fb423875332085b255974b014fbc3a2a2260a5b78ee48c4fde1514b0c504c1ba12109003845711043213bf50a701e4cde294b5b23b05afb261743cc2099144bc2200f8049cab3a4d6a429bb3204836fc6ccc0267c1c1b04fe8aed5e9549270b41e0205c8855c124cae9f3624c833cebf1caba9b9a4a13030c73658e823ac252843cc22c66aeaa9fee8081ad980985ba9f0062777e221a9a14165bc66b031360d6799d2a560ccf651d7b5c5b3656ddc85b8fe495b3a40bf553c5da78bc94b936d630b4167944352158bdee117d7c532ea493be05a71286459e6228174c3a652746698777c50158aed439778c78525a42ff4905faae4b87d024909a70be6f683ee2150754688db887f3f48a44ef029ed633de43517c7b23797539c23a9adbf7c0bffb058e336cfdd3c70a63062d8a7256170573bb04b4f87732ef7c95eba1799e9a8074091468c55798998018517bd2169cddc1ee37663e936ca9c71244c4617b6196f75aacd6586c373504b41aa71380b46ceb5502022c207d3649f4c8bd2f77f4c4c4022045d1d0b563192244b35396d44b6f902032a3247e4d262f19401d6f1b618c68cc68741faa15a35cbb84adc6c28913ca27350700088e490b8e451871bd8b97ea23ef0134b577a758d6c6e5f7866a01380955ba115533968419142cb685e699f4cc093023816e2a4569b402e90157cfa183a5f6c4a08b6913c12c9b54203b0cc4405d164945c7195e379ee4accb0aaa6afcab5c5a4ce67e7611bfc1f1808c979f4b07e3377e80623f7ec61642391cc369c2dd1340eb56f7d64dbbf8e9231e1055e20fb27b7884fc0c5c903dca74d071cabbf6a2300aef426077de85980cb16b11fdff997ebaf6ebdb256e271807419fa7a001d0020513f0bf73d438871759abbfd1f39f7cad6089d90b0bc0e4d6c2ec7dc6604790b001b00050400010003",
+      "loopback_command": [
+        "openssl",
+        "s_client",
+        "-connect",
+        "127.0.0.1:36389",
+        "-min_protocol",
+        "TLSv1.1",
+        "-max_protocol",
+        "TLSv1.3",
+        "-no_tls1_2"
+      ],
+      "loopback_exit": 1,
+      "loopback_stderr": "Connecting to 127.0.0.1\n802703E5AB7F0000:error:0A000126:SSL routines::unexpected eof while reading:../ssl/record/rec_layer_s3.c:698:",
+      "loopback_client_hello": {
+        "legacy_version": "0x0303",
+        "cipher_suites": [
+          "0x1302",
+          "0x1303",
+          "0x1301"
+        ],
+        "supported_versions": [
+          "0x0304"
+        ],
+        "supported_groups": [
+          "0x11ec",
+          "0x001d",
+          "0x0017",
+          "0x001e",
+          "0x0018",
+          "0x0019",
+          "0x0100",
+          "0x0101"
+        ],
+        "signature_schemes": [
+          "0x0905",
+          "0x0906",
+          "0x0904",
+          "0x0403",
+          "0x0503",
+          "0x0603",
+          "0x0807",
+          "0x0808",
+          "0x081a",
+          "0x081b",
+          "0x081c",
+          "0x0809",
+          "0x080a",
+          "0x080b",
+          "0x0804",
+          "0x0805",
+          "0x0806",
+          "0x0401",
+          "0x0501",
+          "0x0601"
+        ],
+        "initial_key_shares": [
+          "0x11ec",
+          "0x001d"
+        ]
+      },
+      "loopback_record_hex": "16030105b4010005b0030309d2025eea10d13fe7cfc4a842796b90625fd6b89efdb61474bb087fe17c8c222001861491ab031cbb9d0bbe9207144e0417b04ef358e4941064ede00207db0185000613021303130101000561ff01000100000b000403000102000a0012001011ec001d0017001e0018001901000101002300000016000000170000000d002a002809050906090404030503060308070808081a081b081c0809080a080b080408050806040105010601002b0003020304002d00020101003304ea04e811ec04c0d7872b812075ccda46e6f98d41a78236664f2706699169a3ffd359521484f9e87390031971662d45c88ddf7c7a15f193bdb4704b14cf475414871911cbb7b297172a25f62630b3a22e6357c0823cd1b179f8098a5d392b02e798f0004b426a0a5bdaa6b1f2255460bb1fe3b0c6391d6a212a4d39ba60cb3ed86aba992327e66297fc80494e7b35fe24cdbcc4be30547e39cbcce5dcb098966e0b65426742af3920b905f3c6ad49470e8b8593f0916f7b2596b30bdad9b319d97511cb1204c47090bcae7de81f862060e054ac2430629e99356f77335845be2c43988c3ca027d9cde2a28f4f69389c320e5733c501e0a69d469b756acf4d320791baa6a4aa755b921d6c828d2c10412a15b8547965a4859f0f2444d2fa8f604336b5a0932d7533bb192e8d09cd41127244325c3391a2158401ecf52872078176997314a2254c387d8dd194bfb57540f26b6a215d89892a8fbb1a705197968554416b1cac21a656979fae914c1fe0b86a882de7ca155557511576172e589a4d6c15f9087a7a4067e1d759c66ab05b68b3bb18c589d6a578c142b572655e775a4e74bcc17043a575ca631045e7547be64159308726a42c76f994571fe6cdef68cceda3301a2a9234415c8f70c04385b7d5fcc1c2126d9c324cda207c2ca8a95c187fac5c2eff15148333ce57d0a499490b0d834e3b34858caa9c27103323e3734e312df69814ec5a8230a08e94fa1bb967158395a406f55d883912d1a148f127c91e4a219fc45a1d416db1f226af92a08f6c8750dc110b8b938599736d4346843b2188670c816bacea70ce88418bbaf714d7d36eb8d75a4fab5d0c899d9a258a870bb7f4f37bc7c1218e2ac5e9f5bf9e9b0c4b16293e5497f3cb4e92aa703d12b545a744551566eb13353514a283815ecafac596d097d0f67cb41981b719582f58c70bdaa90ef765f5609944d23f95e24e722b7da638a1307a1044db73260110429bae17e1945028c629043de2c66d00394ae0a385ef620f5b17bf4f4ba5f3d3aff9602e11992714dc747809c0b1364ccab4561749b5db2b505747b175fa5877753c728299ca2baf67518940c95d502808871682fe29b567e9790bb26d31a318f58ba7085322b4cac4ae93963c32337ce2c7cbe13843a09c323641c214b0eec12047b20098dc108d6b993ab55aac9bc8785a5ae38195665744fccbbde2f15f82662297778e7e48849e1b649ff87fb3828890ea4f07343cfb1a46f6618d1a6a90fd10519255c392c9af0a37b0a35ac1d9da98dcb8c4e1ca1a83a4262b8c55b7e359f1876900b2294786448cd13887aa22bda48889b9430ebc88995a6af0f6bbc34201b6d98b7b2a4f7bf034bd30bffd758398bb8f36765774b796e45a82eaa2153ed1a1f0e001caec4f3037a317605a83f68818c34c0be512eb5523571a281fa3554828700bf1cba5b02b2e044cd15a8772f6a7b1dba6182399d783a0323872c797b3f53821d1c40b2dd33a30709c4356424ee628d8c400aa243a3fab58af273f0bda05df08bcb0ba3df719b154317c39a95c01d125d6505860b55623f027a8e548ad2394b5c508b6a52061e3a722d81ef5727788138969e2399a5820077543a64693ebb4ba65c88d0add74837e995cce84b9c72b47457a6bbadcefbd48904ab17ec9a97669ba2c698383de53b5143b285d78a5004fdb568ee642a5d230b315d359bc5da1dc16e639001d0020f2e77f53b1782bde6736d4b5200a09d4ca37c4e25061bdc6694ac8c3bcf7ce62001b00050400010003",
+      "parsed_fields_match": true,
+      "request_checks": [
+        "versions: requested [0x0304 0x0302], observed [0x0304], exact set match=false"
+      ]
+    },
+    {
+      "case": {
+        "ID": "policy",
+        "Title": "Restrictive security level and TLS 1.2 suite",
+        "Min": "TLSv1.2",
+        "Max": "TLSv1.2",
+        "Cipher": "ECDHE-RSA-AES128-GCM-SHA256:@SECLEVEL=4",
+        "Ciphersuites": "",
+        "Groups": "",
+        "Sigalgs": "",
+        "Disable12": false
+      },
+      "setters_and_memory": "min_version=1\nmax_version=1\ncipher_list=1\nconnect_result=-1 ssl_error=1\n80C7004A777F0000:error:0A0000B5:SSL routines:ssl_cipher_list_to_bytes:no ciphers available:../ssl/statem/statem_clnt.c:4197:No ciphers enabled for max supported SSL/TLS version",
+      "memory_exit": 1,
+      "memory_client_hello": null,
+      "memory_parse_error": "no complete TLS ClientHello record",
+      "memory_record_hex": "15030100020250",
+      "loopback_command": [
+        "openssl",
+        "s_client",
+        "-connect",
+        "127.0.0.1:38445",
+        "-min_protocol",
+        "TLSv1.2",
+        "-max_protocol",
+        "TLSv1.2",
+        "-cipher",
+        "ECDHE-RSA-AES128-GCM-SHA256:@SECLEVEL=4"
+      ],
+      "loopback_exit": 1,
+      "loopback_stderr": "Connecting to 127.0.0.1\n8087C44AF67F0000:error:0A0000B5:SSL routines:ssl_cipher_list_to_bytes:no ciphers available:../ssl/statem/statem_clnt.c:4197:No ciphers enabled for max supported SSL/TLS version",
+      "loopback_client_hello": null,
+      "loopback_parse_error": "no complete TLS ClientHello record",
+      "loopback_record_hex": "15030100020250",
+      "parsed_fields_match": null,
+      "request_checks": [
+        "No ClientHello was produced; inspect the local failure and any captured alert."
+      ]
+    }
+  ],
+  "revision": "338fb05a36514870b4c53718ddf59ddd9d9b1473",
+  "runtime": "OpenSSL 3.5.10 1 Dec 2026 (Library: OpenSSL 3.5.10 1 Dec 2026)\nbuilt on: Tue Dec 22 18:35:06 2026 UTC\nplatform: debian-amd64\noptions:  bn(64,64)\ncompiler: gcc -fPIC -pthread -m64 -Wa,--noexecstack -Wall -fzero-call-used-regs=used-gpr -Wa,--noexecstack -g -O2 -Werror=implicit-function-declaration -ffile-prefix-map=/src/openssl=. -fstack-protector-strong -fstack-clash-protection -Wformat -Werror=format-security -fcf-protection -fno-delete-null-pointer-checks -fno-strict-overflow -fno-strict-aliasing -ftrivial-auto-var-init=zero -DOPENSSL_USE_NODELETE -DL_ENDIAN -DOPENSSL_PIC -DOPENSSL_BUILDING_OPENSSL -DZLIB -DZSTD -DNDEBUG -Wdate-time -D_FORTIFY_SOURCE=2 -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=3\nOPENSSLDIR: \"/usr/lib/ssl\"\nENGINESDIR: \"/usr/lib/x86_64-linux-gnu/engines-3\"\nMODULESDIR: \"/usr/lib/x86_64-linux-gnu/ossl-modules\"\nSeeding source: os-specific\nCPUINFO: OPENSSL_ia32cap=0xfffa32034f8bffff:0x00000004009c67eb:0x00000000bc000400:0x0000000000000000:0x0000000000000000"
+}
