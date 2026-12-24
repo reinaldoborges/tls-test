@@ -189,6 +189,13 @@ func TestControlPaneRunsDiscoveryOnlyAfterFocusedStartAndRetainsPartialReport(t 
 	if view := model.View().Content; !strings.Contains(view, "Discovery cancelled") {
 		t.Fatalf("cancellation was not labeled in persistent status: %s", view)
 	}
+	model = expandReportSection(t, model, "Discovery")
+	for _, section := range model.reportSections() {
+		if strings.HasPrefix(section.title, "Attempt ") {
+			model = expandReportSection(t, model, section.title)
+		}
+	}
+	model.reportScroll = 0
 	view = model.View().Content
 	for range 50 {
 		model, _ = pressControlPaneKey(t, model, tea.KeyPressMsg{Code: 'd', Mod: tea.ModCtrl})
@@ -427,6 +434,7 @@ func TestControlPaneRequiresFocusedStartAndReportsResult(t *testing.T) {
 		t.Fatalf("the basic HTTPS pane changed safe defaults: %+v", service.config)
 	}
 	model, _ = pressControlPaneKey(t, model, tea.KeyPressMsg{Code: tea.KeyF4})
+	model = expandReportSection(t, model, "Outcome")
 	view = ""
 	for range 10 {
 		view += model.View().Content
@@ -461,7 +469,7 @@ func TestControlPaneExposesHTTPSConfigurationControls(t *testing.T) {
 			t.Errorf("focusing %q did not scroll it into view: %s", field.label, model.View().Content)
 		}
 	}
-	for model.focus != controlPaneGroupsFocus {
+	for model.focus != controlPaneGroupsEditFocus {
 		model, _ = pressControlPaneKey(t, model, tea.KeyTab)
 	}
 	model, _ = pressControlPaneKey(t, model, tea.KeyEnter)
@@ -643,7 +651,7 @@ func TestControlPaneSavesAndLoadsHTTPSConfigurationWithoutRunning(t *testing.T) 
 	}
 	model, _ = pressControlPaneKey(t, model, tea.KeyEnter)
 	assertControlPaneFitsMinimumTerminal(t, model)
-	if view := model.View().Content; !strings.Contains(view, "sensitive data") ||
+	if view := strings.Join(strings.Fields(strings.ReplaceAll(ansi.Strip(model.View().Content), "│", " ")), " "); !strings.Contains(view, "sensitive data") ||
 		!strings.Contains(view, "Configuration file:") {
 		t.Fatalf("guarded save prompt was not shown: %s", view)
 	}
@@ -766,7 +774,7 @@ func TestControlPaneNavigationAndCancelledSelectionLeaveBaselineClean(t *testing
 	model, _ = pressControlPaneKey(t, model, tea.KeyEnter)
 	model, _ = pasteControlPaneText(t, model, path)
 	model, _ = pressControlPaneKey(t, model, tea.KeyEnter)
-	for model.focus != controlPaneMinimumFocus {
+	for model.focus != controlPaneVersionsEditFocus {
 		model, _ = pressControlPaneKey(t, model, tea.KeyTab)
 	}
 	model, _ = pressControlPaneKey(t, model, tea.KeyEnter)
@@ -821,8 +829,8 @@ func TestControlPanePersistenceMouseAndKeyboardAtMinimumSize(t *testing.T) {
 	model, _ = pressControlPaneKey(t, model, tea.KeyTab)
 	assertControlPaneFitsMinimumTerminal(t, model)
 	lines := strings.Split(ansi.Strip(model.View().Content), "\n")
-	row := findRenderedRow(t, lines, "[ Save configuration ]")
-	col := strings.Index(lines[row], "[ Save configuration ]")
+	row := findRenderedRow(t, lines, "Save configuration")
+	col := strings.Index(lines[row], "Save configuration")
 	next, _ := model.Update(tea.MouseClickMsg{X: col + 3, Y: row, Button: tea.MouseLeft})
 	model = next.(ControlPaneModel)
 	model, _ = pressControlPaneKey(t, model, tea.KeyEnter)
@@ -834,14 +842,14 @@ func TestControlPanePersistenceMouseAndKeyboardAtMinimumSize(t *testing.T) {
 		model, _ = pressControlPaneKey(t, model, tea.KeyTab)
 	}
 	lines = strings.Split(ansi.Strip(model.View().Content), "\n")
-	row = findRenderedRow(t, lines, "[ Load configuration ]")
-	col = strings.Index(lines[row], "[ Load configuration ]")
+	row = findRenderedRow(t, lines, "Load configuration")
+	col = strings.Index(lines[row], "Load configuration")
 	next, _ = model.Update(tea.MouseClickMsg{X: col + 3, Y: row, Button: tea.MouseLeft})
 	model = next.(ControlPaneModel)
 	model, _ = pressControlPaneKey(t, model, tea.KeyEnter)
 	lines = strings.Split(ansi.Strip(model.View().Content), "\n")
-	row = findRenderedRow(t, lines, "[ Cancel ]")
-	col = strings.Index(lines[row], "[ Cancel ]")
+	row = findRenderedRow(t, lines, "Cancel")
+	col = ansi.StringWidth(lines[row][:strings.Index(lines[row], "Cancel")])
 	next, _ = model.Update(tea.MouseClickMsg{X: col + 3, Y: row, Button: tea.MouseLeft})
 	model = next.(ControlPaneModel)
 	if model.input.Value() != "https://draft.test/" || service.calls != 0 {
@@ -1005,7 +1013,9 @@ func TestControlPaneSavingFileCAKeepsMaterialWhenSourceDisappears(t *testing.T) 
 		model, _ = pressControlPaneKey(t, model, tea.KeyTab)
 	}
 	model, _ = pressControlPaneKey(t, model, tea.KeyEnter)
-	model, _ = pressControlPaneKey(t, model, tea.KeyTab)
+	for model.focus != controlPaneCAFocus {
+		model, _ = pressControlPaneKey(t, model, tea.KeyTab)
+	}
 	model, _ = pasteControlPaneText(t, model, caPath)
 	for model.focus != controlPaneSaveFocus {
 		model, _ = pressControlPaneKey(t, model, tea.KeyTab)
@@ -1061,6 +1071,7 @@ func TestControlPaneLoadsDiscoveryConfigurationWithoutRunning(t *testing.T) {
 			model.persistence.status, model.View().Content)
 	}
 	model, _ = pressControlPaneKey(t, model, tea.KeyPressMsg{Code: tea.KeyF4})
+	model = expandReportSection(t, model, "Outcome")
 	if !strings.Contains(model.View().Content, "HTTP: succeeded (200)") {
 		t.Fatalf("loading discovery configuration lost the prior report: %s", model.View().Content)
 	}
@@ -1150,6 +1161,7 @@ func TestControlPaneInvalidStartPreservesPreviousReport(t *testing.T) {
 	}
 	model, _ = applyControlPaneCommand(t, model, command)
 	model, _ = pressControlPaneKey(t, model, tea.KeyPressMsg{Code: tea.KeyF4})
+	model = expandReportSection(t, model, "Outcome")
 	previousReport := model.View().Content
 	if !strings.Contains(previousReport, "HTTP: succeeded (200)") {
 		t.Fatalf("valid request did not produce a report: %s", previousReport)
@@ -1204,6 +1216,7 @@ func TestControlPaneInvalidStartPreservesPreviousReport(t *testing.T) {
 	if service.calls != 2 || service.config.URL != "https://new.example/" {
 		t.Fatalf("second request calls/config = %d/%+v", service.calls, service.config)
 	}
+	model = expandReportSection(t, model, "Outcome")
 	if view := model.View().Content; !strings.Contains(view, "HTTP: succeeded (200)") {
 		t.Fatalf("new report did not become available: %s", view)
 	}
@@ -1272,7 +1285,7 @@ func TestControlPanePersistenceIsLockedDuringRun(t *testing.T) {
 		t.Fatal("start did not enter the running state")
 	}
 	model, _ = pressControlPaneKey(t, model, tea.KeyPressMsg{Code: tea.KeyF2})
-	for _, label := range []string{"[ Save configuration ]", "[ Load configuration ]"} {
+	for _, label := range []string{"Save configuration", "Load configuration"} {
 		lines := strings.Split(ansi.Strip(model.View().Content), "\n")
 		row := findRenderedRow(t, lines, label)
 		column := strings.Index(lines[row], label)
@@ -1308,6 +1321,7 @@ func TestControlPaneShowsFailureReport(t *testing.T) {
 	}
 	model, _ = applyControlPaneCommand(t, model, command)
 	model, _ = pressControlPaneKey(t, model, tea.KeyPressMsg{Code: tea.KeyF4})
+	model = expandReportSection(t, model, "Outcome")
 	if view := model.View().Content; !strings.Contains(view, "HTTPS test failed at TLS stage") ||
 		!strings.Contains(view, "fixture handshake rejected") {
 		t.Fatalf("failed HTTPS test report was not shown: %s", view)
@@ -1337,7 +1351,7 @@ func TestControlPaneKeyboardNavigationKeepsHorizontalEditing(t *testing.T) {
 	}
 
 	model, _ = pressControlPaneKey(t, model, tea.KeyDown)
-	if model.focus != controlPaneMinimumFocus {
+	if model.focus != controlPaneTrustFocus {
 		t.Fatal("Down did not move focus to the next control")
 	}
 	model, _ = pressControlPaneKey(t, model, tea.KeyUp)
@@ -1345,7 +1359,7 @@ func TestControlPaneKeyboardNavigationKeepsHorizontalEditing(t *testing.T) {
 		t.Fatal("Up did not move focus to the URL field")
 	}
 	model, _ = pressControlPaneKey(t, model, tea.KeyTab)
-	if model.focus != controlPaneMinimumFocus {
+	if model.focus != controlPaneTrustFocus {
 		t.Fatal("Tab did not move focus to the next control")
 	}
 	model, _ = pressControlPaneKey(t, model, tea.KeyPressMsg{Code: tea.KeyTab, Mod: tea.ModShift})
@@ -1389,7 +1403,7 @@ func TestDiscoveryAuthorizationWarningIsVisibleBeforeStartAtMinimumSize(t *testi
 	model = switchControlPaneOperation(t, model)
 	model = focusControlPaneStart(t, model)
 
-	view := strings.Join(strings.Fields(strings.ReplaceAll(model.View().Content, "│", " ")), " ")
+	view := strings.Join(strings.Fields(strings.ReplaceAll(ansi.Strip(model.View().Content), "│", " ")), " ")
 	for _, expected := range []string{
 		"Start server capability discovery",
 		"multiple TLS connections (up to 32 in 30 seconds)",
@@ -1454,6 +1468,7 @@ func TestControlPaneHTTPSFixtureUsesExistingServiceSemantics(t *testing.T) {
 	}
 	model, _ = applyControlPaneCommand(t, model, command)
 	model, _ = pressControlPaneKey(t, model, tea.KeyPressMsg{Code: tea.KeyF4})
+	model = expandReportSection(t, model, "Outcome")
 
 	view := model.View().Content
 	if requests != 1 || !strings.Contains(view, "HTTP: succeeded (200)") {
@@ -1485,11 +1500,13 @@ func TestControlPaneHTTPSFixtureTabJourney(t *testing.T) {
 
 	model := NewControlPaneModel(httpscheck.NewService())
 	model, _ = pasteControlPaneText(t, model, fixture.URL+"/tab-journey")
-	for range 9 {
+	for model.focus != controlPaneTrustFocus {
 		model, _ = pressControlPaneKey(t, model, tea.KeyTab)
 	}
 	model, _ = pressControlPaneKey(t, model, tea.KeyEnter)
-	model, _ = pressControlPaneKey(t, model, tea.KeyTab)
+	for model.focus != controlPaneCAFocus {
+		model, _ = pressControlPaneKey(t, model, tea.KeyTab)
+	}
 	model, _ = pasteControlPaneText(t, model, caPath)
 	for model.focus != controlPaneStartFocus {
 		model, _ = pressControlPaneKey(t, model, tea.KeyTab)
@@ -1559,6 +1576,7 @@ func TestControlPaneHTTPSFixtureTabJourney(t *testing.T) {
 		t.Fatalf("Execution tab unavailable after completion: %s", view)
 	}
 	model, _ = pressControlPaneKey(t, model, tea.KeyPressMsg{Code: tea.KeyF4})
+	model = expandReportSection(t, model, "Outcome")
 	if view := ansi.Strip(model.View().Content); !strings.Contains(view, "* F4 Report") ||
 		!strings.Contains(view, "HTTP: succeeded (202)") ||
 		!strings.Contains(view, fixture.URL+"/tab-journey") {
@@ -1591,6 +1609,41 @@ func pressControlPaneKey(t *testing.T, model ControlPaneModel, key any) (Control
 	}
 	next, command := model.Update(message)
 	return next.(ControlPaneModel), command
+}
+
+func focusReportExport(t *testing.T, model ControlPaneModel) ControlPaneModel {
+	t.Helper()
+	for range len(model.reportSections()) + 3 {
+		if model.reportExportFocused {
+			return model
+		}
+		var command tea.Cmd
+		model, command = pressControlPaneKey(t, model, tea.KeyPressMsg{Code: tea.KeyTab})
+		if command != nil {
+			t.Fatal("focusing the export action unexpectedly started work")
+		}
+	}
+	t.Fatal("could not focus the report export action")
+	return model
+}
+
+func expandReportSection(t *testing.T, model ControlPaneModel, title string) ControlPaneModel {
+	t.Helper()
+	if model.reportExportFocused {
+		model, _ = pressControlPaneKey(t, model, tea.KeyPressMsg{Code: tea.KeyTab, Mod: tea.ModShift})
+	}
+	for range len(model.reportSections()) {
+		sections := model.reportSections()
+		if sections[model.reportSection].title == title {
+			if model.isReportCollapsed(title) {
+				model, _ = pressControlPaneKey(t, model, tea.KeyPressMsg{Code: tea.KeyEnter})
+			}
+			return model
+		}
+		model, _ = pressControlPaneKey(t, model, tea.KeyPressMsg{Code: tea.KeyRight})
+	}
+	t.Fatalf("report section %q not found", title)
+	return model
 }
 
 func applyControlPaneCommand(t *testing.T, model ControlPaneModel, command tea.Cmd) (ControlPaneModel, tea.Msg) {
@@ -1643,8 +1696,7 @@ func focusControlPaneOperation(t *testing.T, model ControlPaneModel) ControlPane
 
 func switchControlPaneOperation(t *testing.T, model ControlPaneModel) ControlPaneModel {
 	t.Helper()
-	model = focusControlPaneStart(t, model)
-	model, _ = pressControlPaneKey(t, model, tea.KeyPressMsg{Code: tea.KeyTab, Mod: tea.ModShift})
+	model = focusControlPaneOperation(t, model)
 	model, _ = pressControlPaneKey(t, model, tea.KeyEnter)
 	return model
 }

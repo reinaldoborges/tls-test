@@ -8,6 +8,8 @@ import (
 
 	"charm.land/bubbles/v2/textinput"
 	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
+	"github.com/charmbracelet/x/ansi"
 
 	"github.com/reinaldoborges/tls-test/internal/discoveryversions"
 	"github.com/reinaldoborges/tls-test/internal/httpscheck"
@@ -163,14 +165,15 @@ func (m ControlPaneModel) offerModeControls(mode, selections string) string {
 	if mode == "explicit" && selections == "no saved explicit selections" {
 		selections = "none selected"
 	}
-	defaultMode := "[Default]"
-	explicitMode := "[Explicit]"
+	active := lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("#67e8f9"))
+	inactive := lipgloss.NewStyle().Foreground(lipgloss.Color("#8196b1"))
+	defaultMode := active.Render("[Default]")
+	explicitMode := inactive.Render("Explicit")
 	if mode == "explicit" {
-		explicitMode += " *"
-	} else {
-		defaultMode += " *"
+		defaultMode = inactive.Render("Default")
+		explicitMode = active.Render("[Explicit]")
 	}
-	return fmt.Sprintf("%s %s • [ Edit selections ]: %s (←/→ mode)",
+	return fmt.Sprintf("%s  %s  • %s",
 		defaultMode, explicitMode, selections)
 }
 
@@ -205,6 +208,7 @@ func newSelectorFilter() textinput.Model {
 	filter.Prompt = ""
 	filter.Placeholder = "type to filter choices"
 	filter.SetWidth(36)
+	styleControlInput(&filter)
 	filter.Blur()
 	return filter
 }
@@ -599,6 +603,7 @@ func (m *ControlPaneModel) updateSelector(message tea.KeyPressMsg) tea.Cmd {
 			} else {
 				s.filterInput.Blur()
 				m.selector = nil
+				m.ensureControlFocusVisible()
 			}
 		}
 		return nil
@@ -699,7 +704,13 @@ func (m *ControlPaneModel) setSelectorFocus(focus int) tea.Cmd {
 	if focus == selectorListFocus {
 		m.configScroll = 0
 	} else {
-		m.scrollControlPaneToText("[ Apply ]")
+		lines := strings.Split(ansi.Strip(ansi.Wordwrap(m.selectorContent(), max(1, m.width-4), " ")), "\n")
+		for i := len(lines) - 1; i >= 0; i-- {
+			if strings.Contains(lines[i], "│") && strings.Contains(lines[i], "Apply") {
+				m.configScroll = max(0, min(i-1, len(lines)-max(4, m.height-9)))
+				break
+			}
+		}
 	}
 	return nil
 }
@@ -748,7 +759,7 @@ func (m ControlPaneModel) selectorContent() string {
 	s := m.selector
 	var out strings.Builder
 	fmt.Fprintf(&out, "%s — backend %s\n", s.title, httpscheck.SelectedBackend(m.backend))
-	fmt.Fprintf(&out, "Mode: %s (d: default, e: explicit)\n", s.mode)
+	fmt.Fprintf(&out, "%s (d: default, e: explicit)\n", controlPaneStyles.focused.Render("Mode: "+s.mode))
 	if s.kind == "groups" {
 		out.WriteString("inactive: requires TLS 1.3\n")
 	}
@@ -774,7 +785,7 @@ func (m ControlPaneModel) selectorContent() string {
 	if s.mode == "default" {
 		out.WriteString(" (retained; defaults active)")
 	}
-	out.WriteString(". Filter: ")
+	out.WriteString(".\nFilter: ")
 	if s.focus == selectorFilterFocus {
 		out.WriteString("› ")
 	}
@@ -794,7 +805,7 @@ func (m ControlPaneModel) selectorContent() string {
 	for i := start; i < end; i++ {
 		choice := visible[i]
 		cursor, mark, note := " ", " ", ""
-		if i == s.cursor {
+		if i == s.cursor && s.focus == selectorListFocus {
 			cursor = "›"
 		}
 		if s.selected[choice.id] {
@@ -824,13 +835,7 @@ func (m ControlPaneModel) selectorContent() string {
 	}
 	out.WriteString("/: filter • Tab: Filter → list → Apply → Cancel\n")
 	out.WriteString("↑/↓: move • Space: toggle • Enter: Apply shortcut • Esc: cancel\n")
-	apply := "[ Apply ]"
-	cancel := "[ Cancel ]"
-	if s.focus == selectorApplyFocus {
-		apply = "› " + apply
-	} else if s.focus == selectorCancelFocus {
-		cancel = "› " + cancel
-	}
-	fmt.Fprintf(&out, "%s    %s", apply, cancel)
+	writeControlButtonPair(&out, s.focus == selectorApplyFocus, "Apply",
+		s.focus == selectorCancelFocus, "Cancel")
 	return out.String()
 }

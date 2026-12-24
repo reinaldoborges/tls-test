@@ -33,7 +33,7 @@ func TestConfigurationShowsEveryOfferModeAndFullSelectionSummary(t *testing.T) {
 		model.setFocus(test.focus)
 		view := ansi.Strip(model.View().Content)
 		normalized := strings.Join(strings.Fields(view), " ")
-		expected := []string{test.label, "[Default]", "[Explicit]", "[ Edit selections ]"}
+		expected := []string{test.label, "Default", "[Explicit]"}
 		for _, selection := range strings.Split(test.value, ",") {
 			expected = append(expected, strings.TrimSpace(selection))
 		}
@@ -74,17 +74,30 @@ func TestOfferModeKeyboardChangesPreserveChoicesAndSnapshot(t *testing.T) {
 	}
 }
 
+func TestOfferModeEnterTogglesWithoutOpeningEditor(t *testing.T) {
+	model := NewControlPaneModel(&controlPaneTestService{})
+	model.setFocus(controlPaneMinimumFocus)
+	model, _ = pressControlPaneKey(t, model, tea.KeyEnter)
+	if model.versionMode != "explicit" || model.selector != nil {
+		t.Fatal("Enter did not switch the mode directly to Explicit")
+	}
+	model, _ = pressControlPaneKey(t, model, tea.KeySpace)
+	if model.versionMode != "default" || model.selector != nil || model.versionSelections == "" {
+		t.Fatal("Space did not return to Default while retaining the explicit selection")
+	}
+}
+
 func TestOfferModeMouseControlsAreReachable(t *testing.T) {
 	model := NewControlPaneModel(&controlPaneTestService{})
 	model.width, model.height = controlPaneMinimumWidth, controlPaneMinimumHeight
 	model.versionMode, model.versionSelections, model.versionInitialized = "explicit", "1.2", true
 	model.setFocus(controlPaneMinimumFocus)
 	view := ansi.Strip(model.View().Content)
-	if !strings.Contains(view, "[Default]") {
+	if !strings.Contains(view, "Default") {
 		t.Fatalf("visible Default mode control missing: %s", view)
 	}
 	// Click routing is exercised by the public Update path using the visible row.
-	lines := strings.Split(ansi.Strip(model.visibleAreaContent(max(4, model.height-12), model.width-12)), "\n")
+	lines := strings.Split(ansi.Strip(model.visibleAreaContent(max(4, model.height-9), model.width-4)), "\n")
 	row := -1
 	for index, line := range lines {
 		if strings.Contains(line, "TLS versions:") {

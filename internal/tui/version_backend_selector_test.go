@@ -12,7 +12,7 @@ func TestUnavailableBackendDoesNotInventDefaultVersionSnapshot(t *testing.T) {
 	service := &controlPaneTestService{}
 	model := NewControlPaneModel(service)
 	model.backend = httpscheck.BackendOpenSSL
-	model, _ = pressControlPaneKey(t, model, tea.KeyTab)
+	model.setFocus(controlPaneVersionsEditFocus)
 	model, _ = pressControlPaneKey(t, model, tea.KeyEnter)
 	model, _ = pressControlPaneKey(t, model, 'e')
 	view := model.View().Content

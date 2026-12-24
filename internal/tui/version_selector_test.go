@@ -72,7 +72,7 @@ func TestVersionSelectorKeyboardFilteringRetainsHiddenChoices(t *testing.T) {
 	service := &controlPaneTestService{}
 	model := NewControlPaneModel(service)
 	model.input.SetValue("https://example.test/")
-	model, _ = pressControlPaneKey(t, model, tea.KeyTab)
+	model.setFocus(controlPaneVersionsEditFocus)
 	model, _ = pressControlPaneKey(t, model, tea.KeyEnter)
 	model, _ = pressControlPaneKey(t, model, 'e')
 	assertControlPaneFitsMinimumTerminal(t, model)
@@ -107,7 +107,7 @@ func TestVersionSelectorPersistsDefaultAndRetainedChoicesWithoutStarting(t *test
 	service := &controlPaneTestService{}
 	model := NewControlPaneModel(service)
 	model.input.SetValue("https://example.test/")
-	model, _ = pressControlPaneKey(t, model, tea.KeyTab)
+	model.setFocus(controlPaneVersionsEditFocus)
 	model, _ = pressControlPaneKey(t, model, tea.KeyEnter)
 	model, _ = pressControlPaneKey(t, model, 'e')
 	model, _ = pressControlPaneKey(t, model, 'd')
@@ -136,7 +136,7 @@ func TestVersionSelectorPersistsDefaultAndRetainedChoicesWithoutStarting(t *test
 	if service.calls != 0 || restored.running {
 		t.Fatal("loading started networking")
 	}
-	restored.setFocus(controlPaneMinimumFocus)
+	restored.setFocus(controlPaneVersionsEditFocus)
 	restored, _ = pressControlPaneKey(t, restored, tea.KeyEnter)
 	restored, _ = pressControlPaneKey(t, restored, 'e')
 	if view := restored.View().Content; !strings.Contains(view, "Selected: 2 / 4") || !strings.Contains(view, "snapshot") {
@@ -146,7 +146,7 @@ func TestVersionSelectorPersistsDefaultAndRetainedChoicesWithoutStarting(t *test
 
 func TestVersionSelectorRejectsLegacyWithoutOptIn(t *testing.T) {
 	model := NewControlPaneModel(&controlPaneTestService{})
-	model, _ = pressControlPaneKey(t, model, tea.KeyTab)
+	model.setFocus(controlPaneVersionsEditFocus)
 	model, _ = pressControlPaneKey(t, model, tea.KeyEnter)
 	model, _ = pressControlPaneKey(t, model, 'e')
 	model, _ = pressControlPaneKey(t, model, ' ')
@@ -171,7 +171,7 @@ func TestStartRejectsInexpressibleExactHTTPSVersionsBeforeService(t *testing.T) 
 func TestCipherSelectorRetainsFilteredChoicesAndDefaultMode(t *testing.T) {
 	model := NewControlPaneModel(&controlPaneTestService{})
 	model.input.SetValue("https://example.test/")
-	model.setFocus(controlPaneCipherFocus)
+	model.setFocus(controlPaneCipherEditFocus)
 	model, _ = pressControlPaneKey(t, model, tea.KeyEnter)
 	model, _ = pressControlPaneKey(t, model, 'e')
 	if view := model.View().Content; !strings.Contains(view, "Backend defaults are unknown") {
@@ -200,7 +200,7 @@ func TestTLS13CipherSuiteSelectorFiltersRetainedChoicesAndRejectsGoWhenActive(t 
 	if !known {
 		t.Fatal("Go defaults should be known")
 	}
-	for model.focus != controlPaneTLS13CipherFocus {
+	for model.focus != controlPaneTLS13EditFocus {
 		model, _ = pressControlPaneKey(t, model, tea.KeyTab)
 	}
 	model, _ = pressControlPaneKey(t, model, tea.KeyEnter)
@@ -278,7 +278,7 @@ func TestTLS13CipherSuiteSelectorFlagsUnavailableOpenSSLAndRequiresChoices(t *te
 	service := &controlPaneTestService{}
 	model := NewControlPaneModel(service)
 	model.backend = httpscheck.BackendOpenSSL
-	for model.focus != controlPaneTLS13CipherFocus {
+	for model.focus != controlPaneTLS13EditFocus {
 		model, _ = pressControlPaneKey(t, model, tea.KeyTab)
 	}
 	model, _ = pressControlPaneKey(t, model, tea.KeyEnter)

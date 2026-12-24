@@ -185,9 +185,9 @@ func (m ControlPaneModel) executionSummary() string {
 		out.WriteString("WARNING: UNVERIFIED operation.\n")
 	}
 	if m.running {
-		out.WriteString("[ Cancel operation ]\n")
+		writeControlButton(&out, false, "Cancel operation")
 	} else if m.result != nil || m.discovery != nil {
-		out.WriteString("Report available (F4).\n")
+		out.WriteString(controlPaneStyles.focused.Render("Report available (F4).") + "\n")
 	}
 	if m.discovery != nil && m.discovery.Stopped != "" {
 		out.WriteString("Incomplete discovery; returned observations may be partial.\n")
@@ -231,7 +231,7 @@ func (m ControlPaneModel) visibleExecutionContent(rows, width int) string {
 }
 
 func (m *ControlPaneModel) scrollExecution(delta int) {
-	_, available := m.executionLayout(max(4, m.height-12), max(1, m.width-12))
+	_, available := m.executionLayout(max(4, m.height-9), max(1, m.width-4))
 	tail := max(0, len(m.events.entries)-available)
 	if m.events.follow {
 		m.executionScroll = tail

@@ -231,6 +231,10 @@ func trustModeForPolicy(policy testconfig.TrustPolicy) trustMode {
 }
 
 func (m Model) persistenceView() string {
+	return m.persistenceViewWithActions(false)
+}
+
+func (m Model) persistenceViewWithActions(boxed bool) string {
 	var content strings.Builder
 	switch m.persistence.mode {
 	case persistenceSavePath:
@@ -243,10 +247,18 @@ func (m Model) persistenceView() string {
 		content.WriteString("\nPress Enter to load; Esc cancels.\n")
 	case persistenceConfirmOverwrite:
 		fmt.Fprintf(&content, "\nWARNING: URLs and queries may contain sensitive data. Overwrite %q? Press Enter to confirm or Esc to cancel.\n", m.persistence.path.Value())
-		content.WriteString("[ Overwrite ]    [ Cancel ]\n")
+		if boxed {
+			writeControlButtonPair(&content, false, "Overwrite", false, "Cancel")
+		} else {
+			content.WriteString("[ Overwrite ]    [ Cancel ]\n")
+		}
 	case persistenceConfirmDiscard:
 		fmt.Fprintf(&content, "\nDiscard unsaved changes and load %q? Press Enter to confirm or Esc to cancel.\n", m.persistence.path.Value())
-		content.WriteString("[ Discard and load ]    [ Cancel ]\n")
+		if boxed {
+			writeControlButtonPair(&content, false, "Discard and load", false, "Cancel")
+		} else {
+			content.WriteString("[ Discard and load ]    [ Cancel ]\n")
+		}
 	case persistenceInactive:
 	}
 	if m.persistence.status != "" {

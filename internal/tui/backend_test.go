@@ -14,14 +14,14 @@ import (
 func TestBackendControlAndPersistence(t *testing.T) {
 	m := NewControlPaneModel(httpscheck.NewService())
 	m.input.SetValue("https://example.test/")
-	if !strings.Contains(m.configurationContent(), "Backend: go") {
+	if !strings.Contains(normalizeFormText(m.configurationContent()), "Backend: go") {
 		t.Fatal("default backend not shown")
 	}
 
 	m.setFocus(controlPaneBackendFocus)
 	next, _ := m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 	m = next.(ControlPaneModel)
-	if !strings.Contains(m.configurationContent(), "Backend: openssl") {
+	if !strings.Contains(normalizeFormText(m.configurationContent()), "Backend: openssl") {
 		t.Fatal("selected backend not shown")
 	}
 
@@ -59,6 +59,7 @@ func TestBackendIdentifiedInReports(t *testing.T) {
 	m := NewControlPaneModel(service)
 	m.reportURL = config.URL
 	m.requestedConfig, m.reportConfig, m.result = config, config, &result
+	m.reportCollapsed = map[string]bool{"Outcome": false, "TLS": false}
 	if text := m.reportContent(); !strings.Contains(text, "Backend: openssl") || !strings.Contains(text, "TLS: not attempted") || !strings.Contains(text, "ALPN:") {
 		t.Fatalf("HTTPS report missing backend or handshake status: %s", text)
 	}

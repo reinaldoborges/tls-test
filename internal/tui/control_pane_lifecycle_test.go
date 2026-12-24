@@ -130,7 +130,7 @@ func TestControlPaneCancellationReachesLocalHTTPSService(t *testing.T) {
 		t.Fatalf("cancellation did not retain the service result: running=%t result=%+v", model.running, model.result)
 	}
 	model, _ = pressControlPaneKey(t, model, tea.KeyF4)
-	model, _ = pressControlPaneKey(t, model, tea.KeyTab)
+	model = focusReportExport(t, model)
 	model, _ = pressControlPaneKey(t, model, tea.KeyEnter)
 	path := filepath.Join(t.TempDir(), "cancelled.md")
 	next, _ := model.Update(tea.PasteMsg{Content: path})
@@ -159,10 +159,10 @@ func TestControlPaneCancelActionIsVisibleAndClickable(t *testing.T) {
 	}
 
 	model.selectArea(controlPaneExecution)
-	lines := strings.Split(ansi.Strip(model.visibleAreaContent(max(4, model.height-12), model.width-12)), "\n")
+	lines := strings.Split(ansi.Strip(model.visibleAreaContent(max(4, model.height-9), model.width-4)), "\n")
 	row := -1
 	for index, line := range lines {
-		if strings.Contains(line, "[ Cancel operation ]") {
+		if strings.Contains(line, "Cancel operation") {
 			row = index
 			break
 		}
@@ -170,7 +170,7 @@ func TestControlPaneCancelActionIsVisibleAndClickable(t *testing.T) {
 	if row < 0 {
 		t.Fatalf("Execution omitted its active-run Cancel action: %s", ansi.Strip(model.View().Content))
 	}
-	x := 2 + ansi.StringWidth(lines[row][:strings.Index(lines[row], "[ Cancel operation ]")]) + 1
+	x := 2 + ansi.StringWidth(lines[row][:strings.Index(lines[row], "Cancel operation")]) + 1
 	next, _ := model.Update(tea.MouseClickMsg{X: x, Y: 6 + row, Button: tea.MouseLeft})
 	model = next.(ControlPaneModel)
 	if !model.running || !model.runCancelling {

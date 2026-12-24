@@ -17,7 +17,7 @@ func TestSignatureSelectorSearchRetainsHiddenChoicesAndBlocksUnsupportedStart(t 
 	model.signatureSelections = "rsa_pss_rsae_sha256,ed25519"
 	model.signatureInitialized = true
 	model.tlsInputs[8].SetValue(model.signatureSelections)
-	model.setFocus(controlPaneSignatureFocus)
+	model.setFocus(controlPaneSignatureEditFocus)
 	model, _ = pressControlPaneKey(t, model, tea.KeyEnter)
 	assertControlPaneFitsMinimumTerminal(t, model)
 	model, _ = pressControlPaneKey(t, model, '/')
@@ -47,7 +47,7 @@ func TestSignatureSelectorRetainsChoicesAcrossBackendAndDefaultMode(t *testing.T
 	model.signatureInitialized = true
 	model.tlsInputs[8].SetValue("ed25519")
 	model.backend = "openssl"
-	model.setFocus(controlPaneSignatureFocus)
+	model.setFocus(controlPaneSignatureEditFocus)
 	model, _ = pressControlPaneKey(t, model, tea.KeyEnter)
 	assertControlPaneFitsMinimumTerminal(t, model)
 	view := model.View().Content

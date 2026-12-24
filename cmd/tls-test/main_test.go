@@ -36,8 +36,8 @@ func TestDefaultModelIsControlPaneAndDoesNotStartRequest(t *testing.T) {
 			t.Errorf("default view omitted %q: %s", expected, pane.View().Content)
 		}
 	}
-	for range 15 {
-		if strings.Contains(ansi.Strip(pane.View().Content), "Start HTTPS test") {
+	for range 32 {
+		if strings.Contains(ansi.Strip(pane.View().Content), "› Start HTTPS test") {
 			if service.calls != 0 {
 				t.Fatal("navigating the default model started a request")
 			}

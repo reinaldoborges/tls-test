@@ -2,7 +2,9 @@ package tui
 
 import (
 	"fmt"
+	"maps"
 	"os"
+	"slices"
 	"strings"
 
 	tea "charm.land/bubbletea/v2"
@@ -17,6 +19,7 @@ import (
 
 type reportSection struct {
 	title, body string
+	details     string
 }
 
 type reportMatch struct {
@@ -30,7 +33,7 @@ func (m ControlPaneModel) reportSections() []reportSection {
 		result.Observations = nil
 		var overview strings.Builder
 		writeDiscovery(&overview, result)
-		sections := []reportSection{{"Discovery", overview.String()}}
+		sections := []reportSection{{title: "Outcome", body: m.reportOutcomeSummary()}, {title: "Discovery", body: overview.String()}}
 		for i, observation := range observations {
 			var body strings.Builder
 			single := result
@@ -42,9 +45,9 @@ func (m ControlPaneModel) reportSections() []reportSection {
 			if start := strings.Index(detail, "Outcome: "); start >= 0 {
 				detail = detail[start:]
 			}
-			sections = append(sections, reportSection{fmt.Sprintf("Attempt %d: %s", i+1, observation.Outcome), detail})
+			sections = append(sections, reportSection{title: fmt.Sprintf("Attempt %d: %s", i+1, observation.Outcome), body: detail})
 		}
-		return append(sections, m.canonicalReportSections()...)
+		return appendCanonicalReportSections(sections, m.canonicalReportSections())
 	}
 	if m.result == nil {
 		return nil
@@ -99,21 +102,43 @@ func (m ControlPaneModel) reportSections() []reportSection {
 		fmt.Fprintf(&httpBody, " (%d)", result.HTTP.StatusCode)
 	}
 	httpBody.WriteByte('\n')
-	for name, values := range result.HTTP.Headers {
+	for _, name := range slices.Sorted(maps.Keys(result.HTTP.Headers)) {
+		values := result.HTTP.Headers[name]
 		for _, value := range values {
 			fmt.Fprintf(&httpBody, "%s: %s\n", name, value)
 		}
 	}
 	if len(result.HTTP.Body) > 0 {
-		fmt.Fprintf(&httpBody, "Response body (%d bytes", len(result.HTTP.Body))
+		fmt.Fprintf(&httpBody, "\nResponse body (%d bytes", len(result.HTTP.Body))
 		if result.HTTP.BodyTruncated {
 			httpBody.WriteString(", truncated")
 		}
 		fmt.Fprintf(&httpBody, "):\n%s\n", result.HTTP.Body)
 	}
 	httpBody.WriteString("Redirects are reported without following them; response content is bounded to 64 KiB.")
-	sections := []reportSection{{"TLS", tlsBody.String()}, {"Certificate / verification", certificate.String()}, {"HTTP", httpBody.String()}}
-	return append(sections, m.canonicalReportSections()...)
+	sections := []reportSection{
+		{title: "Outcome", body: m.reportOutcomeSummary()},
+		{title: "TLS", body: tlsBody.String()},
+		{title: "Certificate / verification", body: certificate.String()},
+		{title: "HTTP", body: httpBody.String()},
+	}
+	return appendCanonicalReportSections(sections, m.canonicalReportSections())
+}
+
+func appendCanonicalReportSections(sections, canonical []reportSection) []reportSection {
+	for _, title := range []string{"Outcome and observations", "Outcome and observations (not a complete inventory)", "Inputs", "Response headers", "Response body", "Certificate terminology"} {
+		for _, section := range canonical {
+			if section.title != title {
+				continue
+			}
+			if strings.HasPrefix(title, "Outcome and observations") {
+				sections[0].details = section.body
+			} else {
+				sections = append(sections, section)
+			}
+		}
+	}
+	return sections
 }
 
 func (m ControlPaneModel) canonicalReportSections() []reportSection {
@@ -140,7 +165,7 @@ func (m ControlPaneModel) canonicalReportSections() []reportSection {
 	}
 	for i := range sections {
 		switch sections[i].title {
-		case "Outcome and observations", "Inputs", "Response headers":
+		case "Outcome and observations", "Outcome and observations (not a complete inventory)", "Inputs", "Response headers":
 			sections[i].body = canonicalCodeFence(sections[i].body)
 		default:
 			sections[i].body = canonicalPlainSection(sections[i].body)
@@ -252,18 +277,33 @@ func (m ControlPaneModel) writeReportSections(out *strings.Builder) {
 			marker = "› "
 		}
 		state := "[-]"
-		if m.reportCollapsed[section.title] {
+		if m.isReportCollapsed(section.title) {
 			state = "[+]"
 		}
-		fmt.Fprintf(out, "\n%s%s %s\n", marker, state, section.title)
-		if !m.reportCollapsed[section.title] {
+		fmt.Fprintf(out, "\n%s\n", controlPaneStyles.focused.Render(marker+state+" "+section.title))
+		if !m.isReportCollapsed(section.title) {
+			var body string
 			if isCanonicalReportSection(section.title) {
-				out.WriteString(renderReportMarkdown(section.body, max(10, m.width-24)))
+				body = renderReportMarkdown(section.body, max(10, m.width-24))
 			} else {
-				out.WriteString(section.body)
+				body = section.body
+			}
+			out.WriteString(body)
+			if body != "" && !strings.HasSuffix(body, "\n") {
+				out.WriteByte('\n')
+			}
+			if section.details != "" {
+				out.WriteString("\nObservations:\n")
+				out.WriteString(renderReportMarkdown(section.details, max(10, m.width-24)))
+				out.WriteByte('\n')
 			}
 		}
 	}
+}
+
+func (m ControlPaneModel) isReportCollapsed(title string) bool {
+	collapsed, set := m.reportCollapsed[title]
+	return !set || collapsed
 }
 
 func isCanonicalReportSection(title string) bool {
@@ -337,9 +377,9 @@ func (m *ControlPaneModel) updateReportNavigation(key tea.KeyPressMsg) bool {
 		m.findReportMatch(1)
 	case 'p':
 		m.findReportMatch(-1)
-	case tea.KeyLeft, tea.KeyRight:
+	case tea.KeyLeft, tea.KeyRight, tea.KeyUp, tea.KeyDown:
 		delta := 1
-		if key.Code == tea.KeyLeft {
+		if key.Code == tea.KeyLeft || key.Code == tea.KeyUp {
 			delta = -1
 		}
 		m.reportSection = (m.reportSection + delta + len(sections)) % len(sections)
@@ -349,7 +389,7 @@ func (m *ControlPaneModel) updateReportNavigation(key tea.KeyPressMsg) bool {
 			m.reportCollapsed = make(map[string]bool)
 		}
 		title := sections[m.reportSection].title
-		m.reportCollapsed[title] = !m.reportCollapsed[title]
+		m.reportCollapsed[title] = !m.isReportCollapsed(title)
 		m.scrollToReportText(title, "")
 	default:
 		return false
@@ -403,7 +443,7 @@ func (m *ControlPaneModel) findReportMatch(direction int) {
 		if m.reportCollapsed == nil {
 			m.reportCollapsed = make(map[string]bool)
 		}
-		delete(m.reportCollapsed, sections[match.section].title)
+		m.reportCollapsed[sections[match.section].title] = false
 		m.reportSearchMessage = fmt.Sprintf("Match %d/%d: %s", m.reportMatchIndex+1, len(matches), sections[match.section].title)
 		m.scrollToReportText(sections[match.section].title, query)
 		return
@@ -444,7 +484,7 @@ func (m ControlPaneModel) reportMatches(query string) []reportMatch {
 			lineCursor += lineEnd + 1
 		}
 		if strings.EqualFold(sectionTitle, "Outcome summary") {
-			matches = append(matches, reportMatch{section: -1})
+			matches = append(matches, reportMatch{section: 0})
 			offset = start + len(query)
 			continue
 		}
@@ -459,7 +499,7 @@ func (m ControlPaneModel) reportMatches(query string) []reportMatch {
 
 func reportMatchSection(sections []reportSection, canonicalTitle, query string, occurrence int) int {
 	for i, section := range sections {
-		if isCanonicalReportSection(section.title) {
+		if isCanonicalReportSection(section.title) || section.title == "Outcome" {
 			continue
 		}
 		count := reportOccurrenceCount(strings.ToLower(section.body), query)
@@ -467,6 +507,9 @@ func reportMatchSection(sections []reportSection, canonicalTitle, query string, 
 			return i
 		}
 		occurrence -= count
+	}
+	if strings.HasPrefix(canonicalTitle, "outcome and observations") {
+		return 0
 	}
 	for i, section := range sections {
 		if strings.EqualFold(section.title, canonicalTitle) {
@@ -511,7 +554,7 @@ func (m *ControlPaneModel) scrollToReportText(title, query string) {
 	target := heading
 	if query != "" {
 		if matchLine := reportMatchLine(lines, heading, query); matchLine >= 0 {
-			target = max(heading, matchLine-max(4, (m.height-12)/2))
+			target = max(heading, matchLine-max(4, (m.height-9)/2))
 		}
 	}
 	m.reportScroll = min(target, m.maximumReportScroll())

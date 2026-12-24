@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/x/ansi"
 
 	"github.com/reinaldoborges/tls-test/internal/httpscheck"
 	"github.com/reinaldoborges/tls-test/internal/testconfig"
@@ -12,7 +13,7 @@ import (
 
 func TestKeyExchangeSelectorUsesSharedModesSearchAndRetainsSelection(t *testing.T) {
 	model := NewControlPaneModel(&controlPaneTestService{})
-	for model.focus != controlPaneGroupsFocus {
+	for model.focus != controlPaneGroupsEditFocus {
 		model, _ = pressControlPaneKey(t, model, tea.KeyTab)
 	}
 	model, _ = pressControlPaneKey(t, model, tea.KeyEnter)
@@ -21,7 +22,8 @@ func TestKeyExchangeSelectorUsesSharedModesSearchAndRetainsSelection(t *testing.
 	}
 
 	model, _ = pressControlPaneKey(t, model, 'e')
-	if !strings.Contains(model.View().Content, "choose groups explicitly") {
+	view := strings.Join(strings.Fields(strings.ReplaceAll(ansi.Strip(model.View().Content), "│", " ")), " ")
+	if !strings.Contains(view, "choose groups explicitly") {
 		t.Fatalf("unknown backend defaults were not explained: %s", model.View().Content)
 	}
 	model, _ = pressControlPaneKey(t, model, '/')
@@ -48,7 +50,7 @@ func TestKeyExchangeSelectorUsesSharedModesSearchAndRetainsSelection(t *testing.
 	}
 
 	model.backend = httpscheck.BackendOpenSSL
-	for model.focus != controlPaneGroupsFocus {
+	for model.focus != controlPaneGroupsEditFocus {
 		model, _ = pressControlPaneKey(t, model, tea.KeyTab)
 	}
 	model, _ = pressControlPaneKey(t, model, tea.KeyEnter)
@@ -62,7 +64,7 @@ func TestKeyExchangeSelectorUsesSharedModesSearchAndRetainsSelection(t *testing.
 	if model.tlsInputs[5].Value() != "default" {
 		t.Fatalf("default mode was not applied: %q", model.tlsInputs[5].Value())
 	}
-	for model.focus != controlPaneGroupsFocus {
+	for model.focus != controlPaneGroupsEditFocus {
 		model, _ = pressControlPaneKey(t, model, tea.KeyTab)
 	}
 	model, _ = pressControlPaneKey(t, model, tea.KeyEnter)
@@ -75,7 +77,7 @@ func TestKeyExchangeSelectorUsesSharedModesSearchAndRetainsSelection(t *testing.
 func TestKeyExchangeSelectionPersistsInDefaultMode(t *testing.T) {
 	model := NewControlPaneModel(&controlPaneTestService{})
 	model.input.SetValue("https://example.test/")
-	for model.focus != controlPaneGroupsFocus {
+	for model.focus != controlPaneGroupsEditFocus {
 		model, _ = pressControlPaneKey(t, model, tea.KeyTab)
 	}
 	model, _ = pressControlPaneKey(t, model, tea.KeyEnter)
@@ -110,7 +112,7 @@ func TestKeyExchangeSelectionPersistsInDefaultMode(t *testing.T) {
 	restored := NewControlPaneModel(&controlPaneTestService{})
 	restored.applyInputSnapshot(snapshotFromTestConfig(loaded))
 	restored.loadGroupSelection()
-	for restored.focus != controlPaneGroupsFocus {
+	for restored.focus != controlPaneGroupsEditFocus {
 		restored, _ = pressControlPaneKey(t, restored, tea.KeyTab)
 	}
 	restored, _ = pressControlPaneKey(t, restored, tea.KeyEnter)
@@ -127,7 +129,7 @@ func TestKeyExchangeSelectionPersistsInDefaultMode(t *testing.T) {
 func TestKeyExchangeSelectorMarksTLS13GroupsInactive(t *testing.T) {
 	model := NewControlPaneModel(&controlPaneTestService{})
 	model.versionMode, model.versionSelections = "explicit", "1.2"
-	for model.focus != controlPaneGroupsFocus {
+	for model.focus != controlPaneGroupsEditFocus {
 		model, _ = pressControlPaneKey(t, model, tea.KeyTab)
 	}
 	model, _ = pressControlPaneKey(t, model, tea.KeyEnter)
@@ -145,7 +147,7 @@ func TestPolicyUnavailableGroupRemainsSelectedAndCannotStart(t *testing.T) {
 	model.groupMode, model.groupSelections = "explicit", "X25519"
 	model.tlsInputs[5].SetValue("X25519")
 	model.loadGroupSelection()
-	for model.focus != controlPaneGroupsFocus {
+	for model.focus != controlPaneGroupsEditFocus {
 		model, _ = pressControlPaneKey(t, model, tea.KeyTab)
 	}
 	model, _ = pressControlPaneKey(t, model, tea.KeyEnter)

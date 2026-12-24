@@ -15,7 +15,7 @@ func TestDiscoveryUsesExactNoncontiguousSelection(t *testing.T) {
 	model.input.SetValue("https://example.test/")
 	model.tlsInputs[3].SetValue("yes")
 	model.configOperation = testconfig.DiscoveryOperation
-	model, _ = pressControlPaneKey(t, model, tea.KeyTab)
+	model.setFocus(controlPaneVersionsEditFocus)
 	model, _ = pressControlPaneKey(t, model, tea.KeyEnter)
 	model, _ = pressControlPaneKey(t, model, 'e')
 	model, _ = pressControlPaneKey(t, model, ' ')
@@ -40,7 +40,7 @@ func TestDiscoveryUsesExactNoncontiguousSelection(t *testing.T) {
 
 func TestVersionSelectorCancelDiscardsDraft(t *testing.T) {
 	model := NewControlPaneModel(&controlPaneTestService{})
-	model, _ = pressControlPaneKey(t, model, tea.KeyTab)
+	model.setFocus(controlPaneVersionsEditFocus)
 	model, _ = pressControlPaneKey(t, model, tea.KeyEnter)
 	model, _ = pressControlPaneKey(t, model, 'e')
 	model, _ = pressControlPaneKey(t, model, tea.KeyEscape)

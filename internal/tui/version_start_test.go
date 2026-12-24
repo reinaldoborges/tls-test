@@ -75,7 +75,7 @@ func TestExplicitVersionChoicesSurviveUnavailableBackend(t *testing.T) {
 	if command != nil || !strings.Contains(model.validation, "OpenSSL") {
 		t.Fatalf("unavailable backend was not flagged before start: %s", model.validation)
 	}
-	model.setFocus(controlPaneMinimumFocus)
+	model.setFocus(controlPaneVersionsEditFocus)
 	model, _ = pressControlPaneKey(t, model, tea.KeyEnter)
 	if view := model.View().Content; !strings.Contains(view, "unavailable") || !strings.Contains(view, "Selected: 1 / 4") {
 		t.Fatalf("unsupported selection lost or not flagged: %s", view)

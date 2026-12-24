@@ -25,7 +25,7 @@ func TestControlPaneReportsActualExportWriteFailure(t *testing.T) {
 		model := NewControlPaneModel(&controlPaneTestService{})
 		model.result = &httpscheck.Result{}
 		model, _ = pressControlPaneKey(t, model, tea.KeyF4)
-		model, _ = pressControlPaneKey(t, model, tea.KeyTab)
+		model = focusReportExport(t, model)
 		model, _ = pressControlPaneKey(t, model, tea.KeyEnter)
 		next, _ := model.Update(tea.PasteMsg{Content: path})
 		model = next.(ControlPaneModel)
@@ -35,6 +35,7 @@ func TestControlPaneReportsActualExportWriteFailure(t *testing.T) {
 			t.Fatalf("write failure not shown: %s", model.View().Content)
 		}
 		model, _ = pressControlPaneKey(t, model, tea.KeyEscape)
+		model = expandReportSection(t, model, "Outcome")
 		if !strings.Contains(model.View().Content, "Outcome:") {
 			t.Fatal("write failure discarded report")
 		}

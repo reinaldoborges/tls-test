@@ -44,7 +44,9 @@ the focused Start button is activated; Enter in a text field, startup,
 navigation, and configuration loading never start a request. Activating Start
 does not add a per-run confirmation prompt. Use Tab/Shift+Tab or Up/Down to
 navigate controls, F2/F3/F4 to switch areas, Left/Right to edit text, and
-Ctrl+C to quit. The boxed navigation rail and area help remain readable
+Ctrl+C to quit. Configuration controls follow their displayed order; initial
+focus is on the URL so it can be entered immediately. The boxed navigation
+rail and area help remain readable
 without color. The key-exchange group selector supports backend defaults or an
 exact multi-selection, search, and Apply/Cancel. Filtering preserves hidden
 choices; switching to defaults retains the prior explicit list. Backend or
@@ -166,20 +168,24 @@ unread and discarded counts, retains the latest 1,000 entries, and excludes
 query values, response data, and backend debug output. A valid new Start
 clears the log; invalid input leaves it intact.
 
-The Report area begins with an outcome summary. Left/Right selects a
-TLS, certificate, HTTP, discovery, or individual attempt section; Space or
-Enter expands or collapses it. Up/Down and Ctrl+U/D scroll. Press `/`, type
+Report sections start collapsed, beginning with Outcome. Arrow keys or
+Tab/Shift+Tab select a TLS, certificate, HTTP, discovery, or individual
+attempt section; Space or Enter expands or collapses it. Page Up/Down,
+Ctrl+U/D, and the mouse wheel scroll. Press `/`, type
 text and press Enter to search section and attempt details, including collapsed
 ones; `n` finds the next matching section. Escape cancels search. The selected
 section is marked with `›` and its expansion state with `[+]` or `[-]`.
-Use Tab to focus Export Markdown and Enter to open the guarded export workflow.
+HTTP response headers are displayed alphabetically by name; the HTTP backends
+do not retain their original wire order.
+Use Tab after the last section to focus Export Markdown and Enter to open the guarded export workflow.
 Export includes the complete report regardless of collapsed sections.
 
 Certificate and hostname verification use system roots by default. Press
 Ctrl+T to cycle through system roots, system plus custom CAs, custom CAs only,
-and verification disabled. For either custom mode, press Tab and enter a path
-to a PEM file containing valid CA certificates, then press Enter. Custom roots
-apply only to the test and never modify the system trust store. Missing,
+and verification disabled. For either custom mode, navigate to CA PEM file and
+enter a path to a PEM file containing valid CA certificates. Activate Replace
+CA from file to load it immediately, or start the test to load it then. Custom
+roots apply only to the test and never modify the system trust store. Missing,
 invalid, expired, or non-CA material is reported as an error.
 
 Disabling verification is dangerous: the endpoint's identity is not checked.
@@ -213,10 +219,13 @@ parameter-set numbers are not security bits, and hybrid components have no
 invented combined size. Unknown suites and groups are not guessed. The
 same qualified details appear for each discovery attempt and in exports.
 
-Use Tab to focus TLS versions and Enter to open the selector. Press `d` for
-backend defaults or `e` for an explicit set, Up/Down to move, Space to toggle,
-`/` to filter, Enter to apply, and Esc to cancel. Enter or Esc ends filtering
-without clearing it. Filtering preserves hidden selections and switching to
+Use Tab to focus an offer's Default/Explicit control and Left/Right, Enter, or Space to
+change the mode. Tab to its bordered Edit selections action and press Enter to open
+the selector. In the selector, press `d` for backend defaults or `e` for an
+explicit set, Up/Down to move, Space to toggle, `/` to filter, Enter to apply,
+and Esc to cancel. Tab/Shift+Tab moves between the filter, list, Apply, and
+Cancel. Enter returns from the filter without clearing it; Esc cancels the
+editor. Filtering preserves hidden selections and switching to
 defaults retains the explicit list. The known Go default snapshot, TLS
 1.2–1.3, pre-fills the first explicit selection; it is labeled as a snapshot.
 OpenSSL defaults are not enumerated or assumed. The selected mode

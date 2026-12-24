@@ -33,7 +33,7 @@ func TestConfigurationPresentsSeparateBooleanPolicyControls(t *testing.T) {
 	} {
 		model.setFocus(control.focus)
 		view := normalizeFormText(model.View().Content)
-		for _, expected := range []string{control.label, "[Yes]", "[No]", control.description} {
+		for _, expected := range []string{control.label, "[ ]", control.description} {
 			if !strings.Contains(view, expected) {
 				t.Errorf("policy control %q omitted %q: %s", control.label, expected, view)
 			}
@@ -42,6 +42,9 @@ func TestConfigurationPresentsSeparateBooleanPolicyControls(t *testing.T) {
 		value := model.tlsInputs[control.focus-controlPaneMinimumFocus].Value()
 		if value != "yes" {
 			t.Errorf("activating %q stored %q, want yes", control.label, value)
+		}
+		if !strings.Contains(normalizeFormText(model.View().Content), "[x] "+control.label) {
+			t.Errorf("enabled policy %q was not visibly checked", control.label)
 		}
 	}
 

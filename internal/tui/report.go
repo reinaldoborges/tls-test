@@ -242,18 +242,32 @@ func (m Model) saveReport(overwrite bool) (tea.Model, tea.Cmd) {
 }
 
 func (m Model) exportContent() string {
+	return m.exportContentWithActions(false)
+}
+
+func (m Model) exportContentWithActions(boxed bool) string {
 	var out strings.Builder
 	out.WriteString("Export Markdown report\n")
 	if m.exportConfirm {
 		fmt.Fprintf(&out, "Destination exists. Confirm overwrite? (y/n)\n%s\n", m.exportInput.View())
-		fmt.Fprintf(&out, "%s[ Overwrite ]    %s[ Cancel ]\n", exportMarker(m.exportFocus == exportSaveFocus), exportMarker(m.exportFocus == exportCancelFocus))
+		if boxed {
+			writeControlButtonPair(&out, m.exportFocus == exportSaveFocus, "Overwrite",
+				m.exportFocus == exportCancelFocus, "Cancel")
+		} else {
+			fmt.Fprintf(&out, "%s[ Overwrite ]    %s[ Cancel ]\n", exportMarker(m.exportFocus == exportSaveFocus), exportMarker(m.exportFocus == exportCancelFocus))
+		}
 		out.WriteString("Esc cancels; existing file remains unchanged.")
 		return out.String()
 	}
 	fmt.Fprintf(&out, "%s%s\n", exportMarker(m.exportFocus == exportPathFocus), m.exportInput.View())
 	fmt.Fprintf(&out, "%s[%s] Include full URL queries\n", exportMarker(m.exportFocus == exportQueriesFocus), exportCheck(m.exportQueries))
 	fmt.Fprintf(&out, "%s[%s] Include response-header values\n", exportMarker(m.exportFocus == exportHeadersFocus), exportCheck(m.exportHeaders))
-	fmt.Fprintf(&out, "%s[ Export ]    %s[ Cancel ]\n", exportMarker(m.exportFocus == exportSaveFocus), exportMarker(m.exportFocus == exportCancelFocus))
+	if boxed {
+		writeControlButtonPair(&out, m.exportFocus == exportSaveFocus, "Export",
+			m.exportFocus == exportCancelFocus, "Cancel")
+	} else {
+		fmt.Fprintf(&out, "%s[ Export ]    %s[ Cancel ]\n", exportMarker(m.exportFocus == exportSaveFocus), exportMarker(m.exportFocus == exportCancelFocus))
+	}
 	out.WriteString("WARNING: Full headers may contain URL queries and other sensitive data.\n")
 	out.WriteString("WARNING: certificate and test details may still contain sensitive data.\n")
 	out.WriteString("Bodies omitted. Tab: focus; Space: select; Esc: cancel.\n")

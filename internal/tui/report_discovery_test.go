@@ -27,7 +27,7 @@ func TestCancelledDiscoveryCanBeExported(t *testing.T) {
 	next, _ := model.Update(<-done)
 	model = next.(ControlPaneModel)
 	model, _ = pressControlPaneKey(t, model, tea.KeyPressMsg{Code: tea.KeyF4})
-	model, _ = pressControlPaneKey(t, model, tea.KeyTab)
+	model = focusReportExport(t, model)
 	model, _ = pressControlPaneKey(t, model, tea.KeyEnter)
 	path := filepath.Join(controlPaneReportTestDirectory(t), "discovery.md")
 	next, _ = model.Update(tea.PasteMsg{Content: path})

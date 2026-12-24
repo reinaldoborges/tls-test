@@ -5,6 +5,7 @@ import (
 	"crypto/tls"
 	"errors"
 	"fmt"
+	"os"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -23,6 +24,7 @@ import (
 const (
 	controlPaneMinimumWidth  = 80
 	controlPaneMinimumHeight = 25
+	controlPaneLabelWidth    = 15
 )
 
 const (
@@ -64,6 +66,11 @@ const (
 	controlPaneTLS13CipherFocus
 	controlPaneCAReplaceFocus
 	controlPaneConfigPathFocus
+	controlPaneVersionsEditFocus
+	controlPaneCipherEditFocus
+	controlPaneTLS13EditFocus
+	controlPaneGroupsEditFocus
+	controlPaneSignatureEditFocus
 )
 
 var controlPaneGroupNames = []string{
@@ -82,8 +89,8 @@ func (m *ControlPaneModel) updateControlPaneExport(message tea.KeyPressMsg) (tea
 
 func (m *ControlPaneModel) scrollToReportExportAction() {
 	for index, line := range m.reportLines() {
-		if strings.Contains(ansi.Strip(line), "[ Export Markdown ]") {
-			m.reportScroll = max(0, index-max(4, m.height-12)+1)
+		if strings.Contains(ansi.Strip(line), "Export Markdown") {
+			m.reportScroll = max(0, index-max(4, m.height-9)+2)
 			return
 		}
 	}
@@ -108,14 +115,23 @@ func isPolicyControlFocus(focus int) bool {
 	}
 }
 
-func policyControlText(label, value, explanation string) string {
-	yes, no := "[Yes]", "[No]"
-	if enabled, err := testconfig.ParseOptIn(value); err == nil && enabled {
-		yes += " *"
-	} else {
-		no += " *"
+func isControlButtonFocus(focus int) bool {
+	switch focus {
+	case controlPaneCAReplaceFocus, controlPaneStartFocus, controlPaneSaveFocus, controlPaneLoadFocus,
+		controlPaneVersionsEditFocus, controlPaneCipherEditFocus, controlPaneTLS13EditFocus,
+		controlPaneGroupsEditFocus, controlPaneSignatureEditFocus:
+		return true
+	default:
+		return false
 	}
-	return fmt.Sprintf("%s %s %s (%s)", label, yes, no, explanation)
+}
+
+func policyControlText(label, value, explanation string) string {
+	mark := " "
+	if enabled, err := testconfig.ParseOptIn(value); err == nil && enabled {
+		mark = "x"
+	}
+	return fmt.Sprintf("[%s] %s (%s)", mark, label, explanation)
 }
 
 func (m *ControlPaneModel) setPolicyControl(focus int, enabled bool) {
@@ -166,23 +182,6 @@ func controlPaneTrustDescription(mode trustMode) string {
 	}
 }
 
-func (m ControlPaneModel) caMaterialStatus() string {
-	if m.hasEmbeddedCA {
-		if m.trust.usesCA() {
-			return "Custom CA: embedded certificate material; source file is not required."
-		}
-		return "Custom CA material is retained but inactive under this trust setting."
-	}
-	path := strings.TrimSpace(m.caInput.Value())
-	if path != "" && path != "[embedded CA certificates]" {
-		if m.trust.usesCA() {
-			return fmt.Sprintf("Custom CA source selected: %s (loaded on Save or Start).", path)
-		}
-		return "Custom CA source retained but inactive under this trust setting."
-	}
-	return "No custom CA source or embedded material is selected."
-}
-
 func controlPaneDiscoveryStatus(result httpscheck.DiscoveryResult) string {
 	if result.Stopped != "" {
 		if strings.Contains(strings.ToLower(result.Stopped), "cancel") {
@@ -230,17 +229,21 @@ var controlPaneStyles = struct {
 	tab      lipgloss.Style
 	tabFocus lipgloss.Style
 	button   lipgloss.Style
+	focused  lipgloss.Style
 	warning  lipgloss.Style
 }{
 	panel: lipgloss.NewStyle().
-		Border(lipgloss.RoundedBorder()).
+		Border(lipgloss.RoundedBorder()).BorderForeground(lipgloss.Color("#7c93b5")).
 		Padding(0, 1),
-	title: lipgloss.NewStyle().Bold(true).Underline(true),
-	tab:   lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).Padding(0, 1),
-	tabFocus: lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("14")).
-		Border(lipgloss.ThickBorder()).Padding(0, 1),
-	button:  lipgloss.NewStyle().Bold(true).Border(lipgloss.RoundedBorder()).Padding(0, 1),
-	warning: lipgloss.NewStyle().Bold(true),
+	title: lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("#dce6f2")),
+	tab: lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).
+		BorderForeground(lipgloss.Color("#7c93b5")).Padding(0, 1),
+	tabFocus: lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("#f8fafc")).
+		Border(lipgloss.ThickBorder()).BorderForeground(lipgloss.Color("#f8fafc")).Padding(0, 1),
+	button: lipgloss.NewStyle().Foreground(lipgloss.Color("#dce6f2")).
+		Border(lipgloss.RoundedBorder()).BorderForeground(lipgloss.Color("#7c93b5")).Padding(0, 1),
+	focused: lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("#67e8f9")),
+	warning: lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("#fcd88d")),
 }
 
 // ControlPaneModel is the HTTPS and discovery control pane.
@@ -293,8 +296,14 @@ func NewControlPaneModel(service Service) ControlPaneModel {
 	model.input.SetWidth(48)
 	model.caInput.SetWidth(48)
 	model.persistence.path.SetWidth(48)
+	model.input.Prompt = fmt.Sprintf("%-*s", controlPaneLabelWidth, "HTTPS URL:")
+	model.caInput.Prompt = fmt.Sprintf("%-*s", controlPaneLabelWidth, "CA PEM file:")
+	styleControlInput(&model.input)
+	styleControlInput(&model.caInput)
+	styleControlInput(&model.persistence.path)
 	for i := range model.tlsInputs {
 		model.tlsInputs[i].SetWidth(48)
+		styleControlInput(&model.tlsInputs[i])
 	}
 	model.tlsInputs[3].Prompt = "Allow legacy TLS/insecure suites? (yes/no): "
 	controlPane := ControlPaneModel{
@@ -306,9 +315,17 @@ func NewControlPaneModel(service Service) ControlPaneModel {
 		reportSearchInput:    textinput.New(),
 	}
 	controlPane.reportSearchInput.Prompt = "Search: "
-	controlPane.reportSearchInput.SetVirtualCursor(false)
+	styleControlInput(&controlPane.reportSearchInput)
 	controlPane.reportSearchInput.SetWidth(max(10, model.width-64))
 	return controlPane
+}
+
+func styleControlInput(input *textinput.Model) {
+	input.SetVirtualCursor(false)
+	styles := input.Styles()
+	styles.Focused.Placeholder = styles.Focused.Placeholder.Foreground(lipgloss.Color("#91a4bc"))
+	styles.Blurred.Placeholder = styles.Blurred.Placeholder.Foreground(lipgloss.Color("#91a4bc"))
+	input.SetStyles(styles)
 }
 
 // Init focuses the URL field without starting a request.
@@ -507,6 +524,19 @@ func (m ControlPaneModel) updateKey(message tea.KeyPressMsg) (tea.Model, tea.Cmd
 		case tea.KeyEnter, tea.KeySpace:
 			m.selectArea(m.tabHeading)
 			return m, nil
+		case tea.KeyUp, tea.KeyDown:
+			if m.area == controlPaneReport {
+				if sections := m.reportSections(); len(sections) > 0 {
+					m.tabFocus = false
+					m.reportExportFocused = false
+					m.reportSection = 0
+					if message.Code == tea.KeyUp {
+						m.reportSection = len(sections) - 1
+					}
+					m.scrollToReportText(sections[m.reportSection].title, "")
+					return m, nil
+				}
+			}
 		case tea.KeyTab:
 			m.tabFocus = false
 			if m.area == controlPaneConfig {
@@ -514,12 +544,18 @@ func (m ControlPaneModel) updateKey(message tea.KeyPressMsg) (tea.Model, tea.Cmd
 					fields := m.focusOrder()
 					m.setFocus(fields[len(fields)-1])
 				} else {
-					m.setFocus(controlPaneURLFocus)
+					m.setFocus(m.focusOrder()[0])
 				}
 				return m, m.focusCommand()
 			}
 			if m.area == controlPaneReport && (m.result != nil || m.discovery != nil) {
-				m.reportExportFocused = true
+				m.reportExportFocused = message.Mod&tea.ModShift != 0
+				if m.reportExportFocused {
+					m.scrollToReportExportAction()
+				} else if sections := m.reportSections(); len(sections) > 0 {
+					m.reportSection = 0
+					m.scrollToReportText(sections[0].title, "")
+				}
 			}
 			return m, nil
 		}
@@ -530,7 +566,7 @@ func (m ControlPaneModel) updateKey(message tea.KeyPressMsg) (tea.Model, tea.Cmd
 				return m.updateFocusedInput(message)
 			}
 		}
-		delta := max(1, m.height-12)
+		delta := max(1, m.height-9)
 		if message.Code == tea.KeyPgUp {
 			delta = -delta
 		}
@@ -561,7 +597,7 @@ func (m ControlPaneModel) updateKey(message tea.KeyPressMsg) (tea.Model, tea.Cmd
 	if m.running {
 		return m, nil
 	}
-	if kind, ok := offerKindForFocus(m.focus); ok &&
+	if kind, ok := offerKindForFocus(m.focus); m.area == controlPaneConfig && ok &&
 		(message.Code == tea.KeyLeft || message.Code == tea.KeyRight) {
 		mode := "explicit"
 		if message.Code == tea.KeyLeft {
@@ -570,7 +606,7 @@ func (m ControlPaneModel) updateKey(message tea.KeyPressMsg) (tea.Model, tea.Cmd
 		m.changeOfferMode(kind, mode)
 		return m, nil
 	}
-	if isPolicyControlFocus(m.focus) &&
+	if m.area == controlPaneConfig && isPolicyControlFocus(m.focus) &&
 		(message.Code == tea.KeySpace || message.Code == tea.KeyLeft || message.Code == tea.KeyRight) {
 		m.togglePolicyControl(m.focus)
 		return m, nil
@@ -605,31 +641,34 @@ func (m ControlPaneModel) updateKey(message tea.KeyPressMsg) (tea.Model, tea.Cmd
 			return m, nil
 		}
 	}
-	if m.area == controlPaneReport && message.Code == tea.KeyTab &&
-		message.Mod&tea.ModShift != 0 && !m.reportExportFocused {
-		m.tabFocus = true
-		m.tabHeading = m.area
-		m.setFocus(controlPaneTabFocus)
-		return m, nil
-	}
 	if m.area == controlPaneReport && message.Code == tea.KeyTab {
-		if m.result == nil && m.discovery == nil && !m.reportExportFocused {
+		sections := m.reportSections()
+		backward := message.Mod&tea.ModShift != 0
+		if len(sections) == 0 || !m.reportExportFocused && backward && m.reportSection == 0 ||
+			m.reportExportFocused && !backward {
 			m.tabFocus = true
 			m.tabHeading = m.area
 			m.setFocus(controlPaneTabFocus)
 			return m, nil
 		}
-		m.reportExportFocused = !m.reportExportFocused
 		if m.reportExportFocused {
+			m.reportExportFocused = false
+			m.reportSection = len(sections) - 1
+		} else if !backward && m.reportSection == len(sections)-1 {
+			m.reportExportFocused = true
 			m.scrollToReportExportAction()
-		} else if sections := m.reportSections(); len(sections) > 0 {
-			m.scrollToReportText(sections[m.reportSection].title, "")
+			return m, nil
+		} else if backward {
+			m.reportSection--
+		} else {
+			m.reportSection++
 		}
+		m.scrollToReportText(sections[m.reportSection].title, "")
 		return m, nil
 	}
 	if message.Code == tea.KeyTab {
 		if message.Mod&tea.ModShift != 0 && m.area == controlPaneConfig &&
-			m.focus == controlPaneURLFocus {
+			m.focus == m.focusOrder()[0] {
 			m.tabFocus = true
 			m.tabHeading = m.area
 			m.setFocus(controlPaneTabFocus)
@@ -647,6 +686,19 @@ func (m ControlPaneModel) updateKey(message tea.KeyPressMsg) (tea.Model, tea.Cmd
 		if m.area == controlPaneReport && m.reportExportFocused && message.Code == tea.KeyEnter {
 			return m.startControlPaneExport()
 		}
+		if m.area == controlPaneReport && m.reportExportFocused &&
+			(message.Code == tea.KeyUp || message.Code == tea.KeyDown ||
+				message.Code == tea.KeyLeft || message.Code == tea.KeyRight) {
+			if sections := m.reportSections(); len(sections) > 0 {
+				m.reportExportFocused = false
+				m.reportSection = 0
+				if message.Code == tea.KeyUp || message.Code == tea.KeyLeft {
+					m.reportSection = len(sections) - 1
+				}
+				m.scrollToReportText(sections[m.reportSection].title, "")
+				return m, nil
+			}
+		}
 		if m.area == controlPaneReport && (m.result != nil || m.discovery != nil) && !m.reportExportFocused {
 			if handled := m.updateReportNavigation(message); handled {
 				return m, nil
@@ -659,19 +711,33 @@ func (m ControlPaneModel) updateKey(message tea.KeyPressMsg) (tea.Model, tea.Cmd
 		}
 		return m, nil
 	}
+	if message.Code == tea.KeySpace {
+		_, isOffer := offerKindForFocus(m.focus)
+		if isOffer || isControlButtonFocus(m.focus) {
+			message.Code = tea.KeyEnter
+		}
+	}
 	switch {
 	case message.Code == tea.KeyEnter:
+		if kind, ok := offerKindForFocus(m.focus); ok {
+			mode := "explicit"
+			if m.offerMode(kind) == "explicit" {
+				mode = "default"
+			}
+			m.changeOfferMode(kind, mode)
+			return m, nil
+		}
 		switch m.focus {
-		case controlPaneMinimumFocus:
+		case controlPaneVersionsEditFocus:
 			m.openVersionSelector()
 			return m, nil
-		case controlPaneCipherFocus:
+		case controlPaneCipherEditFocus:
 			m.openCipherSelector()
-		case controlPaneTLS13CipherFocus:
+		case controlPaneTLS13EditFocus:
 			m.openTLS13CipherSuiteSelector()
-		case controlPaneSignatureFocus:
+		case controlPaneSignatureEditFocus:
 			m.openSignatureSelector()
-		case controlPaneGroupsFocus:
+		case controlPaneGroupsEditFocus:
 			m.openGroupSelector()
 			return m, nil
 		case controlPaneOperationFocus:
@@ -725,6 +791,9 @@ func (m *ControlPaneModel) selectArea(area int) {
 	m.area = area
 	m.tabHeading = area
 	m.tabFocus = false
+	if area == controlPaneConfig && m.focus == controlPaneTabFocus {
+		m.setFocus(m.focusOrder()[0])
+	}
 }
 
 func (m *ControlPaneModel) requestRunCancellation() {
@@ -785,10 +854,12 @@ func (m ControlPaneModel) updateMouseClick(message tea.MouseClickMsg) (tea.Model
 		if mouse.Y >= 0 && mouse.Y < len(lines) {
 			line := lines[mouse.Y]
 			if rawClickInText(line, mouse.X, "Clear search") {
+				m.tabFocus = false
 				m.clearReportSearch()
 				return m, nil
 			}
 			if !m.reportSearching && rawClickInText(line, mouse.X, "Search reports") {
+				m.tabFocus = false
 				m.updateReportNavigation(tea.KeyPressMsg{Code: '/'})
 				return m, nil
 			}
@@ -825,7 +896,7 @@ func (m ControlPaneModel) updateMouseClick(message tea.MouseClickMsg) (tea.Model
 				m.selectArea(index)
 				return m, nil
 			}
-			x += width
+			x += width + 1
 		}
 		return m, nil
 	}
@@ -838,22 +909,44 @@ func (m ControlPaneModel) updateMouseClick(message tea.MouseClickMsg) (tea.Model
 		if m.running {
 			return m, nil
 		}
+		for _, action := range []struct {
+			label string
+			focus int
+		}{
+			{"Replace CA from file", controlPaneCAReplaceFocus},
+			{"Edit selections (TLS versions)", controlPaneVersionsEditFocus},
+			{"Edit selections (cipher suites ≤1.2)", controlPaneCipherEditFocus},
+			{"Edit selections (TLS 1.3 cipher suites)", controlPaneTLS13EditFocus},
+			{"Edit selections (key exchange groups)", controlPaneGroupsEditFocus},
+			{"Edit selections (TLS signature schemes)", controlPaneSignatureEditFocus},
+			{"Save configuration", controlPaneSaveFocus},
+			{"Load configuration", controlPaneLoadFocus},
+			{"Start " + controlPaneStartLabel(m.configOperation), controlPaneStartFocus},
+		} {
+			if m.mouseButtonHit(mouse, action.label) {
+				m.setFocus(action.focus)
+				return m.updateKey(tea.KeyPressMsg{Code: tea.KeyEnter})
+			}
+		}
 		return m.clickConfigurationLine(line, mouse.X)
 	case controlPaneExecution:
-		if m.running && clickInText(line, mouse.X, "[ Cancel operation ]") {
+		if m.running && m.mouseButtonHit(mouse, "Cancel operation") {
 			m.requestRunCancellation()
 		}
 		if clickInText(line, mouse.X, "[ Follow latest ]") {
 			m.followExecution()
 		}
 	case controlPaneReport:
-		if clickInText(line, mouse.X, "[ Export Markdown ]") &&
+		if m.mouseButtonHit(mouse, "Export Markdown") &&
 			(m.result != nil || m.discovery != nil) {
+			m.tabFocus = false
 			m.reportExportFocused = true
 			return m.startControlPaneExport()
 		}
 		for index, section := range m.reportSections() {
 			if strings.Contains(line, section.title) {
+				m.tabFocus = false
+				m.reportExportFocused = false
 				m.reportSection = index
 				m.updateReportNavigation(tea.KeyPressMsg{Code: ' '})
 				return m, nil
@@ -864,14 +957,14 @@ func (m ControlPaneModel) updateMouseClick(message tea.MouseClickMsg) (tea.Model
 }
 
 func (m ControlPaneModel) updateQuitConfirmationMouseClick(mouse tea.Mouse) (tea.Model, tea.Cmd) {
-	line, ok := m.mouseContentLine(mouse)
+	_, ok := m.mouseContentLine(mouse)
 	if !ok {
 		return m, nil
 	}
-	if clickInText(line, mouse.X, "[ Cancel operation and quit ]") {
+	if m.mouseButtonHit(mouse, "Cancel operation and quit") {
 		return m.updateQuitConfirmation(tea.KeyPressMsg{Code: 'y'})
 	}
-	if clickInText(line, mouse.X, "[ Keep running ]") {
+	if m.mouseButtonHit(mouse, "Keep running") {
 		return m.updateQuitConfirmation(tea.KeyPressMsg{Code: 'n'})
 	}
 	return m, nil
@@ -879,11 +972,11 @@ func (m ControlPaneModel) updateQuitConfirmationMouseClick(mouse tea.Mouse) (tea
 
 func (m ControlPaneModel) mouseContentLine(mouse tea.Mouse) (string, bool) {
 	if m.width < controlPaneMinimumWidth || m.height < controlPaneMinimumHeight ||
-		mouse.X < 2 || mouse.X >= m.width-2 || mouse.Y < 6 || mouse.Y >= m.height-4 {
+		mouse.X < 2 || mouse.X >= m.width-2 || mouse.Y < 6 || mouse.Y >= 6+max(4, m.height-9) {
 		return "", false
 	}
-	rows := max(4, m.height-12)
-	content := m.visibleAreaContent(rows, max(1, m.width-12))
+	rows := max(4, m.height-9)
+	content := m.visibleAreaContent(rows, max(1, m.width-4))
 	lines := strings.Split(ansi.Strip(content), "\n")
 	row := mouse.Y - 6
 	if row < 0 || row >= len(lines) {
@@ -892,27 +985,58 @@ func (m ControlPaneModel) mouseContentLine(mouse tea.Mouse) (string, bool) {
 	return lines[row], true
 }
 
+func (m ControlPaneModel) mouseButtonHit(mouse tea.Mouse, label string) bool {
+	if _, ok := m.mouseContentLine(mouse); !ok {
+		return false
+	}
+	content := m.visibleAreaContent(max(4, m.height-9), max(1, m.width-4))
+	lines := strings.Split(ansi.Strip(content), "\n")
+	row := mouse.Y - 6
+	for candidate := max(0, row-1); candidate <= min(len(lines)-1, row+1); candidate++ {
+		line := lines[candidate]
+		index := strings.Index(line, label)
+		if index < 0 {
+			continue
+		}
+		left := strings.LastIndex(line[:index], "│")
+		rightOffset := strings.Index(line[index+len(label):], "│")
+		if left < 0 || rightOffset < 0 {
+			continue
+		}
+		right := index + len(label) + rightOffset
+		start := 2 + ansi.StringWidth(line[:left])
+		end := 2 + ansi.StringWidth(line[:right]) + 1
+		if mouse.X >= start && mouse.X < end {
+			return true
+		}
+	}
+	return false
+}
+
 func (m ControlPaneModel) updateSelectorMouseClick(mouse tea.Mouse) (tea.Model, tea.Cmd) {
 	line, ok := m.mouseContentLine(mouse)
 	if !ok {
 		return m, nil
 	}
 	s := m.selector
-	if clickInText(line, mouse.X, "Filter:") || strings.Contains(line, "type to filter choices") {
+	if strings.Contains(line, "Filter:") && clickInControlLine(line, mouse.X) {
 		filterIndex := strings.Index(line, "Filter: ")
 		if filterIndex < 0 {
 			return m, nil
 		}
-		inputStart := 2 + ansi.StringWidth(line[:filterIndex+len("Filter: ")]) + 2
+		inputStart := 2 + ansi.StringWidth(line[:filterIndex+len("Filter: ")])
+		if strings.HasPrefix(line[filterIndex+len("Filter: "):], "› ") {
+			inputStart += 2
+		}
 		command := m.setSelectorFocus(selectorFilterFocus)
-		s.filterInput.SetCursor(max(0, mouse.X-inputStart))
+		setInputCursorAt(&s.filterInput, inputStart, mouse.X)
 		return m, command
 	}
-	if clickInText(line, mouse.X, "[ Apply ]") {
+	if m.mouseButtonHit(mouse, "Apply") {
 		m.setSelectorFocus(selectorApplyFocus)
 		return m, m.updateSelector(tea.KeyPressMsg{Code: tea.KeyEnter})
 	}
-	if clickInText(line, mouse.X, "[ Cancel ]") {
+	if m.mouseButtonHit(mouse, "Cancel") {
 		m.setSelectorFocus(selectorCancelFocus)
 		return m, m.updateSelector(tea.KeyPressMsg{Code: tea.KeyEnter})
 	}
@@ -942,10 +1066,10 @@ func (m ControlPaneModel) updatePersistenceMouseClick(mouse tea.Mouse) (tea.Mode
 		return m, nil
 	}
 	if m.persistence.mode == persistenceConfirmOverwrite || m.persistence.mode == persistenceConfirmDiscard {
-		if clickInText(line, mouse.X, "[ Overwrite ]") || clickInText(line, mouse.X, "[ Discard and load ]") {
+		if m.mouseButtonHit(mouse, "Overwrite") || m.mouseButtonHit(mouse, "Discard and load") {
 			return m.updateKey(tea.KeyPressMsg{Code: tea.KeyEnter})
 		}
-		if clickInText(line, mouse.X, "[ Cancel ]") {
+		if m.mouseButtonHit(mouse, "Cancel") {
 			next, command := m.Model.updatePersistence(tea.KeyPressMsg{Code: tea.KeyEscape})
 			m.Model = next.(Model)
 			return m, command
@@ -966,10 +1090,10 @@ func (m ControlPaneModel) updateExportMouseClick(mouse tea.Mouse) (tea.Model, te
 		return m, nil
 	}
 	if m.exportConfirm {
-		if clickInText(line, mouse.X, "[ Overwrite ]") {
+		if m.mouseButtonHit(mouse, "Overwrite") {
 			return m.updateControlPaneExport(tea.KeyPressMsg{Code: 'y'})
 		}
-		if clickInText(line, mouse.X, "[ Cancel ]") {
+		if m.mouseButtonHit(mouse, "Cancel") {
 			return m.updateControlPaneExport(tea.KeyPressMsg{Code: 'n'})
 		}
 		return m, nil
@@ -984,12 +1108,12 @@ func (m ControlPaneModel) updateExportMouseClick(mouse tea.Mouse) (tea.Model, te
 		m.exportFocus = exportHeadersFocus
 		return m.updateControlPaneExport(tea.KeyPressMsg{Code: tea.KeySpace})
 	}
-	if clickInText(line, mouse.X, "[ Export ]") {
+	if m.mouseButtonHit(mouse, "Export") {
 		m.exportInput.Blur()
 		m.exportFocus = exportSaveFocus
 		return m.updateControlPaneExport(tea.KeyPressMsg{Code: tea.KeyEnter})
 	}
-	if clickInText(line, mouse.X, "[ Cancel ]") {
+	if m.mouseButtonHit(mouse, "Cancel") {
 		return m.updateControlPaneExport(tea.KeyPressMsg{Code: tea.KeyEscape})
 	}
 	if !strings.Contains(line, m.exportInput.Prompt) {
@@ -1029,9 +1153,9 @@ func (m ControlPaneModel) clickConfigurationLine(line string, x int) (tea.Model,
 		}
 	}
 	switch {
-	case clickInInput(line, x, "HTTPS URL: "):
+	case clickInInput(line, x, m.input.Prompt):
 		m.setFocus(controlPaneURLFocus)
-		setClickedInputCursor(&m.input, line, x, "HTTPS URL: ")
+		setClickedInputCursor(&m.input, line, x, m.input.Prompt)
 		return m, m.focusCommand()
 	case clickInInput(line, x, m.caInput.Prompt):
 		m.setFocus(controlPaneCAFocus)
@@ -1041,25 +1165,17 @@ func (m ControlPaneModel) clickConfigurationLine(line string, x int) (tea.Model,
 		m.setFocus(controlPaneConfigPathFocus)
 		setClickedInputCursor(&m.persistence.path, line, x, m.persistence.path.Prompt)
 		return m, m.focusCommand()
-	case strings.Contains(line, "Allow legacy TLS 1.0/1.1:") && clickInText(line, x, "No"):
+	case strings.Contains(line, "Allow legacy TLS 1.0/1.1:") && clickInControlLine(line, x):
 		m.setFocus(controlPaneLegacyFocus)
-		m.setPolicyControl(controlPaneLegacyFocus, false)
+		m.togglePolicyControl(controlPaneLegacyFocus)
 		return m, nil
-	case strings.Contains(line, "Allow insecure cipher suites:") && clickInText(line, x, "Yes"):
+	case strings.Contains(line, "Allow insecure cipher suites:") && clickInControlLine(line, x):
 		m.setFocus(controlPaneInsecureFocus)
-		m.setPolicyControl(controlPaneInsecureFocus, true)
+		m.togglePolicyControl(controlPaneInsecureFocus)
 		return m, nil
-	case strings.Contains(line, "Allow insecure cipher suites:") && clickInText(line, x, "No"):
-		m.setFocus(controlPaneInsecureFocus)
-		m.setPolicyControl(controlPaneInsecureFocus, false)
-		return m, nil
-	case strings.Contains(line, "Disable hybrid key exchange:") && clickInText(line, x, "Yes"):
+	case strings.Contains(line, "Disable hybrid key exchange:") && clickInControlLine(line, x):
 		m.setFocus(controlPaneHybridFocus)
-		m.setPolicyControl(controlPaneHybridFocus, true)
-		return m, nil
-	case strings.Contains(line, "Disable hybrid key exchange:") && clickInText(line, x, "No"):
-		m.setFocus(controlPaneHybridFocus)
-		m.setPolicyControl(controlPaneHybridFocus, false)
+		m.togglePolicyControl(controlPaneHybridFocus)
 		return m, nil
 	case clickInInput(line, x, m.tlsInputs[7].Prompt):
 		m.setFocus(controlPaneDiscoveryVersionsFocus)
@@ -1087,13 +1203,23 @@ func (m ControlPaneModel) clickConfigurationLine(line string, x int) (tea.Model,
 		action = controlPaneGroupsFocus
 	case strings.Contains(line, "TLS signature schemes:") && clickInControlLine(line, x):
 		action = controlPaneSignatureFocus
-	case clickInText(line, x, "[ Start "+controlPaneStartLabel(m.configOperation)+" ]"):
+	case clickInText(line, x, "Edit selections (TLS versions)"):
+		action = controlPaneVersionsEditFocus
+	case clickInText(line, x, "Edit selections (cipher suites ≤1.2)"):
+		action = controlPaneCipherEditFocus
+	case clickInText(line, x, "Edit selections (TLS 1.3 cipher suites)"):
+		action = controlPaneTLS13EditFocus
+	case clickInText(line, x, "Edit selections (key exchange groups)"):
+		action = controlPaneGroupsEditFocus
+	case clickInText(line, x, "Edit selections (TLS signature schemes)"):
+		action = controlPaneSignatureEditFocus
+	case clickInText(line, x, "Start "+controlPaneStartLabel(m.configOperation)):
 		action = controlPaneStartFocus
-	case clickInText(line, x, "[ Save configuration ]"):
+	case clickInText(line, x, "Save configuration"):
 		action = controlPaneSaveFocus
-	case clickInText(line, x, "[ Load configuration ]"):
+	case clickInText(line, x, "Load configuration"):
 		action = controlPaneLoadFocus
-	case clickInText(line, x, "[ Replace CA from file ]"):
+	case clickInText(line, x, "Replace CA from file"):
 		action = controlPaneCAReplaceFocus
 	}
 	if action < 0 {
@@ -1142,15 +1268,33 @@ func setClickedInputCursor(input *textinput.Model, line string, x int, prompt st
 	if index < 0 {
 		return
 	}
-	valueStart := 2 + ansi.StringWidth(line[:index+len(prompt)])
-	input.SetCursor(max(0, x-valueStart))
+	setInputCursorAt(input, 2+ansi.StringWidth(line[:index]), x)
+}
+
+func setInputCursorAt(input *textinput.Model, inputStart, x int) {
+	cursor := input.Cursor()
+	if cursor == nil {
+		return
+	}
+	delta := x - inputStart - cursor.X
+	runes := []rune(input.Value())
+	position := input.Position()
+	for delta < 0 && position > 0 {
+		position--
+		delta += max(1, ansi.StringWidth(string(runes[position])))
+	}
+	for delta > 0 && position < len(runes) {
+		delta -= max(1, ansi.StringWidth(string(runes[position])))
+		position++
+	}
+	input.SetCursor(position)
 }
 
 func (m *ControlPaneModel) updateMouseWheel(message tea.MouseWheelMsg) {
 	mouse := message.Mouse()
 	if m.selector != nil || m.persistence.mode != persistenceInactive || m.exporting ||
 		m.reportSearching || m.helpOpen ||
-		mouse.X < 2 || mouse.X >= m.width-2 || mouse.Y < 6 || mouse.Y >= m.height-4 {
+		mouse.X < 2 || mouse.X >= m.width-2 || mouse.Y < 6 || mouse.Y >= 6+max(4, m.height-9) {
 		return
 	}
 	delta := 3
@@ -1163,11 +1307,11 @@ func (m *ControlPaneModel) updateMouseWheel(message tea.MouseWheelMsg) {
 }
 
 func (m *ControlPaneModel) scrollActivePane(delta int) {
-	rows := max(4, m.height-12)
+	rows := max(4, m.height-9)
 	maximum := 0
 	switch m.area {
 	case controlPaneConfig:
-		lines := strings.Split(ansi.Wordwrap(m.configurationContent(), max(1, m.width-12), " "), "\n")
+		lines := strings.Split(ansi.Wordwrap(m.configurationContent(), max(1, m.width-4), " "), "\n")
 		maximum = max(0, len(lines)-rows)
 		m.configScroll = max(0, min(m.configScroll+delta, maximum))
 	case controlPaneExecution:
@@ -1228,7 +1372,7 @@ func (m ControlPaneModel) updateFocusedInput(message tea.Msg) (tea.Model, tea.Cm
 
 func (m ControlPaneModel) moveFocus(backward bool) (tea.Model, tea.Cmd) {
 	fields := m.focusOrder()
-	if !backward && m.focus == controlPaneLoadFocus {
+	if !backward && m.focus == fields[len(fields)-1] {
 		m.tabFocus = true
 		m.tabHeading = m.area
 		m.setFocus(controlPaneTabFocus)
@@ -1252,20 +1396,23 @@ func (m ControlPaneModel) moveFocus(backward bool) (tea.Model, tea.Cmd) {
 
 func (m ControlPaneModel) focusOrder() []int {
 	fields := []int{
-		controlPaneURLFocus, controlPaneMinimumFocus,
-		controlPaneCipherFocus, controlPaneTLS13CipherFocus,
-		controlPaneLegacyFocus, controlPaneInsecureFocus,
-		controlPaneGroupsFocus, controlPaneHybridFocus, controlPaneSignatureFocus, controlPaneTrustFocus,
+		controlPaneOperationFocus, controlPaneBackendFocus,
+		controlPaneURLFocus, controlPaneTrustFocus, controlPaneCAFocus, controlPaneCAReplaceFocus,
+		controlPaneMinimumFocus, controlPaneVersionsEditFocus,
+		controlPaneCipherFocus, controlPaneCipherEditFocus,
+		controlPaneTLS13CipherFocus, controlPaneTLS13EditFocus,
+		controlPaneGroupsFocus, controlPaneGroupsEditFocus,
+		controlPaneSignatureFocus, controlPaneSignatureEditFocus,
 	}
-	fields = append(fields, controlPaneCAFocus, controlPaneCAReplaceFocus)
-	fields = append(fields, controlPaneBackendFocus, controlPaneOperationFocus)
 	if m.configOperation == testconfig.DiscoveryOperation && m.versionMode == "" && m.tlsInputs[7].Value() != "" {
 		fields = append(fields, controlPaneDiscoveryVersionsFocus)
 	}
-	return append(fields, controlPaneStartFocus, controlPaneConfigPathFocus, controlPaneSaveFocus, controlPaneLoadFocus)
+	return append(fields, controlPaneLegacyFocus, controlPaneInsecureFocus, controlPaneHybridFocus,
+		controlPaneConfigPathFocus, controlPaneSaveFocus, controlPaneLoadFocus, controlPaneStartFocus)
 }
 
 func (m *ControlPaneModel) setFocus(focus int) {
+	m.tabFocus = focus == controlPaneTabFocus
 	m.input.Blur()
 	m.caInput.Blur()
 	m.persistence.path.Blur()
@@ -1292,8 +1439,8 @@ func (m *ControlPaneModel) ensureControlFocusVisible() {
 	if m.area != controlPaneConfig || m.width < 1 || m.height < 1 {
 		return
 	}
-	lines := strings.Split(ansi.Wordwrap(m.configurationContent(), max(1, m.width-12), " "), "\n")
-	rows := max(4, m.height-12)
+	lines := strings.Split(ansi.Wordwrap(m.configurationContent(), max(1, m.width-4), " "), "\n")
+	rows := max(4, m.height-9)
 	if len(lines) <= rows {
 		m.configScroll = 0
 		return
@@ -1311,6 +1458,9 @@ func (m *ControlPaneModel) ensureControlFocusVisible() {
 }
 
 func (m ControlPaneModel) focusedControlSpan(lines []string, marker int) int {
+	if isControlButtonFocus(m.focus) {
+		return min(3, len(lines)-marker)
+	}
 	end := marker + 1
 	for end < len(lines) && lines[end] != "" &&
 		!strings.HasPrefix(lines[end], "  ") && !strings.HasPrefix(lines[end], "› ") {
@@ -1343,7 +1493,17 @@ func (m ControlPaneModel) focusedControlLine(lines []string) int {
 	case controlPaneCAFocus:
 		label = "CA PEM file:"
 	case controlPaneCAReplaceFocus:
-		label = "[ Replace CA from file ]"
+		label = "Replace CA from file"
+	case controlPaneVersionsEditFocus:
+		label = "Edit selections (TLS versions)"
+	case controlPaneCipherEditFocus:
+		label = "Edit selections (cipher suites ≤1.2)"
+	case controlPaneTLS13EditFocus:
+		label = "Edit selections (TLS 1.3 cipher suites)"
+	case controlPaneGroupsEditFocus:
+		label = "Edit selections (key exchange groups)"
+	case controlPaneSignatureEditFocus:
+		label = "Edit selections (TLS signature schemes)"
 	case controlPaneConfigPathFocus:
 		label = "Configuration file:"
 	case controlPaneOperationFocus:
@@ -1353,11 +1513,11 @@ func (m ControlPaneModel) focusedControlLine(lines []string) int {
 	case controlPaneTrustFocus:
 		label = "Trust:"
 	case controlPaneStartFocus:
-		label = "[ Start "
+		label = "Start "
 	case controlPaneSaveFocus:
-		label = "[ Save configuration ]"
+		label = "Save configuration"
 	case controlPaneLoadFocus:
-		label = "[ Load configuration ]"
+		label = "Load configuration"
 	case controlPaneDiscoveryVersionsFocus:
 		label = "Discovery versions"
 	}
@@ -1366,6 +1526,9 @@ func (m ControlPaneModel) focusedControlLine(lines []string) int {
 	}
 	for index, line := range lines {
 		if strings.Contains(line, "› ") && strings.Contains(line, label) {
+			if isControlButtonFocus(m.focus) {
+				return max(0, index-1)
+			}
 			return index
 		}
 	}
@@ -1374,8 +1537,8 @@ func (m ControlPaneModel) focusedControlLine(lines []string) int {
 
 func (m *ControlPaneModel) scrollControlPaneToText(text string) {
 	lines := strings.Split(ansi.Strip(ansi.Wordwrap(
-		m.configurationContent(), max(1, m.width-12), " ")), "\n")
-	rows := max(4, m.height-12)
+		m.configurationContent(), max(1, m.width-4), " ")), "\n")
+	rows := max(4, m.height-9)
 	for index, line := range lines {
 		if strings.Contains(line, text) {
 			m.configScroll = max(0, min(index, len(lines)-rows))
@@ -1829,14 +1992,12 @@ func (m ControlPaneModel) View() tea.View {
 		view := tea.NewView(controlPaneStyles.warning.Render(message))
 		view.AltScreen = true
 		view.MouseMode = tea.MouseModeCellMotion
-		return view
+		return controlPaneColorView(view)
 	}
-	visibleRows := max(4, m.height-12)
-	contentWidth := max(1, m.width-12)
-	tabs := controlPaneStyles.panel.Width(m.width - 8).Render(m.tabStrip())
-	content := controlPaneStyles.panel.Width(m.width - 8).
+	visibleRows := max(4, m.height-9)
+	contentWidth := max(1, m.width-4)
+	content := controlPaneStyles.panel.Width(m.width).
 		Render(m.visibleAreaContent(visibleRows, contentWidth))
-	body := tabs + "\n" + content
 	status := m.status
 	if !m.running && m.area == controlPaneConfig {
 		status = fmt.Sprintf("%s • %s", status, controlPaneOperationName(m.configOperation))
@@ -1852,16 +2013,23 @@ func (m ControlPaneModel) View() tea.View {
 	} else if m.trust == trustUnverified {
 		status = "WARNING: Next " + controlPaneOperationName(m.configOperation) + " will be UNVERIFIED"
 	} else if m.result != nil || m.discovery != nil {
-		status += " • Report available (F4)"
+		status += " • " + controlPaneStyles.focused.Render("Report available (F4)")
 	}
+	statusLine := "Status: " + status
+	if m.tabFocus {
+		statusLine = "TABS FOCUSED • Left/Right: choose • Enter: activate"
+	}
+	tabs := "  " + strings.ReplaceAll(m.tabStrip(), "\n", "\n  ")
+	body := controlPaneStyles.focused.Render(" TLS TEST") + "\n" + tabs + "\n" +
+		ansi.Truncate(statusLine, m.width, "…") + "\n" + content
 	if m.area == controlPaneReport && !m.exporting && !m.helpOpen && !m.quitConfirm && !m.quitPending {
 		lines := m.reportLines()
-		rows := max(4, m.height-12)
+		rows := max(4, m.height-9)
 		start := min(m.reportScroll, max(0, len(lines)-rows))
 		end := min(start+rows, len(lines))
 		message := "No report available to search yet."
 		if m.result != nil || m.discovery != nil {
-			message = "[Search reports /] • [Clear search c] • n/p: next/previous • Tab: export"
+			message = "[Search reports /] • [Clear search c] • n/p: next/previous • Tab: focus"
 		}
 		if m.reportSearching {
 			message = m.reportSearchInput.View() + " • [Clear search c] • Enter: find; Esc: leave"
@@ -1869,10 +2037,7 @@ func (m ControlPaneModel) View() tea.View {
 			message = "[Search reports /] • [Clear search c] • " + m.reportSearchMessage
 		}
 		footer := []string{
-			"Status: " + status,
-			"F2/F3/F4: tabs • Left/Right: section • Up/Down: scroll",
-			fmt.Sprintf("Ctrl+U/D: scroll • %s • Report lines %d–%d/%d",
-				m.quitInstruction(), start+1, end, len(lines)),
+			fmt.Sprintf("F2/F3/F4: tabs • Report lines %d–%d/%d • F1: help", start+1, end, len(lines)),
 			message,
 		}
 		for i := range footer {
@@ -1881,55 +2046,58 @@ func (m ControlPaneModel) View() tea.View {
 		view := tea.NewView(body + "\n" + strings.Join(footer, "\n"))
 		if m.reportSearching {
 			if cursor := m.reportSearchInput.Cursor(); cursor != nil {
-				cursor.Position.Y = strings.Count(body, "\n") + 4
+				cursor.Position.Y = strings.Count(body, "\n") + 2
 				view.Cursor = cursor
 			}
 		}
 		view.AltScreen = true
 		view.MouseMode = tea.MouseModeCellMotion
-		return view
+		return controlPaneColorView(view)
 	}
-	areaHelp := "Tab/Shift+Tab or Up/Down: controls"
-	scrollHelp := "Ctrl+U/D: report scroll"
+	areaHelp := "Tab/Shift+Tab: focus • Enter: action • F1: help • Ctrl+C: quit"
+	if m.area == controlPaneConfig && !m.running && isTextInputFocus(m.focus) &&
+		m.selector == nil && m.persistence.mode == persistenceInactive {
+		areaHelp = "Tab/Shift+Tab: focus • Left/Right: text editing • F1: help"
+	}
+	if m.area == controlPaneConfig && m.selector != nil {
+		areaHelp = "Tab: focus • Arrows: move • Space: toggle • Esc: cancel"
+	} else if m.area == controlPaneConfig && !m.running {
+		if _, ok := offerKindForFocus(m.focus); ok {
+			areaHelp = "Left/Right or Enter/Space: mode • Tab: edit action • F1: help"
+		} else if isPolicyControlFocus(m.focus) {
+			areaHelp = "Space/Enter: toggle • Tab: next • F1: help"
+		}
+	}
 	if m.area == controlPaneExecution {
-		areaHelp = "Up/Down, PgUp/PgDn: event history"
-		scrollHelp = "F: Follow latest • Wheel: scroll events"
+		areaHelp = "Up/Down: events • F: follow • Ctrl+X: cancel • F1: help"
 	}
 	if m.area == controlPaneReport {
-		scrollHelp = ""
 		if m.exporting {
-			areaHelp = "Ctrl+G: cancel export"
+			areaHelp = "Tab: focus • Space: select • Enter: action • Esc: cancel"
 		} else {
-			areaHelp = "Up/Down: scroll • Left/Right: section • Space: collapse • /: search • n/p: matches"
-			if m.result != nil || m.discovery != nil {
-				areaHelp += " • Tab: export"
-			}
+			areaHelp = "Arrows/Tab: sections • Enter: expand • PgUp/PgDn: scroll • /: search"
 		}
 	}
 	if m.area == controlPaneConfig && m.running {
 		areaHelp = "Run active: config edits and Save/Load are locked"
 	}
-	footer := fmt.Sprintf(
-		"Status: %s\nF2/F3/F4: tabs • Tab/Shift+Tab: focus • %s\nEnter: action • Left/Right: text editing • %s\nCtrl+X: cancel • Space: groups • Enter: select/start • Ctrl+T: trust\n%s",
-		status,
-		areaHelp,
-		m.quitInstruction(),
-		scrollHelp,
-	)
-	if m.exporting {
-		footer = fmt.Sprintf("Status: %s\nTab/Shift+Tab: focus • Space: select • Enter: action\nEsc/Ctrl+G: cancel • Privacy options reset each export", status)
-	}
+	footer := areaHelp + "\nF2/F3/F4: tabs • F1: help"
 	if m.quitConfirm {
 		footer = "Confirm quit: Enter/Y cancels the active operation and quits when it returns • Esc/N keeps it running."
 	} else if m.quitPending {
 		footer = "Cancellation requested; waiting for active operation cleanup before quitting."
 	}
 	if m.tabFocus {
-		footer = strings.Replace(footer, "F2/F3/F4: tabs", "TABS FOCUSED • Left/Right: choose • Enter: activate", 1)
+		footer = "TABS FOCUSED • Left/Right: choose • Enter: activate\nTab: controls • F2/F3/F4: tabs • F1: help"
 	}
 	if m.helpOpen {
-		footer = fmt.Sprintf("Status: %s\nShortcut help is open • Esc closes help • Tabs and underlying controls are suspended", status)
+		footer = "Shortcut help is open • Esc closes help"
 	}
+	footerLines := strings.Split(footer, "\n")
+	for i := range footerLines {
+		footerLines[i] = ansi.Truncate(footerLines[i], m.width, "…")
+	}
+	footer = strings.Join(footerLines, "\n")
 	view := tea.NewView(body + "\n" + footer)
 	view.AltScreen = true
 	view.MouseMode = tea.MouseModeCellMotion
@@ -1940,6 +2108,58 @@ func (m ControlPaneModel) View() tea.View {
 			cursor.Position.Y += 7
 			view.Cursor = cursor
 		}
+	} else if m.area == controlPaneConfig {
+		view.Cursor = m.configurationCursor()
+	}
+	return controlPaneColorView(view)
+}
+
+func (m ControlPaneModel) configurationCursor() *tea.Cursor {
+	if m.running || m.tabFocus || m.helpOpen || m.quitConfirm || m.quitPending {
+		return nil
+	}
+	var input textinput.Model
+	var prompt string
+	switch {
+	case m.selector != nil:
+		if m.selector.focus != selectorFilterFocus {
+			return nil
+		}
+		input = m.selector.filterInput
+		prompt = ansi.Strip(input.View())
+	case m.persistence.mode == persistenceSavePath || m.persistence.mode == persistenceLoadPath:
+		input, prompt = m.persistence.path, m.persistence.path.Prompt
+	case m.persistence.mode != persistenceInactive:
+		return nil
+	case m.focus == controlPaneURLFocus:
+		input, prompt = m.input, m.input.Prompt
+	case m.focus == controlPaneCAFocus:
+		input, prompt = m.caInput, m.caInput.Prompt
+	case m.focus == controlPaneConfigPathFocus:
+		input, prompt = m.persistence.path, m.persistence.path.Prompt
+	case m.focus == controlPaneDiscoveryVersionsFocus:
+		input, prompt = m.tlsInputs[7], m.tlsInputs[7].Prompt
+	default:
+		return nil
+	}
+	cursor := input.Cursor()
+	if cursor == nil || prompt == "" {
+		return nil
+	}
+	content := m.visibleAreaContent(max(4, m.height-9), max(1, m.width-4))
+	for row, line := range strings.Split(ansi.Strip(content), "\n") {
+		if index := strings.Index(line, prompt); index >= 0 {
+			cursor.X += 2 + ansi.StringWidth(line[:index])
+			cursor.Y += 6 + row
+			return cursor
+		}
+	}
+	return nil
+}
+
+func controlPaneColorView(view tea.View) tea.View {
+	if os.Getenv("NO_COLOR") != "" || os.Getenv("TERM") == "dumb" {
+		view.Content = ansi.Strip(view.Content)
 	}
 	return view
 }
@@ -1952,7 +2172,8 @@ func (m ControlPaneModel) quitInstruction() string {
 }
 
 func (m ControlPaneModel) tabStrip() string {
-	return lipgloss.JoinHorizontal(lipgloss.Top, m.renderedTabs()...)
+	tabs := m.renderedTabs()
+	return lipgloss.JoinHorizontal(lipgloss.Top, tabs[0], " ", tabs[1], " ", tabs[2])
 }
 
 func (m ControlPaneModel) renderedTabs() []string {
@@ -1970,7 +2191,8 @@ func (m ControlPaneModel) renderedTabs() []string {
 			label = fmt.Sprintf("> %s %s %s", marker, keys[index], name)
 			style = controlPaneStyles.tabFocus
 		} else if index == m.area {
-			style = style.Bold(true).Foreground(lipgloss.Color("6"))
+			style = style.Bold(true).Foreground(lipgloss.Color("#67e8f9")).
+				BorderForeground(lipgloss.Color("#67e8f9"))
 		}
 		tabs = append(tabs, style.Render(label))
 	}
@@ -1993,7 +2215,7 @@ func (m ControlPaneModel) visibleAreaContent(rows, contentWidth int) string {
 			content = m.executionContent()
 		case controlPaneReport:
 			if m.exporting {
-				content = m.exportContent()
+				content = m.Model.exportContentWithActions(true)
 			} else {
 				content = m.reportContent()
 			}
@@ -2047,8 +2269,9 @@ func (m ControlPaneModel) helpContent() string {
 		out.WriteString("Execution: Up/Down, PgUp/PgDn or wheel scrolls events; F follows latest\n")
 		out.WriteString("Cancel or Ctrl+X cancels either operation; F2/F4 navigates while it runs\n")
 	case controlPaneReport:
-		out.WriteString("Report: Up/Down scrolls • Left/Right changes section • Space/Enter collapses\n")
-		out.WriteString("/: search • n/p: next/previous match • c: clear search • Tab focuses export • Enter exports\n")
+		out.WriteString("Report: arrows or Tab select sections • Space/Enter expands or collapses\n")
+		out.WriteString("PgUp/PgDn, Ctrl+U/D or wheel scroll • /: search • n/p: next/previous • c: clear\n")
+		out.WriteString("Tab after the last section focuses export • Enter exports\n")
 	}
 	out.WriteString("\nEsc: close help. Focus and report state are retained.")
 	return out.String()
@@ -2060,19 +2283,19 @@ func (m ControlPaneModel) quitConfirmationContent() string {
 	out.WriteString("\n\n")
 	out.WriteString("Quitting will request cancellation and wait for the service to return.\n")
 	out.WriteString("The actual terminal outcome is retained until cleanup finishes.\n\n")
-	out.WriteString("[ Cancel operation and quit ]    [ Keep running ]")
+	writeControlButtonPair(&out, false, "Cancel operation and quit", false, "Keep running")
 	return out.String()
 }
 
 func (m ControlPaneModel) maximumReportScroll() int {
-	rows := max(4, m.height-12)
+	rows := max(4, m.height-9)
 	return max(0, len(m.reportLines())-rows)
 }
 
 func (m ControlPaneModel) reportLines() []string {
 	content := m.reportContent()
 	if m.width > 0 {
-		content = ansi.Wordwrap(content, max(1, m.width-31), " ")
+		content = ansi.Wordwrap(content, max(1, m.width-4), " ")
 	}
 	return strings.Split(content, "\n")
 }
@@ -2083,11 +2306,12 @@ func (m ControlPaneModel) configurationContent() string {
 	}
 	var out strings.Builder
 	fmt.Fprintf(&out, "%s\n", controlPaneStyles.title.Render("Configuration — "+controlPaneOperationName(m.configOperation)))
+	m.writeConfigurationHeading(&out, "Test / target")
 	writeControlField(&out, m.focus == controlPaneOperationFocus,
-		"Operation: "+controlPaneOperationName(m.configOperation)+" (←/→ or Enter to change)")
+		fmt.Sprintf("%-*s%s (←/→ or Enter to change)", controlPaneLabelWidth, "Operation:", controlPaneOperationName(m.configOperation)))
 	fmt.Fprintf(&out, "  %s\n", controlPaneOperationDescription(m.configOperation))
 	writeControlField(&out, m.focus == controlPaneBackendFocus,
-		"Backend: "+string(httpscheck.SelectedBackend(m.backend))+" (←/→ or Enter to change)")
+		fmt.Sprintf("%-*s%s (←/→ or Enter to change)", controlPaneLabelWidth, "Backend:", httpscheck.SelectedBackend(m.backend)))
 	fmt.Fprintf(&out, "  %s\n", controlPaneBackendDescription())
 	if m.running {
 		out.WriteString("Run in progress: configuration edits and Save/Load are locked until completion.\n")
@@ -2099,14 +2323,14 @@ func (m ControlPaneModel) configurationContent() string {
 			out.WriteString("OpenSSL supports default offers and configured trust; HTTPS is HTTP/1.1 only.\n")
 		}
 	}
-	out.WriteString("\n")
-	trust := "Trust: " + m.trust.String()
+	writeControlField(&out, m.focus == controlPaneURLFocus, m.input.View())
+	m.writeConfigurationHeading(&out, "Trust")
+	trust := fmt.Sprintf("%-*s%s", controlPaneLabelWidth, "Trust:", m.trust.String())
 	if m.focus == controlPaneTrustFocus {
 		trust += " (←/→ or Enter to change)"
 	}
-	writeControlField(&out, m.focus == controlPaneURLFocus, m.input.View())
 	writeControlField(&out, m.focus == controlPaneTrustFocus, trust)
-	fmt.Fprintf(&out, "  %s\n  %s\n", controlPaneTrustDescription(m.trust), m.caMaterialStatus())
+	fmt.Fprintf(&out, "  %s\n", controlPaneTrustDescription(m.trust))
 	if m.trust == trustUnverified {
 		fmt.Fprintf(&out, "\nWARNING: The next %s will be UNVERIFIED; certificate and hostname checks are disabled.",
 			controlPaneOperationName(m.configOperation))
@@ -2114,56 +2338,6 @@ func (m ControlPaneModel) configurationContent() string {
 	if m.validation != "" && m.focus != controlPaneStartFocus {
 		out.WriteString("\n")
 		out.WriteString(controlPaneStyles.warning.Render("Input error: " + m.validation))
-	}
-	out.WriteString("\n\n")
-	mode := m.offerMode("versions")
-	selections := m.versionSelections
-	if m.versionMode == "" && (m.tlsInputs[0].Value() != "" || m.tlsInputs[1].Value() != "") {
-		selections = m.tlsInputs[0].Value() + "–" + m.tlsInputs[1].Value()
-	}
-	writeControlField(&out, m.focus == controlPaneMinimumFocus,
-		fmt.Sprintf("TLS versions: %s", m.offerModeControls(mode, offerSelectionSummary(selections))))
-	if problem := m.versionCategoryStatus(); problem != "" {
-		fmt.Fprintf(&out, "  TLS versions: %s\n", problem)
-	}
-	tls13Mode := m.offerMode("tls13-cipher-suites")
-	tls13Selections := offerSelectionSummary(m.tls13CipherSuites)
-	writeControlField(&out, m.focus == controlPaneTLS13CipherFocus,
-		fmt.Sprintf("TLS 1.3 cipher suites: %s", m.offerModeControls(tls13Mode, tls13Selections)))
-	if problem := m.tls13CipherSuiteCategoryStatus(); problem != "" {
-		fmt.Fprintf(&out, "  TLS 1.3 cipher suites: %s\n", problem)
-	}
-	cipherSelections := offerSelectionSummary(m.tlsInputs[2].Value())
-	writeControlField(&out, m.focus == controlPaneCipherFocus,
-		fmt.Sprintf("Cipher suites ≤1.2: %s",
-			m.offerModeControls(m.offerMode("cipher"), cipherSelections)))
-	if problem := m.cipherCategoryStatus(); problem != "" {
-		fmt.Fprintf(&out, "  Cipher suites: %s\n", problem)
-	}
-	writeControlField(&out, m.focus == controlPaneLegacyFocus,
-		policyControlText("Allow legacy TLS 1.0/1.1:", m.tlsInputs[3].Value(),
-			"effective gate for legacy versions and insecure suites"))
-	writeControlField(&out, m.focus == controlPaneInsecureFocus,
-		policyControlText("Allow insecure cipher suites:", m.tlsInputs[4].Value(),
-			"stored separately; current execution gates use via legacy policy"))
-	writeControlField(&out, m.focus == controlPaneGroupsFocus,
-		fmt.Sprintf("Key exchange groups: %s",
-			m.offerModeControls(m.offerMode("groups"), offerSelectionSummary(m.offerSelections("groups")))))
-	if problem := m.groupCategoryStatus(); problem != "" {
-		fmt.Fprintf(&out, "  Key exchange groups: %s\n", problem)
-	}
-	writeControlField(&out, m.focus == controlPaneHybridFocus,
-		policyControlText("Disable hybrid key exchange:", m.tlsInputs[6].Value(),
-			"retained when inactive; conflicts with selected hybrid groups"))
-	writeControlField(&out, m.focus == controlPaneSignatureFocus,
-		fmt.Sprintf("TLS signature schemes: %s",
-			m.offerModeControls(m.offerMode("signatures"), offerSelectionSummary(m.offerSelections("signatures")))))
-	if problem := m.signatureCategoryStatus(); problem != "" {
-		fmt.Fprintf(&out, "  TLS signature schemes: %s\n", problem)
-	}
-	if m.configOperation == testconfig.DiscoveryOperation && m.versionMode == "" && m.tlsInputs[7].Value() != "" {
-		writeControlField(&out, m.focus == controlPaneDiscoveryVersionsFocus, m.tlsInputs[7].View())
-		out.WriteString("Discovery TLS versions must be explicit and inside the selected TLS range.\n")
 	}
 	if m.hasEmbeddedCA {
 		if m.caSource == "" {
@@ -2174,23 +2348,78 @@ func (m ControlPaneModel) configurationContent() string {
 	} else if strings.TrimSpace(m.caInput.Value()) != "" {
 		out.WriteString("CA material: file path pending; read on Save or Replace, and on Start when active")
 	} else {
-		out.WriteString("CA material: none selected")
+		out.WriteString("No custom CA source or embedded material is selected")
 	}
 	if !m.trust.usesCA() {
 		out.WriteString(" (inactive under current trust policy)")
 	}
 	out.WriteString(". Saved configurations embed CA material.\n")
 	writeControlField(&out, m.focus == controlPaneCAFocus, m.caInput.View())
-	writeControlButton(&out, m.focus == controlPaneCAReplaceFocus, "[ Replace CA from file ]")
+	writeControlButton(&out, m.focus == controlPaneCAReplaceFocus, "Replace CA from file")
 	if m.caStatus != "" {
 		fmt.Fprintf(&out, "%s\n", m.caStatus)
 	}
+	m.writeConfigurationHeading(&out, "TLS offers")
+	mode := m.offerMode("versions")
+	selections := m.versionSelections
+	if m.versionMode == "" && (m.tlsInputs[0].Value() != "" || m.tlsInputs[1].Value() != "") {
+		selections = m.tlsInputs[0].Value() + "–" + m.tlsInputs[1].Value()
+	}
+	writeControlField(&out, m.focus == controlPaneMinimumFocus,
+		fmt.Sprintf("TLS versions: %s", m.offerModeControls(mode, offerSelectionSummary(selections))))
+	writeControlButton(&out, m.focus == controlPaneVersionsEditFocus, "Edit selections (TLS versions)")
+	if problem := m.versionCategoryStatus(); problem != "" {
+		fmt.Fprintf(&out, "  TLS versions: %s\n", problem)
+	}
+	cipherSelections := offerSelectionSummary(m.tlsInputs[2].Value())
+	writeControlField(&out, m.focus == controlPaneCipherFocus,
+		fmt.Sprintf("Cipher suites ≤1.2: %s",
+			m.offerModeControls(m.offerMode("cipher"), cipherSelections)))
+	writeControlButton(&out, m.focus == controlPaneCipherEditFocus, "Edit selections (cipher suites ≤1.2)")
+	if problem := m.cipherCategoryStatus(); problem != "" {
+		fmt.Fprintf(&out, "  Cipher suites: %s\n", problem)
+	}
+	tls13Mode := m.offerMode("tls13-cipher-suites")
+	tls13Selections := offerSelectionSummary(m.tls13CipherSuites)
+	writeControlField(&out, m.focus == controlPaneTLS13CipherFocus,
+		fmt.Sprintf("TLS 1.3 cipher suites: %s", m.offerModeControls(tls13Mode, tls13Selections)))
+	writeControlButton(&out, m.focus == controlPaneTLS13EditFocus, "Edit selections (TLS 1.3 cipher suites)")
+	if problem := m.tls13CipherSuiteCategoryStatus(); problem != "" {
+		fmt.Fprintf(&out, "  TLS 1.3 cipher suites: %s\n", problem)
+	}
+	writeControlField(&out, m.focus == controlPaneGroupsFocus,
+		fmt.Sprintf("Key exchange groups: %s",
+			m.offerModeControls(m.offerMode("groups"), offerSelectionSummary(m.offerSelections("groups")))))
+	writeControlButton(&out, m.focus == controlPaneGroupsEditFocus, "Edit selections (key exchange groups)")
+	if problem := m.groupCategoryStatus(); problem != "" {
+		fmt.Fprintf(&out, "  Key exchange groups: %s\n", problem)
+	}
+	writeControlField(&out, m.focus == controlPaneSignatureFocus,
+		fmt.Sprintf("TLS signature schemes: %s",
+			m.offerModeControls(m.offerMode("signatures"), offerSelectionSummary(m.offerSelections("signatures")))))
+	writeControlButton(&out, m.focus == controlPaneSignatureEditFocus, "Edit selections (TLS signature schemes)")
+	if problem := m.signatureCategoryStatus(); problem != "" {
+		fmt.Fprintf(&out, "  TLS signature schemes: %s\n", problem)
+	}
+	if m.configOperation == testconfig.DiscoveryOperation && m.versionMode == "" && m.tlsInputs[7].Value() != "" {
+		writeControlField(&out, m.focus == controlPaneDiscoveryVersionsFocus, m.tlsInputs[7].View())
+		out.WriteString("Discovery TLS versions must be explicit and inside the selected TLS range.\n")
+	}
+	m.writeConfigurationHeading(&out, "Policy options")
+	writeControlField(&out, m.focus == controlPaneLegacyFocus,
+		policyControlText("Allow legacy TLS 1.0/1.1:", m.tlsInputs[3].Value(),
+			"effective gate for legacy versions and insecure suites"))
+	writeControlField(&out, m.focus == controlPaneInsecureFocus,
+		policyControlText("Allow insecure cipher suites:", m.tlsInputs[4].Value(),
+			"stored separately; current execution gates use via legacy policy"))
+	writeControlField(&out, m.focus == controlPaneHybridFocus,
+		policyControlText("Disable hybrid key exchange:", m.tlsInputs[6].Value(),
+			"retained when inactive; conflicts with selected hybrid groups"))
 	out.WriteString("\nGo HTTPS requires contiguous versions; discovery probes exact versions. SSL is unsupported.")
-	out.WriteString("\nLegacy TLS/insecure suites need opt-in; local policy applies. Go cannot set exact TLS 1.3 suites.")
-	out.WriteString("\nTab/Up/Down move focus; Left/Right changes offers/policies; Enter edits; Space toggles policies.")
 	if m.catalog {
 		writeTLSControls(&out, m.tlsInputs, true, m.catalogPage)
 	}
+	m.writeConfigurationHeading(&out, "Configuration / actions")
 	if m.validation != "" && m.focus == controlPaneStartFocus {
 		out.WriteByte('\n')
 		out.WriteString(controlPaneStyles.warning.Render("Input error: " + m.validation))
@@ -2210,14 +2439,12 @@ func (m ControlPaneModel) configurationContent() string {
 		out.WriteString(" to test selected combinations; no HTTP request. Run only on systems you own or are authorized to assess, keep scope limited, and consider rate and impact.\n")
 	}
 	if m.running {
-		writeLockedControlButton(&out, "[ Start "+controlPaneStartLabel(m.configOperation)+" ]")
 		fmt.Fprintf(&out, "Configuration file: %s (locked: operation active)\n",
 			m.persistence.path.Value())
-		writeLockedControlButton(&out, "[ Save configuration ]")
-		writeLockedControlButton(&out, "[ Load configuration ]")
+		writeLockedControlButton(&out, "Save configuration")
+		writeLockedControlButton(&out, "Load configuration")
+		writeLockedControlButton(&out, "Start "+controlPaneStartLabel(m.configOperation))
 	} else {
-		writeControlButton(&out, m.focus == controlPaneStartFocus,
-			"[ Start "+controlPaneStartLabel(m.configOperation)+" ]")
 		writeControlField(&out, m.focus == controlPaneConfigPathFocus, m.persistence.path.View())
 		if m.persistence.status != "" && m.persistence.mode == persistenceInactive {
 			fmt.Fprintf(&out, "Configuration result: %s\n", m.persistence.status)
@@ -2231,17 +2458,24 @@ func (m ControlPaneModel) configurationContent() string {
 			out.WriteString(" (modified)")
 		}
 		out.WriteByte('\n')
-		writeControlButton(&out, m.focus == controlPaneSaveFocus, "[ Save configuration ]")
-		writeControlButton(&out, m.focus == controlPaneLoadFocus, "[ Load configuration ]")
+		writeControlButtonPair(&out, m.focus == controlPaneSaveFocus, "Save configuration",
+			m.focus == controlPaneLoadFocus, "Load configuration")
+		writeControlButton(&out, m.focus == controlPaneStartFocus, "Start "+controlPaneStartLabel(m.configOperation))
 	}
 	return out.String()
+}
+
+func (m ControlPaneModel) writeConfigurationHeading(out *strings.Builder, title string) {
+	rule := strings.Repeat("─", max(10, m.width-4))
+	fmt.Fprintf(out, "\n%s\n%s\n", controlPaneStyles.title.Render(title),
+		lipgloss.NewStyle().Foreground(lipgloss.Color("#7c93b5")).Render(rule))
 }
 
 func (m ControlPaneModel) persistenceContent() string {
 	var out strings.Builder
 	out.WriteString(controlPaneStyles.title.Render("Configuration"))
 	out.WriteString("\n\n")
-	out.WriteString(m.persistenceView())
+	out.WriteString(m.persistenceViewWithActions(true))
 	return out.String()
 }
 
@@ -2249,18 +2483,38 @@ func writeControlField(out *strings.Builder, focused bool, value string) {
 	marker := "  "
 	if focused {
 		marker = "› "
+		value = controlPaneStyles.focused.Render(marker + value)
+		marker = ""
 	}
 	fmt.Fprintf(out, "%s%s\n", marker, value)
 }
 
 func writeControlButton(out *strings.Builder, focused bool, label string) {
-	marker := "  "
+	rendered := strings.ReplaceAll(renderControlButton(focused, label), "\n", "\n  ")
+	fmt.Fprintf(out, "  %s\n", rendered)
+}
+
+func writeControlButtonPair(out *strings.Builder, firstFocused bool, first string, secondFocused bool, second string) {
+	row := lipgloss.JoinHorizontal(lipgloss.Top, renderControlButton(firstFocused, first),
+		" ", renderControlButton(secondFocused, second))
+	fmt.Fprintf(out, "  %s\n", strings.ReplaceAll(row, "\n", "\n  "))
+}
+
+func renderControlButton(focused bool, label string) string {
 	style := controlPaneStyles.button
+	if strings.HasPrefix(label, "Start ") {
+		style = style.Bold(true).Foreground(lipgloss.Color("#67e8f9")).
+			BorderForeground(lipgloss.Color("#67e8f9"))
+	} else if strings.HasPrefix(label, "Cancel operation") || label == "Overwrite" || label == "Discard and load" {
+		style = style.Foreground(lipgloss.Color("#fca5a5")).
+			BorderForeground(lipgloss.Color("#f87171"))
+	}
 	if focused {
 		label = "› " + label
-		style = style.Foreground(lipgloss.Color("14"))
+		style = style.Bold(true).Foreground(lipgloss.Color("#a5f3fc")).
+			BorderForeground(lipgloss.Color("#67e8f9"))
 	}
-	fmt.Fprintf(out, "%s%s\n", marker, style.Render(label))
+	return style.Render(label)
 }
 
 func writeLockedControlButton(out *strings.Builder, label string) {
@@ -2279,15 +2533,43 @@ func (m ControlPaneModel) reportContent() string {
 		out.WriteString(controlPaneStyles.title.Render("Report"))
 	}
 	out.WriteString("\n\n")
-	if m.discovery != nil {
-		fmt.Fprintf(&out, "Outcome: %s\nTarget: %s\nBackend: %s\nTest type: Server capability discovery\n",
-			controlPaneDiscoveryStatus(*m.discovery), m.reportURL, httpscheck.SelectedBackend(m.discoveryConfig.Config.Backend))
-		if m.runUnverified || m.discoveryConfig.Config.SkipVerification {
-			out.WriteString(controlPaneStyles.warning.Render("!!! UNVERIFIED: certificate and hostname verification were disabled !!!\n"))
-		}
+	if m.result == nil && m.discovery == nil {
 		if m.exportMessage != "" {
 			fmt.Fprintf(&out, "%s\n", m.exportMessage)
 		}
+		if m.running {
+			if m.configOperation == testconfig.DiscoveryOperation {
+				out.WriteString("Server capability discovery report pending — waiting for the current run to return. No observations are streamed.")
+			} else {
+				out.WriteString("HTTPS test report pending — waiting for the active run to return.")
+			}
+			return out.String()
+		}
+		if m.configOperation == testconfig.DiscoveryOperation {
+			out.WriteString("No server capability discovery report yet. Configure discovery and activate Start.")
+			return out.String()
+		}
+		out.WriteString("No HTTPS test report yet. Configure a URL and activate Start.")
+		return out.String()
+	}
+	if m.runUnverified || m.discovery != nil && m.discoveryConfig.Config.SkipVerification ||
+		m.result != nil && m.result.Verification.Status == httpscheck.StatusUnverified {
+		out.WriteString(controlPaneStyles.warning.Render("!!! UNVERIFIED: certificate and hostname verification were disabled !!!\n"))
+	}
+	m.writeReportSections(&out)
+	out.WriteByte('\n')
+	if m.exportMessage != "" {
+		fmt.Fprintf(&out, "%s\n", m.exportMessage)
+	}
+	writeReportExportAction(&out, m.reportExportFocused)
+	return out.String()
+}
+
+func (m ControlPaneModel) reportOutcomeSummary() string {
+	var out strings.Builder
+	if m.discovery != nil {
+		fmt.Fprintf(&out, "Outcome: %s\nTarget: %s\nBackend: %s\nTest type: Server capability discovery\n",
+			controlPaneDiscoveryStatus(*m.discovery), m.reportURL, httpscheck.SelectedBackend(m.discoveryConfig.Config.Backend))
 		fmt.Fprintf(&out, "Requested TLS: %s; TLS 1.0–1.2 ciphers: %s; TLS 1.3 ciphers: %s\n",
 			requestedTLSVersions(m.discoveryConfig.Config.TLS),
 			requestedCipherSuites(m.discoveryConfig.Config.TLS.CipherSuites),
@@ -2307,8 +2589,6 @@ func (m ControlPaneModel) reportContent() string {
 		}
 		fmt.Fprintf(&out, "Requested discovery TLS versions: %s\n", strings.Join(versions, ", "))
 		fmt.Fprintf(&out, "Trust policy: %s\n", trustForConfig(m.discoveryConfig.Config))
-		writeReportExportAction(&out, m.reportExportFocused)
-		out.WriteByte('\n')
 		fmt.Fprintf(&out, "Completed observations: %d\n", len(m.discovery.Observations))
 		if m.discovery.Stopped != "" {
 			out.WriteString("Incomplete discovery: untested combinations remain unknown.\n")
@@ -2316,27 +2596,10 @@ func (m ControlPaneModel) reportContent() string {
 				out.WriteString("Partial results: completed observations are retained.\n")
 			}
 		}
-		m.writeReportSections(&out)
 		return out.String()
 	}
 	if m.result == nil {
-		if m.exportMessage != "" {
-			fmt.Fprintf(&out, "%s\n", m.exportMessage)
-		}
-		if m.running {
-			if m.configOperation == testconfig.DiscoveryOperation {
-				out.WriteString("Server capability discovery report pending — waiting for the current run to return. No observations are streamed.")
-			} else {
-				out.WriteString("HTTPS test report pending — waiting for the active run to return.")
-			}
-			return out.String()
-		}
-		if m.configOperation == testconfig.DiscoveryOperation {
-			out.WriteString("No server capability discovery report yet. Configure discovery and activate Start.")
-			return out.String()
-		}
-		out.WriteString("No HTTPS test report yet. Configure a URL and activate Start.")
-		return out.String()
+		return ""
 	}
 	if m.result.Failure != nil {
 		fmt.Fprintf(&out, "Outcome: HTTPS test failed at %s stage\nReason: %s\n", m.result.Failure.Stage, m.result.Failure.Message)
@@ -2358,23 +2621,11 @@ func (m ControlPaneModel) reportContent() string {
 	fmt.Fprintf(&out, "Group: %s; ALPN: %s\n",
 		observedReportValue(m.result.TLS.NegotiatedGroup),
 		observedReportValueOrLegacy(m.result.TLS.ALPNObservation, m.result.TLS.ALPN))
-	if m.runUnverified || m.result.Verification.Status == httpscheck.StatusUnverified {
-		out.WriteString(controlPaneStyles.warning.Render("!!! UNVERIFIED: certificate and hostname verification were disabled !!!\n"))
-	}
-	if m.exportMessage != "" {
-		fmt.Fprintf(&out, "%s\n", m.exportMessage)
-	}
-	writeReportExportAction(&out, m.reportExportFocused)
-	m.writeReportSections(&out)
 	return out.String()
 }
 
 func writeReportExportAction(out *strings.Builder, focused bool) {
-	marker := "  "
-	if focused {
-		marker = "› "
-	}
-	fmt.Fprintf(out, "%s[ Export Markdown ] (Tab focuses; Enter opens)\n", marker)
+	writeControlButton(out, focused, "Export Markdown")
 }
 
 func (m ControlPaneModel) startControlPaneExport() (tea.Model, tea.Cmd) {
@@ -2383,7 +2634,7 @@ func (m ControlPaneModel) startControlPaneExport() (tea.Model, tea.Cmd) {
 	}
 	next, command := m.Model.startExport()
 	m.Model = next.(Model)
-	m.exportInput.SetVirtualCursor(false)
+	styleControlInput(&m.exportInput)
 	m.exportInput.SetWidth(max(10, m.width-36))
 	m.reportScroll = 0
 	return m, command

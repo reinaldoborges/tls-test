@@ -80,6 +80,10 @@ func TestControlPaneDiscoveryReportIncludesCompleteObservations(t *testing.T) {
 	model, command := pressControlPaneKey(t, model, tea.KeyPressMsg{Code: tea.KeyEnter})
 	model, _ = applyControlPaneCommand(t, model, command)
 	model, _ = pressControlPaneKey(t, model, tea.KeyPressMsg{Code: tea.KeyF4})
+	model = expandReportSection(t, model, "Outcome")
+	model = expandReportSection(t, model, "Discovery")
+	model = expandReportSection(t, model, "Attempt 1: accepted")
+	model.reportScroll = 0
 
 	view := model.View().Content
 	for model.reportScroll < model.maximumReportScroll() {
@@ -100,7 +104,7 @@ func TestControlPaneDiscoveryReportIncludesCompleteObservations(t *testing.T) {
 		}
 	}
 	sections := model.reportSections()
-	if len(sections) < 2 || !strings.Contains(sections[1].body, "Suite hash: SHA-256 (TLS 1.3 HKDF and transcript)") {
+	if len(sections) < 3 || !strings.Contains(sections[2].body, "Suite hash: SHA-256 (TLS 1.3 HKDF and transcript)") {
 		t.Fatalf("discovery attempt omitted suite hash role: %+v", sections)
 	}
 }
@@ -126,7 +130,7 @@ func TestControlPaneExportsHTTPSReportThroughFocusedAction(t *testing.T) {
 	model, command := pressControlPaneKey(t, model, tea.KeyPressMsg{Code: tea.KeyEnter})
 	model, _ = applyControlPaneCommand(t, model, command)
 	model, _ = pressControlPaneKey(t, model, tea.KeyPressMsg{Code: tea.KeyF4})
-	if !strings.Contains(model.View().Content, "Outcome:") {
+	if !strings.Contains(model.View().Content, "[+] Outcome") {
 		t.Fatal("report did not start with the outcome summary")
 	}
 	model, _ = pressControlPaneKey(t, model, tea.KeyRight)
@@ -136,10 +140,7 @@ func TestControlPaneExportsHTTPSReportThroughFocusedAction(t *testing.T) {
 	model = next.(ControlPaneModel)
 	model, _ = pressControlPaneKey(t, model, tea.KeyEnter)
 
-	model, command = pressControlPaneKey(t, model, tea.KeyPressMsg{Code: tea.KeyTab})
-	if command != nil {
-		t.Fatal("focusing the export action unexpectedly started work")
-	}
+	model = focusReportExport(t, model)
 	model, _ = pressControlPaneKey(t, model, tea.KeyPressMsg{Code: tea.KeyEnter})
 	if !model.exporting || !strings.Contains(model.View().Content, "Export Markdown report") {
 		t.Fatalf("focused report action did not open the guarded export workflow: %s", model.View().Content)
@@ -204,7 +205,7 @@ func TestControlPaneExportsHTTPSReportThroughFocusedAction(t *testing.T) {
 		t.Fatalf("header opt-in was not independent of query masking: %s", data)
 	}
 	if model.exporting || model.area != controlPaneReport ||
-		!strings.Contains(model.View().Content, "› [ Export Markdown ]") {
+		!strings.Contains(model.View().Content, "› Export Markdown") {
 		t.Fatal("export completion changed the selected area or left the export flow active")
 	}
 }
@@ -267,7 +268,7 @@ func TestHTTPSPartialGroupClassificationIsNotClaimedNegotiated(t *testing.T) {
 		NegotiatedGroup: httpscheck.ObservedValue{State: httpscheck.ObservationObserved, Value: "X25519MLKEM768", Available: true},
 		ExchangeClass:   "hybrid", ExchangeComponents: []string{"X25519", "ML-KEM-768"},
 	}}
-	body := model.reportSections()[0].body
+	body := model.reportSections()[1].body
 	for _, want := range []string{
 		"Key exchange classification: observed, not confirmed negotiated: hybrid",
 		"Key exchange components: observed, not confirmed negotiated: X25519, ML-KEM-768",
@@ -285,7 +286,7 @@ func TestHTTPSRSAExchangeComponentsAreInapplicable(t *testing.T) {
 		NegotiatedGroup:        httpscheck.ObservedValue{State: httpscheck.ObservationInapplicable, Reason: "RSA key exchange has no negotiated group"},
 		ExchangeClass:          "RSA key exchange",
 	}}
-	body := model.reportSections()[0].body
+	body := model.reportSections()[1].body
 	if !strings.Contains(body, "Key exchange classification: RSA key exchange") ||
 		!strings.Contains(body, "Key exchange components: inapplicable (RSA key exchange has no negotiated group)") {
 		t.Fatalf("RSA exchange details: %s", body)
@@ -302,7 +303,7 @@ func TestControlPaneCanExportFailedHTTPSReport(t *testing.T) {
 	model, command := pressControlPaneKey(t, model, tea.KeyPressMsg{Code: tea.KeyEnter})
 	model, _ = applyControlPaneCommand(t, model, command)
 	model, _ = pressControlPaneKey(t, model, tea.KeyPressMsg{Code: tea.KeyF4})
-	model, _ = pressControlPaneKey(t, model, tea.KeyPressMsg{Code: tea.KeyTab})
+	model = focusReportExport(t, model)
 	model, _ = pressControlPaneKey(t, model, tea.KeyPressMsg{Code: tea.KeyEnter})
 	path := filepath.Join(controlPaneReportTestDirectory(t), "failed.md")
 	next, _ := model.Update(tea.PasteMsg{Content: path})
@@ -327,7 +328,7 @@ func TestControlPaneExportConfirmsOverwriteAndReportsFilesystemErrors(t *testing
 	model, command := pressControlPaneKey(t, model, tea.KeyPressMsg{Code: tea.KeyEnter})
 	model, _ = applyControlPaneCommand(t, model, command)
 	model, _ = pressControlPaneKey(t, model, tea.KeyPressMsg{Code: tea.KeyF4})
-	model, _ = pressControlPaneKey(t, model, tea.KeyPressMsg{Code: tea.KeyTab})
+	model = focusReportExport(t, model)
 	model, _ = pressControlPaneKey(t, model, tea.KeyPressMsg{Code: tea.KeyEnter})
 
 	dir := controlPaneReportTestDirectory(t)
@@ -405,7 +406,7 @@ func TestControlPaneCanExportPartialDiscoveryReport(t *testing.T) {
 	next, _ := model.Update(tea.PasteMsg{Content: "missing"})
 	model = next.(ControlPaneModel)
 	model, _ = pressControlPaneKey(t, model, tea.KeyEnter)
-	model, _ = pressControlPaneKey(t, model, tea.KeyTab)
+	model = focusReportExport(t, model)
 	model, _ = pressControlPaneKey(t, model, tea.KeyEnter)
 	path := filepath.Join(controlPaneReportTestDirectory(t), "partial.md")
 	next, _ = model.Update(tea.PasteMsg{Content: path})
@@ -450,14 +451,14 @@ func TestExportControlsAreAccessibleAndCaptureNavigation(t *testing.T) {
 	model := NewControlPaneModel(&controlPaneTestService{})
 	model.result = &httpscheck.Result{}
 	model, _ = pressControlPaneKey(t, model, tea.KeyF4)
-	model, _ = pressControlPaneKey(t, model, tea.KeyTab)
+	model = focusReportExport(t, model)
 	if !strings.Contains(model.View().Content, "Export Markdown") {
 		t.Fatal("report does not advertise Markdown export")
 	}
 
 	model, _ = pressControlPaneKey(t, model, tea.KeyEnter)
 	view := model.View().Content
-	for _, want := range []string{"[ ] Include full URL queries", "[ ] Include response-header values", "[ Export ]", "[ Cancel ]"} {
+	for _, want := range []string{"[ ] Include full URL queries", "[ ] Include response-header values", "Export", "Cancel"} {
 		if !strings.Contains(view, want) {
 			t.Errorf("missing export control %q: %s", want, view)
 		}
@@ -482,7 +483,7 @@ func TestExportPathUsesNativeCursorAndCapturesModalInput(t *testing.T) {
 	model := NewControlPaneModel(&controlPaneTestService{})
 	model.result = &httpscheck.Result{}
 	model, _ = pressControlPaneKey(t, model, tea.KeyF4)
-	model, _ = pressControlPaneKey(t, model, tea.KeyTab)
+	model = focusReportExport(t, model)
 	model, _ = pressControlPaneKey(t, model, tea.KeyEnter)
 	next, _ := model.Update(tea.PasteMsg{Content: "abc.md"})
 	model = next.(ControlPaneModel)
@@ -516,7 +517,7 @@ func TestExportMouseOptionsAndCancellation(t *testing.T) {
 	model := NewControlPaneModel(&controlPaneTestService{})
 	model.result = &httpscheck.Result{}
 	model, _ = pressControlPaneKey(t, model, tea.KeyF4)
-	model, _ = pressControlPaneKey(t, model, tea.KeyTab)
+	model = focusReportExport(t, model)
 	model, _ = pressControlPaneKey(t, model, tea.KeyEnter)
 	lines := strings.Split(ansi.Strip(model.View().Content), "\n")
 	row := findRenderedRow(t, lines, "[ ] Include response-header values")
@@ -526,9 +527,10 @@ func TestExportMouseOptionsAndCancellation(t *testing.T) {
 		t.Fatal("click did not select header option")
 	}
 
-	row = findRenderedRow(t, strings.Split(ansi.Strip(model.View().Content), "\n"), "[ Cancel ]")
+	row = findRenderedRow(t, strings.Split(ansi.Strip(model.View().Content), "\n"), "Cancel")
 	lines = strings.Split(ansi.Strip(model.View().Content), "\n")
-	next, _ = model.Update(tea.MouseClickMsg{X: strings.Index(lines[row], "[ Cancel ]") + 2, Y: row, Button: tea.MouseLeft})
+	cancelColumn := ansi.StringWidth(lines[row][:strings.Index(lines[row], "Cancel")])
+	next, _ = model.Update(tea.MouseClickMsg{X: cancelColumn + 1, Y: row, Button: tea.MouseLeft})
 	model = next.(ControlPaneModel)
 	model, _ = pressControlPaneKey(t, model, tea.KeyEnter)
 	if !strings.Contains(model.View().Content, "[ ] Include response-header values") {
@@ -540,17 +542,18 @@ func TestExportFailureShowsActionableFeedbackAtMinimumSize(t *testing.T) {
 	model := NewControlPaneModel(&controlPaneTestService{})
 	model.result = &httpscheck.Result{}
 	model, _ = pressControlPaneKey(t, model, tea.KeyF4)
-	model, _ = pressControlPaneKey(t, model, tea.KeyTab)
+	model = focusReportExport(t, model)
 	model, _ = pressControlPaneKey(t, model, tea.KeyEnter)
 	path := filepath.Join(controlPaneReportTestDirectory(t), strings.Repeat("long", 25), "report.md")
 	next, _ := model.Update(tea.PasteMsg{Content: path})
 	model = next.(ControlPaneModel)
 	model, _ = pressControlPaneKey(t, model, tea.KeyEnter)
 	view := ansi.Strip(model.View().Content)
-	if !strings.Contains(view, "Export failed:") || !strings.Contains(view, "no such file or directory") || !strings.Contains(view, "[ Export ]") {
+	if !strings.Contains(view, "Export failed:") || !strings.Contains(view, "no such file or directory") || !strings.Contains(view, "Export") {
 		t.Fatalf("destination error or controls not visible: %s", view)
 	}
 	model, _ = pressControlPaneKey(t, model, tea.KeyEscape)
+	model = expandReportSection(t, model, "Outcome")
 	if !strings.Contains(model.View().Content, "Outcome:") {
 		t.Fatal("failure lost the report")
 	}
@@ -577,7 +580,7 @@ func TestExportRealHTTPSReportWithBothPrivacyChoices(t *testing.T) {
 	next, _ := model.Update(tea.PasteMsg{Content: "https://changed.example/"})
 	model = next.(ControlPaneModel)
 	model, _ = pressControlPaneKey(t, model, tea.KeyF4)
-	model, _ = pressControlPaneKey(t, model, tea.KeyTab)
+	model = focusReportExport(t, model)
 	model, _ = pressControlPaneKey(t, model, tea.KeyEnter)
 	path := filepath.Join(controlPaneReportTestDirectory(t), "real-report.md")
 	next, _ = model.Update(tea.PasteMsg{Content: path})
@@ -610,7 +613,7 @@ func TestExportMousePlacesCursorInScrolledPath(t *testing.T) {
 	model := NewControlPaneModel(&controlPaneTestService{})
 	model.result = &httpscheck.Result{}
 	model, _ = pressControlPaneKey(t, model, tea.KeyF4)
-	model, _ = pressControlPaneKey(t, model, tea.KeyTab)
+	model = focusReportExport(t, model)
 	model, _ = pressControlPaneKey(t, model, tea.KeyEnter)
 	path := strings.Repeat("a", 70) + "xyz.md"
 	next, _ := model.Update(tea.PasteMsg{Content: path})
@@ -634,12 +637,12 @@ func TestExportOverwriteConfirmationCapturesPasteAndEscape(t *testing.T) {
 	model := NewControlPaneModel(&controlPaneTestService{})
 	model.result = &httpscheck.Result{}
 	model, _ = pressControlPaneKey(t, model, tea.KeyF4)
-	model, _ = pressControlPaneKey(t, model, tea.KeyTab)
+	model = focusReportExport(t, model)
 	model, _ = pressControlPaneKey(t, model, tea.KeyEnter)
 	next, _ := model.Update(tea.PasteMsg{Content: path})
 	model = next.(ControlPaneModel)
 	model, _ = pressControlPaneKey(t, model, tea.KeyEnter)
-	if !strings.Contains(ansi.Strip(model.View().Content), "› [ Cancel ]") {
+	if !strings.Contains(ansi.Strip(model.View().Content), "› Cancel") {
 		t.Fatal("overwrite confirmation did not focus the safe choice")
 	}
 	next, _ = model.Update(tea.PasteMsg{Content: ".unexpected"})

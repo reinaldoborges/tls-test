@@ -2,6 +2,7 @@ package tui
 
 import (
 	"crypto/tls"
+	"net/http"
 	"strings"
 	"testing"
 
@@ -11,6 +12,180 @@ import (
 	"github.com/reinaldoborges/tls-test/internal/httpscheck"
 	"github.com/reinaldoborges/tls-test/internal/testconfig"
 )
+
+func TestReportSectionsStartCollapsedAndSupportKeyboardNavigation(t *testing.T) {
+	model := NewControlPaneModel(&controlPaneTestService{})
+	model.width, model.height = 120, 80
+	model.result = &httpscheck.Result{HTTP: httpscheck.HTTPResult{
+		Headers: http.Header{"Example": {"value"}},
+		Body:    []byte("response fixture"),
+	}}
+	model.setFocus(controlPaneMinimumFocus)
+	model, _ = pressControlPaneKey(t, model, tea.KeyPressMsg{Code: tea.KeyF4})
+	view := ansi.Strip(model.View().Content)
+	order := []string{"Outcome", "TLS", "Certificate / verification", "HTTP", "Inputs", "Response headers", "Response body", "Certificate terminology"}
+	last := -1
+	for _, title := range order {
+		index := strings.Index(view, "[+] "+title)
+		if index < 0 || index <= last {
+			t.Fatalf("collapsed section %q missing or out of order:\n%s", title, view)
+		}
+		last = index
+	}
+	model, _ = pressControlPaneKey(t, model, tea.KeyPressMsg{Code: tea.KeyDown})
+	if !strings.Contains(ansi.Strip(model.View().Content), "› [+] TLS") {
+		t.Fatal("Down did not focus the TLS section")
+	}
+	model, _ = pressControlPaneKey(t, model, tea.KeyPressMsg{Code: tea.KeyTab})
+	if !strings.Contains(ansi.Strip(model.View().Content), "› [+] Certificate / verification") {
+		t.Fatal("Tab did not focus the next report section")
+	}
+	model, _ = pressControlPaneKey(t, model, tea.KeyPressMsg{Code: tea.KeyEnter})
+	if !strings.Contains(ansi.Strip(model.View().Content), "› [-] Certificate / verification") {
+		t.Fatal("Enter did not expand the focused section")
+	}
+	model, _ = pressControlPaneKey(t, model, tea.KeyPressMsg{Code: tea.KeyTab, Mod: tea.ModShift})
+	if !strings.Contains(ansi.Strip(model.View().Content), "› [+] TLS") {
+		t.Fatal("Shift+Tab did not focus the previous section")
+	}
+}
+
+func TestReportDownNavigatesFromConfigurationSelector(t *testing.T) {
+	model := NewControlPaneModel(&controlPaneTestService{})
+	model.width, model.height = 120, 80
+	model.result = &httpscheck.Result{}
+	model.setFocus(controlPaneMinimumFocus)
+	model, _ = pressControlPaneKey(t, model, tea.KeyPressMsg{Code: tea.KeyF4})
+	before := model.reportSection
+	model, _ = pressControlPaneKey(t, model, tea.KeyPressMsg{Code: tea.KeyDown})
+	if model.reportSection != before+1 {
+		t.Fatal("Down did not select the next report section")
+	}
+	model, _ = pressControlPaneKey(t, model, tea.KeyPressMsg{Code: tea.KeyRight})
+	if model.reportSection != before+2 || model.versionMode != "" {
+		t.Fatal("Right changed the configuration selector instead of the report section")
+	}
+}
+
+func TestReportTabFocusTraversesSectionsAndExport(t *testing.T) {
+	model := NewControlPaneModel(&controlPaneTestService{})
+	model.result = &httpscheck.Result{}
+	model, _ = pressControlPaneKey(t, model, tea.KeyPressMsg{Code: tea.KeyF4})
+	for range len(model.reportSections()) {
+		model, _ = pressControlPaneKey(t, model, tea.KeyPressMsg{Code: tea.KeyTab})
+	}
+	if !model.reportExportFocused || !strings.Contains(ansi.Strip(model.View().Content), "› Export Markdown") {
+		t.Fatal("Tab did not reach the report export action")
+	}
+	model, _ = pressControlPaneKey(t, model, tea.KeyPressMsg{Code: tea.KeyUp})
+	if model.reportExportFocused || model.reportSection != len(model.reportSections())-1 {
+		t.Fatal("Up did not return from export to the last section")
+	}
+	model, _ = pressControlPaneKey(t, model, tea.KeyPressMsg{Code: tea.KeyTab})
+	model, _ = pressControlPaneKey(t, model, tea.KeyPressMsg{Code: tea.KeyTab, Mod: tea.ModShift})
+	if model.reportExportFocused || model.reportSection != len(model.reportSections())-1 {
+		t.Fatal("Shift+Tab did not return from export to the last section")
+	}
+	model, _ = pressControlPaneKey(t, model, tea.KeyPressMsg{Code: tea.KeyF4})
+	for range len(model.reportSections()) {
+		model, _ = pressControlPaneKey(t, model, tea.KeyPressMsg{Code: tea.KeyTab, Mod: tea.ModShift})
+	}
+	if !model.tabFocus {
+		t.Fatal("Shift+Tab before the first section did not reach the tab strip")
+	}
+	model, _ = pressControlPaneKey(t, model, tea.KeyPressMsg{Code: tea.KeyDown})
+	if model.tabFocus || model.reportSection != 0 {
+		t.Fatal("Down did not return focus from the tab strip to the first report section")
+	}
+}
+
+func TestExpandedReportSectionsHaveBlankLinesBetweenThem(t *testing.T) {
+	model := NewControlPaneModel(&controlPaneTestService{})
+	model.width, model.height = 120, 80
+	model.result = &httpscheck.Result{HTTP: httpscheck.HTTPResult{Body: []byte("body fixture")}}
+	model.reportCollapsed = map[string]bool{
+		"HTTP": false, "Response body": false, "Certificate terminology": false,
+	}
+	content := ansi.Strip(model.reportContent())
+	for _, next := range []string{"Inputs", "Certificate terminology"} {
+		if !strings.Contains(content, "\n\n  [+] "+next) &&
+			!strings.Contains(content, "\n\n  [-] "+next) {
+			t.Errorf("missing blank line before %s:\n%s", next, content)
+		}
+	}
+	if !strings.Contains(content, "\n\n  ╭") {
+		t.Errorf("missing blank line after certificate terminology:\n%s", content)
+	}
+}
+
+func TestHTTPReportHeaderOrderRemainsStableWhileScrolling(t *testing.T) {
+	model := NewControlPaneModel(&controlPaneTestService{})
+	model.result = &httpscheck.Result{HTTP: httpscheck.HTTPResult{
+		Headers: http.Header{
+			"Zebra": {"z"}, "Alpha": {"a1", "a2"}, "Middle": {"m"},
+			"Delta": {"d"}, "Echo": {"e"}, "Foxtrot": {"f"},
+		},
+		Body: []byte("fixture response body"),
+	}}
+	model.selectArea(controlPaneReport)
+	var first string
+	for range 100 {
+		model, _ = pressControlPaneKey(t, model, tea.KeyPressMsg{Code: tea.KeyDown})
+		for _, section := range model.reportSections() {
+			if section.title != "HTTP" {
+				continue
+			}
+			if first == "" {
+				first = section.body
+			} else if section.body != first {
+				t.Fatalf("HTTP headers changed order while scrolling:\nfirst:\n%s\nlater:\n%s", first, section.body)
+			}
+		}
+	}
+	if !strings.Contains(first, "Alpha: a1\nAlpha: a2\nDelta: d\nEcho: e\nFoxtrot: f\nMiddle: m\nZebra: z\n") {
+		t.Fatalf("headers are not in stable alphabetical order with values preserved:\n%s", first)
+	}
+	if !strings.Contains(first, "\n\nResponse body") {
+		t.Fatalf("response body is not separated from headers:\n%s", first)
+	}
+}
+
+func TestReportSectionHeadingsAreColored(t *testing.T) {
+	t.Setenv("NO_COLOR", "")
+	t.Setenv("TERM", "xterm-256color")
+	model := NewControlPaneModel(&controlPaneTestService{})
+	model.result = &httpscheck.Result{}
+	var out strings.Builder
+	model.writeReportSections(&out)
+	lines := strings.Split(out.String(), "\n")
+	for _, title := range []string{"TLS", "Certificate / verification", "HTTP"} {
+		found := false
+		for _, line := range lines {
+			if strings.Contains(ansi.Strip(line), "[+] "+title) || strings.Contains(ansi.Strip(line), "[-] "+title) {
+				found = true
+				if line == ansi.Strip(line) {
+					t.Errorf("section %q has no color", title)
+				}
+				break
+			}
+		}
+		if !found {
+			t.Errorf("section %q is missing", title)
+		}
+	}
+	t.Setenv("NO_COLOR", "1")
+	model.selectArea(controlPaneReport)
+	model.height = 100
+	view := model.View().Content
+	if view != ansi.Strip(view) {
+		t.Fatal("NO_COLOR report contains ANSI styles")
+	}
+	for _, title := range []string{"TLS", "Certificate / verification", "HTTP"} {
+		if !strings.Contains(view, title) {
+			t.Errorf("NO_COLOR report lost section %q", title)
+		}
+	}
+}
 
 func TestReportSummaryShowsObservedConnection(t *testing.T) {
 	model := NewControlPaneModel(&controlPaneTestService{result: httpscheck.Result{
@@ -23,6 +198,7 @@ func TestReportSummaryShowsObservedConnection(t *testing.T) {
 	model, command := pressControlPaneKey(t, model, tea.KeyEnter)
 	model, _ = applyControlPaneCommand(t, model, command)
 	model, _ = pressControlPaneKey(t, model, tea.KeyPressMsg{Code: tea.KeyF4})
+	model = expandReportSection(t, model, "Outcome")
 	view := model.View().Content
 	for _, want := range []string{"Outcome:", "summary.example", "Backend: go", "Test type: HTTPS test", "TLS 1.3", "fixture-suite", "Verification: succeeded"} {
 		if !strings.Contains(view, want) {
@@ -104,13 +280,14 @@ func TestReportSectionNavigationAndSearchFeedback(t *testing.T) {
 	model, _ = applyControlPaneCommand(t, model, command)
 	model, _ = pressControlPaneKey(t, model, tea.KeyPressMsg{Code: tea.KeyF4})
 	model, _ = pressControlPaneKey(t, model, tea.KeyRight)
-	if !strings.Contains(model.View().Content, "› [-] Certificate / verification") {
+	model, _ = pressControlPaneKey(t, model, tea.KeyRight)
+	if !strings.Contains(model.View().Content, "› [+] Certificate / verification") {
 		t.Fatalf("certificate section not selected: %s", model.View().Content)
 	}
 
 	model, _ = pressControlPaneKey(t, model, tea.KeyPressMsg{Code: ' '})
-	if !strings.Contains(model.View().Content, "› [+] Certificate / verification") {
-		t.Fatalf("certificate section not collapsed: %s", model.View().Content)
+	if !strings.Contains(model.View().Content, "› [-] Certificate / verification") {
+		t.Fatalf("certificate section not expanded: %s", model.View().Content)
 	}
 	model, _ = pressControlPaneKey(t, model, tea.KeyPressMsg{Code: '/'})
 	next, _ := model.Update(tea.PasteMsg{Content: "not present"})
@@ -260,12 +437,12 @@ func TestReportSearchAndClearActionsAreMouseAccessible(t *testing.T) {
 	sectionLine := -1
 	sectionContent := ""
 	for index, line := range model.reportLines() {
-		if strings.Contains(line, "[-] TLS") {
+		if strings.Contains(line, "[+] TLS") {
 			sectionLine, sectionContent = index, line
 			break
 		}
 	}
-	for sectionLine >= model.reportScroll+max(4, model.height-12) {
+	for sectionLine >= model.reportScroll+max(4, model.height-9) {
 		model, _ = pressControlPaneKey(t, model, tea.KeyPressMsg{Code: 'd', Mod: tea.ModCtrl})
 	}
 	if sectionLine >= 0 {
@@ -273,8 +450,8 @@ func TestReportSearchAndClearActionsAreMouseAccessible(t *testing.T) {
 		next, _ := model.Update(tea.MouseClickMsg{X: x, Y: 6 + sectionLine - model.reportScroll, Button: tea.MouseLeft})
 		model = next.(ControlPaneModel)
 	}
-	if !model.reportCollapsed["TLS"] {
-		t.Fatal("mouse click did not collapse the selected report section")
+	if model.isReportCollapsed("TLS") {
+		t.Fatal("mouse click did not expand the selected report section")
 	}
 	click := func(label string) {
 		t.Helper()
@@ -350,6 +527,7 @@ func TestReportSummaryIncludesOtherObservedParameters(t *testing.T) {
 	model, command := pressControlPaneKey(t, model, tea.KeyEnter)
 	model, _ = applyControlPaneCommand(t, model, command)
 	model, _ = pressControlPaneKey(t, model, tea.KeyPressMsg{Code: tea.KeyF4})
+	model = expandReportSection(t, model, "Outcome")
 	view := model.View().Content
 	for _, want := range []string{"X25519", "sig", "h2"} {
 		if !strings.Contains(view, want) {
@@ -387,6 +565,7 @@ func TestReportCollapseStateSurvivesTabsAndResize(t *testing.T) {
 	}}
 	model, _ = pressControlPaneKey(t, model, tea.KeyPressMsg{Code: tea.KeyF4})
 	model, _ = pressControlPaneKey(t, model, tea.KeyRight)
+	model, _ = pressControlPaneKey(t, model, tea.KeyRight)
 	model, _ = pressControlPaneKey(t, model, tea.KeyPressMsg{Code: tea.KeySpace})
 	model, _ = pressControlPaneKey(t, model, tea.KeyPressMsg{Code: tea.KeyF2})
 	model, _ = pressControlPaneKey(t, model, tea.KeyPressMsg{Code: tea.KeyF4})
@@ -394,7 +573,7 @@ func TestReportCollapseStateSurvivesTabsAndResize(t *testing.T) {
 	model = next.(ControlPaneModel)
 	model, _ = pressControlPaneKey(t, model, tea.KeyLeft)
 	model, _ = pressControlPaneKey(t, model, tea.KeyRight)
-	if !strings.Contains(ansi.Strip(model.View().Content), "› [+] Certificate / verification") {
+	if !strings.Contains(ansi.Strip(model.View().Content), "› [-] Certificate / verification") {
 		t.Fatalf("report collapse state was lost across tab navigation or resize: %s", ansi.Strip(model.View().Content))
 	}
 }
@@ -419,8 +598,8 @@ func TestReportExportFocusIsVisibleAfterScrolling(t *testing.T) {
 	model, _ = applyControlPaneCommand(t, model, command)
 	model, _ = pressControlPaneKey(t, model, tea.KeyPressMsg{Code: tea.KeyF4})
 	model, _ = pressControlPaneKey(t, model, tea.KeyRight)
-	model, _ = pressControlPaneKey(t, model, tea.KeyTab)
-	if !strings.Contains(model.View().Content, "› [ Export Markdown ]") {
+	model = focusReportExport(t, model)
+	if !strings.Contains(model.View().Content, "› Export Markdown") {
 		t.Fatalf("focused export action is not visible: %s", model.View().Content)
 	}
 }
